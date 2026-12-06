@@ -251,30 +251,30 @@ export default function CeramicCanvas3D({
     camera.lookAt(0, 0.05, 0);
     cameraRef.current = camera;
 
-    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMapping = THREE.ReinhardToneMapping; // Reinhard trung tính hơn ACES
+    renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // Ánh sáng Studio chuyên nghiệp (đồng bộ StudioScreen)
-    const ambientLight = new THREE.AmbientLight(0xfff5eb, 1.25);
+    // Ánh sáng Studio trung tính (color-accurate) — tránh lệch màu men
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambientLight);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
     keyLight.position.set(4, 5, 4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xd4e5ff, 1.1);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.7);
     fillLight.position.set(-4, 3, -2);
     scene.add(fillLight);
-    const rimLight = new THREE.DirectionalLight(0xffecd2, 1.3);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.6);
     rimLight.position.set(0, -3, -4);
     scene.add(rimLight);
 
@@ -667,16 +667,13 @@ export default function CeramicCanvas3D({
 
     const texture = updateTextureFast();
 
-    const ceramicMaterial = new THREE.MeshPhysicalMaterial({
+const ceramicMaterial = new THREE.MeshPhysicalMaterial({
       roughness: glazeRoughness,
       metalness: 0.02,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.1,
+      clearcoat: 0.2,           // giảm clearcoat tới mức tối thiểu
+      clearcoatRoughness: 0.2,
       map: texture,
-      envMapIntensity: 1.2,
-      // FIX (bug 2 — bát lông như lưỡi liềm): side: DoubleSide để nhìn thấy
-      // cả mặt trong bát khi nhìn từ trên xuống. Không có dòng này, các mặt
-      // sau bị culling → chỉ còn lại mép vành phát sáng như lưỡi liềm.
+      envMapIntensity: 0.1,     // gần như tắt env reflection
       side: THREE.DoubleSide,
     });
 

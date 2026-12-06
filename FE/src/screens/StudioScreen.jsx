@@ -42,6 +42,11 @@ export default function StudioScreen() {
 
   // Check if a product was explicitly selected from Gallery or AI Creator
   const hasSelectedProduct = !!selectedProduct;
+  // A design is "ready" when the user selected a product from the gallery,
+  // uploaded a custom shape image, or generated a parametric model via AI Creator.
+  // In those cases the "pick a product" overlay must NOT block the canvas —
+  // the 3D model is already rendered underneath and the user needs to interact.
+  const hasAnyDesign = hasSelectedProduct || !!customLathePoints || !!customGlbUrl || !!patternImage;
   const containerRef = useRef(null);
   useScrollReveal(containerRef);
 
@@ -167,7 +172,8 @@ export default function StudioScreen() {
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 1.15;
+    renderer.toneMapping = THREE.ReinhardToneMapping;
+    renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -175,22 +181,22 @@ export default function StudioScreen() {
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // Ánh sáng Studio chuyên nghiệp phản chiếu men bóng
-    const ambientLight = new THREE.AmbientLight(0xfff5eb, 1.25);
+    // Ánh sáng Studio trung tính (color-accurate) — đồng bộ với CeramicCanvas3D
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambientLight);
 
-    const keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
     keyLight.position.set(4, 5, 4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
     scene.add(keyLight);
 
-    const fillLight = new THREE.DirectionalLight(0xd4e5ff, 1.1);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.7);
     fillLight.position.set(-4, 3, -2);
     scene.add(fillLight);
 
-    const rimLight = new THREE.DirectionalLight(0xffecd2, 1.3);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.6);
     rimLight.position.set(0, -3, -4);
     scene.add(rimLight);
 
@@ -557,10 +563,10 @@ export default function StudioScreen() {
               child.material = new THREE.MeshPhysicalMaterial({
                 roughness: glazeRoughness,
                 metalness: 0.02,
-                clearcoat: 0.85,
-                clearcoatRoughness: 0.1,
+                clearcoat: 0.2,
+                clearcoatRoughness: 0.2,
                 map: texture,
-                envMapIntensity: 1.2,
+                envMapIntensity: 0.1,
               });
               child.material.needsUpdate = true;
             }
@@ -592,10 +598,10 @@ export default function StudioScreen() {
     const ceramicMaterial = new THREE.MeshPhysicalMaterial({
       roughness: glazeRoughness,
       metalness: 0.02,
-      clearcoat: 0.85,
-      clearcoatRoughness: 0.1,
+      clearcoat: 0.2,
+      clearcoatRoughness: 0.2,
       map: texture,
-      envMapIntensity: 1.2,
+      envMapIntensity: 0.1,
     });
 
     const mainGeometry = createCeramicGeometry(modelType, customLathePoints);
@@ -656,10 +662,10 @@ export default function StudioScreen() {
       const handleMat = new THREE.MeshPhysicalMaterial({
         roughness: glazeRoughness,
         metalness: 0.02,
-        clearcoat: 0.85,
-        clearcoatRoughness: 0.1,
+        clearcoat: 0.2,
+        clearcoatRoughness: 0.2,
         map: handleMap,
-        envMapIntensity: 1.2,
+        envMapIntensity: 0.1,
       });
       const handleMesh = new THREE.Mesh(handleGeometry, handleMat);
       handleMesh.castShadow = true;
@@ -868,8 +874,8 @@ export default function StudioScreen() {
               }`}
           />
 
-          {/* Overlay: nếu chưa chọn sản phẩm từ Gallery/AI Creator */}
-          {!hasSelectedProduct && (
+          {/* Overlay: nếu chưa chọn sản phẩm/giống dáng nào từ Gallery/AI Creator */}
+          {!hasAnyDesign && (
             <div
               className="absolute inset-0 bg-ceramic-paper/70 backdrop-blur-sm flex items-center justify-center z-30"
             >

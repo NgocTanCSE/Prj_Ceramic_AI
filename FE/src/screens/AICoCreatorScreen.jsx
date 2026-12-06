@@ -79,22 +79,25 @@ export default function AICoCreatorScreen({
       console.warn('Lỗi tự động chụp 6 góc trực giao từ model 3D:', err);
     }
   };
-
-  // Procedural fallback: khi API Cloudflare không khả dụng, dùng parsePromptToConcept local
+// Procedural fallback: khi API Cloudflare không khả dụng, dùng parsePromptToConcept local
   const handleGenerateAIFallback = async (text) => {
     let concept = null;
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000); // 5s timeout
       const res = await fetch(`${aiApiBase}/api/ai/prompt-to-3d`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: text }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
       if (res.ok) {
         const jsonRes = await res.json();
         if (jsonRes.success) concept = jsonRes;
       }
     } catch (netErr) {
-      console.warn('API prompt-to-3d không phản hồi:', netErr);
+      console.warn('API prompt-to-3d không phản hồi (timeout/abort):', netErr);
     }
 
     if (!concept) {
@@ -106,6 +109,7 @@ export default function AICoCreatorScreen({
     if (!concept.lathePoints && concept.shapeParams) {
       concept = { ...concept, lathePoints: paramsToLathePoints(concept.shapeParams) };
     }
+
     // Fallback: ensure parsePromptToConcept's own shapeParams generates points if missing
     if (!concept.lathePoints && concept.modelType) {
       concept = { ...concept, lathePoints: paramsToLathePoints({ archetype: concept.modelType, ...concept.shapeParams }) };
@@ -117,30 +121,44 @@ export default function AICoCreatorScreen({
       await preloadImage(initialPatternImg);
     }
 
-    const finalViews = generateOrthographicViews(
-      null,
-      concept.modelType,
-      concept.suggestedGlaze.hex,
-      concept.suggestedGlaze.roughness,
-      concept.lathePoints,
-      concept.pattern || 'none',
-      concept.customText || '',
-      concept.suggestedGlaze.name,
-      initialPatternImg,
-      'brown'
-    );
+try {
+      const finalViews = generateOrthographicViews(
+        null,
+        concept.modelType,
+        concept.suggestedGlaze.hex,
+        concept.suggestedGlaze.roughness,
+        concept.lathePoints,
+        concept.pattern || 'none',
+        concept.customText || '',
+        concept.suggestedGlaze.name,
+        initialPatternImg,
+        'brown'
+      );
 
-    setConceptResult({
-      ...concept,
-      patternImage: initialPatternImg,
-      rimStyle: 'brown',
-      views: finalViews,
-    });
-    setStage2D(null);
-    setActiveView('front');
-    setViewportMode('3d');
-    setIsLoading(false);
-    showToast(`Đã tạo mẫu 3D "${concept.title}"!`, 'success');
+      setConceptResult({
+        ...concept,
+        patternImage: initialPatternImg,
+        rimStyle: 'brown',
+        views: finalViews,
+      });
+      setStage2D(null);
+      setActiveView('front');
+      setViewportMode('3d');
+      setIsLoading(false);
+      showToast(`Đã tạo mẫu 3D "${concept.title}"!`, 'success');
+    } catch (renderErr) {
+      console.error('generateOrthographicViews ERROR:', renderErr);
+      console.error('Stack:', renderErr?.stack);
+      console.error('Concept data:', JSON.stringify({
+        modelType: concept.modelType,
+        lathePoints: concept.lathePoints?.slice?.(0, 5),
+        pattern: concept.pattern,
+        glaze: concept.suggestedGlaze,
+      }, null, 2));
+      setIsLoading(false);
+      setError('Lỗi render 3D: ' + (renderErr?.message || renderErr) + '\nStack: ' + (renderErr?.stack || ''));
+      throw renderErr;
+    }
   };
 
   // GIAI ĐOẠN 1: Khách gõ prompt -> gọi trực tiếp Cloudflare LLaMA -> concept parametric -> spline 3D
@@ -155,8 +173,14 @@ export default function AICoCreatorScreen({
     setLoadingMessage('Cloudflare LLaMA đang phân tích & tạo model 3D tham số...');
     setError(null);
 
-    // Gọi handleGenerateAIFallback — Cloudflare LLaMA → shapeParams → Catmull-Rom spline
-    await handleGenerateAIFallback(text);
+    try {
+      // Gọi handleGenerateAIFallback — Cloudflare LLaMA → shapeParams → Catmull-Rom spline
+      await handleGenerateAIFallback(text);
+    } catch (err) {
+      console.warn('handleGenerateAIFallback error:', err);
+      setIsLoading(false);
+      setError('Tạo mẫu 3D thất bại: ' + (err?.message || err));
+    }
   };
 
   // GIAI ĐOẠN 2: Khách duyệt ảnh 2D -> gọi trực tiếp Cloudflare Vision → concept parametric → spline
@@ -238,17 +262,21 @@ export default function AICoCreatorScreen({
     // Cloudflare Vision API không chấp nhận data URL → dùng LLaMA text API (prompt) + local analysis ảnh
     let aiConcept = null;
     try {
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 5000);
       const res = await fetch(`${aiApiBase}/api/ai/prompt-to-3d`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ prompt: promptText }),
+        signal: controller.signal,
       });
+      clearTimeout(timeoutId);
       if (res.ok) {
         const jsonRes = await res.json();
         if (jsonRes.success) aiConcept = jsonRes;
       }
     } catch (netErr) {
-      console.warn('API prompt-to-3d không khả dụng:', netErr);
+      console.warn('API prompt-to-3d không khả dụng (timeout/abort):', netErr);
     }
 
     if (!aiConcept) {

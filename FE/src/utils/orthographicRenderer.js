@@ -251,9 +251,10 @@ export function generateOrthographicViews(
     preserveDrawingBuffer: true,
   });
   renderer.setSize(size, size);
-  renderer.setClearColor(0xf8f7f4, 1.0); // Nền Studio sạch tinh tươm #F8F7F4
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.setPixelRatio(1);
+  renderer.setClearColor(0xfcfbf9, 1.0);
+  renderer.toneMapping = THREE.ReinhardToneMapping;
+  renderer.toneMappingExposure = 1.0;
 
   const scene = new THREE.Scene();
 
@@ -270,19 +271,16 @@ export function generateOrthographicViews(
     height: 1024,
   });
 
-  // Vật liệu gốm men bóng cao cấp đồng bộ 100% với CeramicCanvas3D
-  // FIX (bug 2 — đen ngòm khi nhìn từ trong ra): side: DoubleSide để nhìn thấy
-  // cả mặt trong bát/đĩa khi nhìn từ trong ra ngoài (top view).
+  // Vật liệu gốm men — trung tính màu, giảm clearcoat/envMap để màu men chính xác
   const material = new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(0xffffff), // RẤT QUAN TRỌNG: 0xffffff để không bị nhân màu 2 lần làm đen sẫm
+    color: new THREE.Color(0xffffff),
     map: glazeTexture,
     roughness: glazeRoughness,
-    metalness: 0.08,
-    clearcoat: 0.95,
-    clearcoatRoughness: 0.08,
-    reflectivity: 0.85,
-    envMapIntensity: 1.2,
-    side: THREE.DoubleSide, // FIX (bug 2): nhìn thấy cả mặt trong bát/đĩa từ góc trên
+    metalness: 0.02,
+    clearcoat: 0.2,
+    clearcoatRoughness: 0.2,
+    envMapIntensity: 0.1,
+    side: THREE.DoubleSide,
   });
 
   const geometry = createCeramicGeometry(modelType, lathePoints);
@@ -313,19 +311,19 @@ export function generateOrthographicViews(
     scene.add(handleMesh);
   }
 
-  // Ánh sáng Studio chuẩn xác tương đồng 100% với CeramicCanvas3D
-  const ambientLight = new THREE.AmbientLight(0xfff5eb, 1.25);
+  // Ánh sáng Studio trung tính (color-accurate) — đồng bộ với CeramicCanvas3D
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
   scene.add(ambientLight);
 
-  const keyLight = new THREE.DirectionalLight(0xffffff, 2.3);
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
   keyLight.position.set(4, 5, 4);
   scene.add(keyLight);
 
-  const fillLight = new THREE.DirectionalLight(0xd4e5ff, 1.1);
+  const fillLight = new THREE.DirectionalLight(0xffffff, 0.7);
   fillLight.position.set(-4, 3, -2);
   scene.add(fillLight);
 
-  const rimLight = new THREE.DirectionalLight(0xffecd2, 1.5);
+  const rimLight = new THREE.DirectionalLight(0xffffff, 0.6);
   rimLight.position.set(0, -3, -4);
   scene.add(rimLight);
 
@@ -450,31 +448,31 @@ export function generateOrthographicViewsFromObject(object3D, modelType = 'bowl'
   canvas.width = width;
   canvas.height = height;
 
-  const renderer = new THREE.WebGLRenderer({
+const renderer = new THREE.WebGLRenderer({
     canvas,
     antialias: true,
     alpha: false,
     preserveDrawingBuffer: true,
   });
-  renderer.setSize(width, height);
+  renderer.setSize(size, size);
   renderer.setPixelRatio(1);
-  renderer.setClearColor(0xfcfbf9, 1.0); // Fill góc đen → màu kem studio
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.15;
+  renderer.setClearColor(0xfcfbf9, 1.0);
+  renderer.toneMapping = THREE.ReinhardToneMapping;
+  renderer.toneMappingExposure = 1.0;
 
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xfcfbf9);
 
-  // Ánh sáng Studio
-  const ambientLight = new THREE.AmbientLight(0xfff5eb, 1.3);
+  // Ánh sáng Studio trung tính (color-accurate)
+  const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
   scene.add(ambientLight);
-  const keyLight = new THREE.DirectionalLight(0xffffff, 2.2);
+  const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
   keyLight.position.set(4, 5, 4);
   scene.add(keyLight);
-  const fillLight = new THREE.DirectionalLight(0xd4e5ff, 1.1);
+  const fillLight = new THREE.DirectionalLight(0xffffff, 0.7);
   fillLight.position.set(-4, 3, -2);
   scene.add(fillLight);
-  const rimLight = new THREE.DirectionalLight(0xffecd2, 1.4);
+  const rimLight = new THREE.DirectionalLight(0xffffff, 0.6);
   rimLight.position.set(0, -3, -4);
   scene.add(rimLight);
 
