@@ -68,6 +68,13 @@ async function enterStudioWithProduct(page) {
 }
 
 test.describe('Xưởng tạo hình 3D (Studio render & tương tác)', () => {
+  // Booting Three.js on SwiftShader under load is slow, and `enterStudioWithProduct`
+  // already allows 60s for the gallery click plus 60s for the canvas. With the
+  // default 60s test timeout the helper's own budget could never be used: the test
+  // expired while the app was still booting. Give the whole spec headroom above
+  // the sum of its waits.
+  test.setTimeout(240_000);
+
   test.beforeEach(async ({ page }) => {
     await gotoHome(page);
   });
@@ -102,23 +109,29 @@ test.describe('Xưởng tạo hình 3D (Studio render & tương tác)', () => {
 
     const before = await canvasFingerprint(page);
 
-    // The glaze section is open by default in "list" mode; pick a different
-    // glaze row (role=button). Choose one that is not currently selected.
-    const glazeOptions = page.locator('[role="button"]').filter({ hasText: /Men / });
+    // The glaze section is open by default in "list" mode. The selected row is
+    // labelled "✓ ĐANG CHỌN", so filter it out: clicking the row that is already
+    // active changes nothing and the assertion below then waits out its timeout
+    // even though the app is fine.
+    const glazeOptions = page
+      .locator('[role="button"]')
+      .filter({ hasText: /Men / })
+      .filter({ hasNotText: /ĐANG CHỌN/ });
     // Fall back to the colour palette swatches if the list view is active.
     const swatches = page.locator('button[title*="("]');
-    const target = (await glazeOptions.count()) ? glazeOptions.nth(2) : swatches.nth(3);
+    const target = (await glazeOptions.count()) ? glazeOptions.first() : swatches.first();
     await target.click();
-    await page.waitForTimeout(800);
 
-    const after = await canvasFingerprint(page);
-
-    // Average colour should differ after changing the glaze.
-    const changed =
-      Math.abs(before.avg[0] - after.avg[0]) +
-      Math.abs(before.avg[1] - after.avg[1]) +
-      Math.abs(before.avg[2] - after.avg[2]);
-    expect(changed).toBeGreaterThan(0);
+    // Wait for the render to actually change instead of sleeping a fixed time:
+    // on a software rasterizer under load a re-render can take seconds, and a
+    // short sleep then reads the canvas back before anything was redrawn.
+    const changedFrom = (fp) =>
+      Math.abs(before.avg[0] - fp.avg[0]) +
+      Math.abs(before.avg[1] - fp.avg[1]) +
+      Math.abs(before.avg[2] - fp.avg[2]);
+    await expect
+      .poll(async () => changedFrom(await canvasFingerprint(page)), { timeout: 120_000 })
+      .toBeGreaterThan(0);
   });
 
   test('Đổi dáng phôi vẫn giữ canvas render', async ({ page }) => {
@@ -149,13 +162,16 @@ test.describe('Xưởng tạo hình 3D (Studio render & tương tác)', () => {
   test('Các nút góc nhìn (Chính diện / Xem miệng / Xem đáy) hoạt động', async ({ page }) => {
     await enterStudioWithProduct(page);
 
-    await page.getByRole('button', { name: 'Chính diện' }).click();
-    await page.getByRole('button', { name: 'Xem miệng' }).click();
-    await page.getByRole('button', { name: 'Xem đáy' }).click();
-    await page.waitForTimeout(400);
+    // The camera buttons sit inside the tool panel, which can still be settling
+    // while the scene boots; give each click the same generous budget as the
+    // studio entry itself.
+    for (const name of ['Chính diện', 'Xem miệng', 'Xem đáy']) {
+      await page.getByRole('button', { name }).click({ timeout: 60_000 });
+    }
 
     // Canvas still renders after camera moves.
-    const fp = await canvasFingerprint(page);
-    expect(fp.nonEmpty).toBeGreaterThan(500);
+    await expect
+      .poll(async () => (await canvasFingerprint(page))?.nonEmpty ?? 0, { timeout: 120_000 })
+      .toBeGreaterThan(500);
   });
 });

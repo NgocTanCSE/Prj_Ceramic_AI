@@ -32,6 +32,11 @@ async function mockAppointmentApi(page) {
 }
 
 test.describe('Đặt lịch ngắm mẫu (Schedule)', () => {
+  // The beforeEach loads the whole SPA and switches tabs. On a loaded machine
+  // that alone can exceed the 60s default, and the hook then fails before any
+  // assertion about the form is reached.
+  test.setTimeout(120_000);
+
   test.beforeEach(async ({ page }) => {
     await gotoHome(page);
     await sidebarNav(page, NAV.schedule).click();
