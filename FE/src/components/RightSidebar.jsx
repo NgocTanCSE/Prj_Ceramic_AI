@@ -4,7 +4,7 @@ import { PATTERNS } from '../data/patterns';
 import { MODEL_LABELS } from '../data/products';
 import { imageCache, makeImageTransparent } from '../utils/ceramicTextureGenerator';
 import { generateOrthographicViews } from '../utils/orthographicRenderer';
-import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask } from '../utils/meshInflator';
+import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, analyzeSilhouetteGeometry } from '../utils/meshInflator';
 import { useDesign } from '../contexts/DesignContext';
 import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
@@ -147,15 +147,39 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
       const img = new Image();
       img.onload = () => {
         // Trích xuất biên dạng đường bao đối xứng tròn xoay thông minh từ ảnh thật
+        // Giữ tỷ lệ ảnh khi vẽ vào canvas đo — kéo vuông sẽ làm sai cả đường
+        // viền lẫn tỷ lệ cao/rộng của phôi.
+        const LONG_EDGE = 256;
+        const ratio = LONG_EDGE / Math.max(img.width, img.height);
         const canvas = document.createElement('canvas');
-        canvas.width = 256;
-        canvas.height = 256;
+        canvas.width = Math.max(32, Math.round(img.width * ratio));
+        canvas.height = Math.max(32, Math.round(img.height * ratio));
         const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, 256, 256);
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
         const maskData = extractSilhouetteMaskFromCanvas(canvas);
 
         let pts = null;
         if (!maskData.isEmpty) {
+          // Ảnh chụp từ trên xuống hoặc ảnh nhiều vật không có thông tin chiều
+          // cao: nói rõ lý do thay vì đúc ra một khối sai hình.
+          const geometryCheck = analyzeSilhouetteGeometry(
+            maskData.mask,
+            maskData.w,
+            maskData.h,
+            maskData.bbox
+          );
+          if (!geometryCheck.usable) {
+            const messages = {
+              'top-down': 'Ảnh chụp từ trên xuống chỉ thấy mặt bằng nên không dựng được chiều cao phôi. Bạn chụp ngang tầm mắt giúp mình nhé!',
+              pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Bạn chụp riêng một vật giúp mình nhé!',
+            };
+            showToast(
+              messages[geometryCheck.reason]
+                || 'Ảnh không rõ đường viền dáng gốm, vui lòng dùng ảnh có nền sáng hoặc rõ nét hơn!',
+              'error'
+            );
+            return;
+          }
           pts = extractSymmetricLatheProfileFromMask(
             maskData.mask,
             maskData.w,

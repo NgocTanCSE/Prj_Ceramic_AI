@@ -10,7 +10,8 @@ import { parsePromptToConcept, paramsToLathePoints } from '../utils/aiPromptPars
 import { analyzeAndDeconstructSpecimen } from '../utils/ceramicSpecimenAnalyzer.js';
 import { sketchPatternImage } from '../utils/patternSketcher.js';
 import { downloadCeramicPackage } from '../utils/ceramicExporter.js';
-import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, inflateSilhouetteToMesh } from '../utils/meshInflator.js';
+import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, inflateSilhouetteToMesh, analyzeSilhouetteGeometry } from '../utils/meshInflator.js';
+import { describeProfileDimensions, PROFILE_META } from '../utils/ceramicProfile.js';
 
 // Bàn phác thảo AI: prompt/ảnh → concept tham số → lathePoints → xem trước 3D và 6 góc chiếu.
 
@@ -241,15 +242,17 @@ try {
   };
 
   const handleSpecimenFallback = async (imageBase64, promptText, file) => {
-    // Cloudflare Vision API không chấp nhận data URL → dùng LLaMA text API (prompt) + local analysis ảnh
+    // Gửi CHÍNH ẢNH lên Cloudflare Vision để model thực sự "nhìn" tiêu bản và
+    // trả về dáng + men + họa tiết. Trước đây luồng này gọi prompt-to-3d (chỉ có
+    // chữ), nên AI chưa bao giờ thấy ảnh — mọi thứ suy ra từ keyword.
     let aiConcept = null;
     try {
       const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 5000);
-      const res = await fetch(`${aiApiBase}/api/ai/prompt-to-3d`, {
+      const timeoutId = setTimeout(() => controller.abort(), 25000);
+      const res = await fetch(`${aiApiBase}/api/ai/image-to-3d`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ prompt: promptText }),
+        body: JSON.stringify({ imageBase64, prompt: promptText }),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -258,9 +261,11 @@ try {
         if (jsonRes.success) aiConcept = jsonRes;
       }
     } catch (netErr) {
-      console.warn('API prompt-to-3d không khả dụng (timeout/abort):', netErr);
+      console.warn('API image-to-3d không khả dụng (timeout/abort):', netErr);
     }
 
+    // Vision lỗi/không có key → vẫn còn silhouette ảnh thật quyết định hình khối,
+    // parser chữ chỉ bổ sung tên gọi và màu men mặc định.
     if (!aiConcept) {
       aiConcept = parsePromptToConcept(promptText);
     }
@@ -291,12 +296,13 @@ try {
     }
 
     let inferredModelType = aiConcept?.modelType || aiConcept?.archetype || null;
-    let cleanLathePoints = aiConcept?.lathePoints || null;
-
-    // Parametric synthesis: generate lathePoints from shapeParams if LLaMA returned none
-    if (!cleanLathePoints && aiConcept?.shapeParams) {
-      cleanLathePoints = paramsToLathePoints({ archetype: inferredModelType || 'vase', ...aiConcept.shapeParams });
-    }
+    let cleanCustomGeometry = null;
+    // Lý do silhouette bị loại ('top-down' | 'pile'), null nếu dùng được.
+    let silhouetteRejected = null;
+    // KHÔNG lấy lathePoints/shapeParams của AI làm hình khối: vision chỉ đoán được
+    // nhãn dáng rồi tra anchors mẫu, nên mọi ảnh cùng nhãn ra cùng một khối.
+    // Hình khối lấy từ silhouette ảnh thật bên dưới.
+    let cleanLathePoints = null;
 
     // Cross-check model type with silhouette analysis từ ảnh thực (ground truth)
     try {
@@ -309,41 +315,65 @@ try {
       });
 
       if (imgEl.width > 0 && imgEl.height > 0) {
+        // Vẽ ảnh vào canvas GIỮ ĐÚNG tỷ lệ. Trước đây ảnh bị kéo thành 128×128
+        // nên một chiếc bình chụp dọc bị nhận thành "mug", bát sâu thành "plate".
+        const LONG_EDGE = 192;
+        const scale = LONG_EDGE / Math.max(imgEl.width, imgEl.height);
         const offCanvas = document.createElement('canvas');
-        offCanvas.width = 128;
-        offCanvas.height = 128;
+        offCanvas.width = Math.max(32, Math.round(imgEl.width * scale));
+        offCanvas.height = Math.max(32, Math.round(imgEl.height * scale));
         const offCtx = offCanvas.getContext('2d');
-        offCtx.drawImage(imgEl, 0, 0, 128, 128);
+        offCtx.drawImage(imgEl, 0, 0, offCanvas.width, offCanvas.height);
         const maskData = extractSilhouetteMaskFromCanvas(offCanvas);
 
         if (!maskData.isEmpty) {
           const { minX, maxX, minY, maxY } = maskData.bbox;
+          // Tỷ lệ cao/rộng của VẬT THỂ trong ảnh (đã giữ đúng tỷ lệ pixel).
           const aspect = (maxY - minY) / Math.max(1, maxX - minX);
           let silhouetteType;
-          if (aspect < 0.45) silhouetteType = 'plate';
-          else if (aspect < 0.85) silhouetteType = 'bowl';
-          else if (aspect < 1.35) silhouetteType = 'mug';
+          if (aspect < 0.30) silhouetteType = 'plate';
+          else if (aspect < 0.80) silhouetteType = 'bowl';
+          else if (aspect < 1.25) silhouetteType = 'mug';
           else silhouetteType = 'vase';
 
-          // Ưu tiên silhouette (ảnh thực) nếu LLaMA chưa có modelType hoặc trùng khớp prompt
+          // Silhouette ảnh thực là nguồn đáng tin nhất về hình khối.
           if (!inferredModelType || promptText.toLowerCase().includes('ảnh')) {
             inferredModelType = silhouetteType;
           }
 
-          let cleanCustomGeometry = null;
-          // Trích xuất lathePoints thực tế từ mặt cắt đối xứng của phôi ảnh thật
-          try {
-            const extractedPoints = extractSymmetricLatheProfileFromMask(
-              maskData.mask,
-              maskData.w,
-              maskData.h,
-              maskData.bbox
+          // Ảnh chụp thẳng từ trên xuống chỉ có MẶT BẰNG (không có chiều cao),
+          // ảnh nhiều vật xếp chồng thì viền là hợp nhiều vật. Cả hai đều không
+          // thể quy về một thân tròn xoay — dựng từ mask sẽ ra khối cầu méo.
+          // Kiểm tra trước, để chuyển sang dáng tham số thay vì bịa hình.
+          const geometryCheck = analyzeSilhouetteGeometry(
+            maskData.mask,
+            maskData.w,
+            maskData.h,
+            maskData.bbox
+          );
+
+          if (!geometryCheck.usable) {
+            silhouetteRejected = geometryCheck.reason;
+            console.info(
+              `Bỏ qua silhouette (${geometryCheck.reason}) — ảnh không đủ thông tin chiều cao:`,
+              geometryCheck.metrics
             );
-            if (extractedPoints && extractedPoints.length >= 8) {
-              cleanLathePoints = extractedPoints;
+          } else {
+            // Trích xuất lathePoints thực tế từ mặt cắt đối xứng của phôi ảnh thật
+            try {
+              const extractedPoints = extractSymmetricLatheProfileFromMask(
+                maskData.mask,
+                maskData.w,
+                maskData.h,
+                maskData.bbox,
+                { modelType: inferredModelType }
+              );
+              if (extractedPoints && extractedPoints.length >= 8) {
+                cleanLathePoints = extractedPoints;
+              }
+            } catch (extErr) {
+              console.warn('Lỗi trích xuất tiết diện ảnh thật:', extErr);
             }
-          } catch (extErr) {
-            console.warn('Lỗi trích xuất tiết diện ảnh thật:', extErr);
           }
 
           // Hỗ trợ tái tạo 3D tự do (free-form silhouette mesh) cho các dáng phi đối xứng / điêu khắc
@@ -352,9 +382,9 @@ try {
             promptText.toLowerCase().includes('lá sen') ||
             promptText.toLowerCase().includes('ấm trà') ||
             promptText.toLowerCase().includes('điêu khắc');
-          if (isFreeform) {
+          if (isFreeform && geometryCheck.usable) {
             try {
-              cleanCustomGeometry = inflateSilhouetteToMesh(offscreen);
+              cleanCustomGeometry = inflateSilhouetteToMesh(offCanvas);
             } catch (infErr) {
               console.warn('Lỗi đúc khuôn 3D tự do từ silhouette:', infErr);
             }
@@ -365,6 +395,31 @@ try {
       console.warn('Lỗi phân tích tỷ lệ phôi:', mErr);
     }
     if (!inferredModelType) inferredModelType = 'bowl';
+
+    // Ảnh quá mờ / nền rối → silhouette không dựng được. Lúc này mới quay về
+    // tham số của AI như một phương án dự phòng, và báo cho người dùng biết.
+    if (!cleanLathePoints) {
+      if (aiConcept?.shapeParams) {
+        cleanLathePoints = paramsToLathePoints({
+          archetype: inferredModelType,
+          ...aiConcept.shapeParams,
+        });
+      }
+      if (!cleanLathePoints) {
+        cleanLathePoints = paramsToLathePoints({ archetype: inferredModelType });
+      }
+      // Nói đúng lý do để người dùng biết cần chụp lại thế nào, thay vì
+      // "không đọc được đường viền" chung chung.
+      const rejectionMessages = {
+        'top-down': 'Ảnh chụp từ trên xuống chỉ thấy mặt bằng, không đủ để dựng chiều cao. Đang dùng dáng chuẩn — chụp ngang tầm mắt để khớp đúng hình.',
+        pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Đang dùng dáng chuẩn — chụp riêng một vật để khớp đúng hình.',
+      };
+      showToast(
+        rejectionMessages[silhouetteRejected]
+          || 'Không đọc được đường viền từ ảnh, đang dùng dáng gần đúng. Ảnh có nền sáng và chỉ một vật sẽ cho kết quả chính xác nhất.',
+        'error'
+      );
+    }
 
     if (finalPatternImage) {
       try {
@@ -388,6 +443,10 @@ try {
       finalRimStyle
     );
 
+    // Đo quy cách từ chính tiết diện vừa dựng: chiều cao và đường kính suy ra
+    // từ silhouette ảnh, chỉ neo một chiều vào kích thước quy chuẩn của dáng.
+    const measuredDimensions = describeProfileDimensions(cleanLathePoints, inferredModelType);
+
     setConceptResult({
       title: aiConcept?.title || promptText || 'Tiêu Bản Gốm Sứ',
       modelType: inferredModelType,
@@ -398,8 +457,15 @@ try {
         name: finalGlazeName,
         roughness: finalRoughness,
       },
-      dimensions: aiConcept?.dimensions || (inferredModelType === 'plate' ? 'Ø24cm x H3cm' : 'Ø12cm x H9cm'),
-      feasibility: { wallThickness: '5.2mm', shrinkage: '9.2%' },
+      // Quy cách in ra phải khớp với khối vừa dựng. Trước đây lấy nguyên chuỗi
+      // của parser chữ nên bình bè và bình cao cùng ghi "Cao 22cm × Đường kính
+      // 12cm" dù hai khối khác hẳn nhau.
+      dimensions: measuredDimensions.text,
+      dimensionsDetail: measuredDimensions,
+      feasibility: {
+        wallThickness: `${PROFILE_META[inferredModelType]?.thicknessMm ?? 5.5}mm`,
+        shrinkage: '9.2%',
+      },
       pattern: finalPattern,
       patternImage: finalPatternImage,
       rimStyle: finalRimStyle,
