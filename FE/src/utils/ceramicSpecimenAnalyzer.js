@@ -236,7 +236,6 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
       }
     }
 
-    // --- Connected Component Filtering (BFS) ---
     // Loại bỏ các cụm liên thông nhỏ hơn ngưỡng 180px (đốm rác, hạt bụi, đường chân lông)
     const componentMask = new Uint8Array(width * height);
     const visited = new Uint8Array(width * height);

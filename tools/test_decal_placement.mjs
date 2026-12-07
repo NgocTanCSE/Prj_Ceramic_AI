@@ -46,7 +46,8 @@ for (const modelType of ['bowl', 'mug', 'plate', 'vase', 'vase-narrow-neck']) {
       ok(dg.attributes.position.count > 0, `${modelType}: DecalGeometry rỗng`);
     } catch (e) { geoOk = false; ok(false, `${modelType}: DecalGeometry ném lỗi: ${e.message}`); }
   }
-  console.log(`[ok] ${modelType}: profile validated (${profile.length} pts, r_max=${Math.max(...profile.map(p=>p.r)).toFixed(3)})`);
+  const radiusOf = (p) => (p.r !== undefined ? p.r : p.x);
+  console.log(`[ok] ${modelType}: profile validated (${profile.length} pts, r_max=${Math.max(...profile.map(radiusOf)).toFixed(3)})`);
 }
 
 console.log(failures === 0 ? 'PASS: computeDecalPlacement + DecalGeometry validated for all profiles' : `FAIL: ${failures} assertion(s)`);

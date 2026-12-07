@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PROFILE_SPEC, PROFILE_TARGETS, buildClosedProfileFromOuter } from './ceramicProfile.js';
 
 /**
  * meshInflator.js — "Đúc Khuôn Nước Từ Ảnh 2D" (Free-form Silhouette Mesh Inflation)
@@ -273,73 +274,121 @@ export function inflateImageToCeramicGeometry(imageSource, options = {}) {
 export const inflateSilhouetteToMesh = inflateImageToCeramicGeometry;
 
 /**
- * Trích xuất đường cong tiết diện đối xứng chuẩn xác từ ảnh (Symmetric Half-Profile)
- * Khắc phục hoàn toàn lỗi quai cầm hoặc bóng đổ làm méo phôi khi dùng Bàn Xoay.
+ * Trích xuất đường cong tiết diện đối xứng từ ảnh (Symmetric Half-Profile).
+ *
+ * Pipeline chất lượng cao (thay cho bản cũ chỉ 40 mẫu + vành/lòng tự chế):
+ *  1. Lấy bán kính trung bình trên nhiều hàng con mỗi mức Y (khử răng cưa mask).
+ *  2. Lọc đối xứng: bỏ bên bị quai tay/bóng đổ làm phình (lệch > 25%).
+ *  3. Moving-average + resample spline ~56 điểm ⇒ thành ngoài mượt, đạo hàm liên tục.
+ *  4. Dựng tiết diện KHÉP KÍN bằng `buildClosedProfileFromOuter` của ceramicProfile
+ *     ⇒ có foot ring, thành trong dày đúng chuẩn, vành bo tròn, kết thúc trên trục.
+ *
+ * @param {Uint8Array} mask
+ * @param {number} w
+ * @param {number} h
+ * @param {{minX:number,maxX:number,minY:number,maxY:number}} bbox
+ * @param {object} options { modelType?, samples?, smoothPasses? }
+ * @returns {Array<{x:number,y:number}>} lathePoints khép kín, y trong target space của dáng
+ *   (mang thêm metadata `profileSpace = 'normalized'`)
  */
-export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox) {
-  const { minX, maxX, minY, maxY } = bbox;
+export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options = {}) {
+  const { minX, maxX, minY, maxY } = bbox || {};
+  if (!mask || !w || !h || !Number.isFinite(minX) || !Number.isFinite(minY)) return [];
+
   const spanY = Math.max(1, maxY - minY);
   const centerX = (minX + maxX) / 2;
+  const modelType = options.modelType || 'vase';
+  const target = PROFILE_TARGETS[modelType] || PROFILE_TARGETS.vase;
+  const numSamples = Math.max(24, Math.floor(options.samples ?? 56));
 
-  const numSamples = 40;
+  // 1) Bán kính thô theo từng mức Y (từ đáy lên miệng)
   const rawRadii = [];
-
   for (let i = 0; i <= numSamples; i++) {
-    const sampleY = Math.round(maxY - (i / numSamples) * spanY);
-    let left = centerX;
-    let right = centerX;
-
-    for (let x = 0; x < w; x++) {
-      if (mask[sampleY * w + x]) {
-        left = x;
-        break;
+    const t = i / numSamples;
+    const sampleY = Math.round(maxY - t * spanY);
+    const sub = [];
+    for (let dy = -1; dy <= 1; dy++) {
+      const y = Math.min(h - 1, Math.max(0, sampleY + dy));
+      let left = -1;
+      let right = -1;
+      for (let x = 0; x < w; x++) {
+        if (mask[y * w + x]) { left = x; break; }
       }
-    }
-    for (let x = w - 1; x >= 0; x--) {
-      if (mask[sampleY * w + x]) {
-        right = x;
-        break;
+      for (let x = w - 1; x >= 0; x--) {
+        if (mask[y * w + x]) { right = x; break; }
       }
+      if (left < 0 || right < 0) continue;
+
+      const rLeft = Math.max(1, centerX - left);
+      const rRight = Math.max(1, right - centerX);
+      // Lọc đối xứng: bên phình bất thường (quai/bóng đổ) → lấy bên thon hơn
+      const r = Math.abs(rLeft - rRight) > Math.min(rLeft, rRight) * 0.25
+        ? Math.min(rLeft, rRight)
+        : (rLeft + rRight) / 2;
+      sub.push(r);
     }
-
-    const rLeft = Math.max(2, centerX - left);
-    const rRight = Math.max(2, right - centerX);
-
-    // Lọc đối xứng: Nếu 1 bên có quai cầm hoặc bóng đổ (lớn hơn bên kia > 25%),
-    // lấy bên thon gọn hơn để giữ đúng thân gốm xoay tròn không bị méo!
-    let r = Math.abs(rLeft - rRight) > Math.min(rLeft, rRight) * 0.25
-      ? Math.min(rLeft, rRight)
-      : (rLeft + rRight) / 2;
-
-    const normY = Number((-0.85 + (i / numSamples) * 1.85).toFixed(3));
-    const normR = Number(((r / spanY) * 1.45).toFixed(3));
-    rawRadii.push({ r: Math.max(0.12, normR), y: normY });
+    rawRadii.push(sub.length ? sub.reduce((a, b) => a + b, 0) / sub.length : null);
   }
 
-  // Xây dựng các điểm lathePoints khép kín (có chân đế, vành miệng và lòng trong)
-  const lathePoints = [];
-  // 1. Tâm đáy ngoài
-  lathePoints.push({ x: 0, y: rawRadii[0].y });
-  lathePoints.push({ x: rawRadii[0].r, y: rawRadii[0].y });
-
-  // 2. Thân ngoài từ chân lên miệng
-  for (let i = 1; i < rawRadii.length; i++) {
-    lathePoints.push({ x: rawRadii[i].r, y: rawRadii[i].y });
+  // Điền lỗ hổng (hàng mask trống) bằng nội suy từ lân cận gần nhất
+  const filled = rawRadii.slice();
+  let firstValid = filled.findIndex((v) => v !== null);
+  if (firstValid < 0) return [];
+  for (let i = 0; i < filled.length; i++) {
+    if (filled[i] !== null) continue;
+    const prev = filled.slice(0, i).reverse().find((v) => v !== null);
+    const next = filled.slice(i + 1).find((v) => v !== null);
+    filled[i] = prev !== undefined && next !== undefined
+      ? (prev + next) / 2
+      : (prev !== undefined ? prev : next);
   }
 
-  // 3. Vành miệng bo tròn
-  const rim = rawRadii[rawRadii.length - 1];
-  const wallThick = Math.max(0.08, rim.r * 0.12);
-  lathePoints.push({ x: Math.max(0.05, Number((rim.r - wallThick * 0.4).toFixed(3))), y: Number((rim.y + 0.05).toFixed(3)) });
-  lathePoints.push({ x: Math.max(0.05, Number((rim.r - wallThick).toFixed(3))), y: rim.y });
-
-  // 4. Lòng trong khoét sâu xuống đáy
-  for (let i = rawRadii.length - 2; i >= 1; i--) {
-    const inR = Math.max(0.05, rawRadii[i].r - wallThick);
-    lathePoints.push({ x: Number(inR.toFixed(3)), y: Number((rawRadii[i].y + 0.02).toFixed(3)) });
+  // 2) Moving average (giữ 2 đầu để không bóp miệng/chân)
+  const smoothPasses = Math.max(0, Math.floor(options.smoothPasses ?? 2));
+  let smoothed = filled.map((v) => Math.max(1, v));
+  for (let pass = 0; pass < smoothPasses; pass++) {
+    const next = smoothed.slice();
+    for (let i = 1; i < smoothed.length - 1; i++) {
+      next[i] = (smoothed[i - 1] + 2 * smoothed[i] + smoothed[i + 1]) / 4;
+    }
+    smoothed = next;
   }
-  // 5. Tâm đáy lòng trong
-  lathePoints.push({ x: 0, y: Number((rawRadii[0].y + 0.15).toFixed(3)) });
 
-  return lathePoints;
+  const maxRawR = Math.max(...smoothed);
+  const minRawR = Math.min(...smoothed);
+  if (!(maxRawR > 1) || maxRawR - minRawR < 1e-6) return [];
+
+  // 3) Resample spline ~numSamples điểm: bán kính tương đối theo chiều cao
+  const outer = [];
+  for (let i = 0; i <= numSamples; i++) {
+    const t = i / numSamples;
+    outer.push({
+      y: target.minY + t * target.ySpan,
+      r: (smoothed[i] / maxRawR) * target.maxRadius,
+    });
+  }
+
+  // 4) Khép kín: thành trong + foot ring + vành bo, cùng hệ target space
+  const spec = PROFILE_SPEC[modelType] || PROFILE_SPEC.vase;
+  const closed = buildClosedProfileFromOuter(outer, {
+    modelType,
+    height: target.ySpan,
+    maxRadius: target.maxRadius,
+    thicknessRatio: spec.thicknessRatio,
+    footRatio: spec.footRatio,
+    footHeightRatio: spec.footHeightRatio,
+    rimRoundRatio: spec.rimRoundRatio,
+    // Mask thật thường mảnh hơn bát/bình chuẩn → tăng mẫu để giữ chi tiết
+    outerSamples: numSamples,
+    rimSegments: 8,
+  });
+
+  // buildClosedProfileFromOuter dựng trong [0, height]; dịch về target.minY
+  const points = closed.map((p) => ({
+    x: Number(p.x.toFixed(4)),
+    y: Number((p.y + target.minY).toFixed(4)),
+  }));
+  points.profileSpace = 'normalized';
+  points.meta = { ...closed.meta, source: 'silhouette', modelType };
+  return points;
 }

@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { normalizeTextForPottery } from './textNormalizer.js';
+import { normalizeProfile, buildSurfaceProfile, getSurfaceProfile } from './ceramicProfile.js';
 
 /**
  * ceramicTextureGenerator.js
@@ -33,63 +34,34 @@ function cacheKey(opts) {
  * chuẩn. Dùng để tính circumference-thực tế tại vị trí pattern/text (Phase 3 fix lệch/vỡ).
  */
 export function getDefaultLatheProfile(modelType = 'bowl') {
-  // {y, r} theo thứ tự từ chân → miệng. r là bán kính so với bán kính lớn nhất.
-  const profiles = {
-    bowl: [
-      { y: -0.65, r: 0.48 }, { y: -0.52, r: 0.50 }, { y: -0.40, r: 0.68 },
-      { y: -0.22, r: 0.92 }, { y: 0.00, r: 1.00 }, { y: 0.25, r: 1.38 },
-      { y: 0.50, r: 1.48 }, { y: 0.54, r: 1.46 },
-    ],
-    plate: [
-      { y: -0.22, r: 0.48 }, { y: -0.07, r: 0.73 }, { y: 0.12, r: 1.00 }, { y: 0.26, r: 1.00 },
-      { y: 0.00, r: 0.71 }, { y: -0.18, r: 0.44 },
-    ],
-    mug: [
-      { y: -0.75, r: 0.55 }, { y: -0.50, r: 0.98 }, { y: 0.00, r: 1.04 },
-      { y: 0.50, r: 0.94 }, { y: 0.72, r: 1.02 }, { y: 0.74, r: 0.90 }, { y: 0.50, r: 0.85 },
-    ],
-    vase: [
-      { y: -1.15, r: 0.70 }, { y: -0.90, r: 0.75 }, { y: -0.30, r: 1.15 }, { y: 0.10, r: 1.18 },
-      { y: 0.70, r: 0.55 }, { y: 1.05, r: 0.48 }, { y: 1.30, r: 0.40 },
-    ],
-    'vase-narrow-neck': [
-      { y: -1.20, r: 0.55 }, { y: -1.00, r: 0.65 }, { y: -0.40, r: 1.05 }, { y: 0.00, r: 1.15 },
-      { y: 0.45, r: 0.55 }, { y: 0.80, r: 0.28 }, { y: 1.00, r: 0.26 }, { y: 1.40, r: 0.20 },
-    ],
-  };
-  return profiles[modelType] || profiles.bowl;
+  // Delegates to the profile source of truth (same Y/R range as the legacy table,
+  // but a smooth 80-point curve instead of 6–8 straight segments).
+  return getSurfaceProfile(modelType, 'texture');
 }
 
 /** radius (0..1) của thân tại chiều cao pixel cy (0..height), dựa trên profile thực tế của mô hình 3D. */
 export function radiusAtHeight(cy, height, modelType, latheProfile = null) {
-  const profile = latheProfile && Array.isArray(latheProfile) && latheProfile.length
-    ? latheProfile
-    : getDefaultModelProfile(modelType);
-  const pts = profile.map((p) => ({
-    y: p.y !== undefined ? p.y : 0,
-    r: p.r !== undefined ? p.r : (p.x !== undefined ? p.x : 0),
-  }));
+  const pts = latheProfile && Array.isArray(latheProfile) && latheProfile.length
+    ? outerSilhouette(latheProfile.map((p) => ({
+      y: p.y !== undefined ? p.y : 0,
+      x: p.x !== undefined ? p.x : (p.r !== undefined ? p.r : 0),
+    })))
+    : buildSurfaceProfile(modelType, { space: 'model' });
   if (!pts.length) return 1.0;
 
-  // FIX (object height bug): Thay đổi từ nội suy index-based sang Y-value-based.
-  // LathePoints từ server (và cả profile mặc định) có thể không đơn điệu theo Y
-  // (do các điểm thành trong, rim extension). Nội suy theo index gây lệch vị trí.
-  // Ánh xạ v = 1 - cy/height → Y target trong [-1, +1] dựa trên profile,
-  // sau đó tìm 2 điểm bracketing Y target để nội suy bán kính chính xác.
-  const normV = Math.max(0, Math.min(1, 1 - cy / height));
-  const minY = Math.min(...pts.map((p) => p.y));
-  const maxY = Math.max(...pts.map((p) => p.y));
-  const yRange = Math.max(0.001, maxY - minY);
-  const yTarget = minY + normV * yRange;
+  // v = 1 - cy/height maps canvas rows onto the profile's own Y range; a
+  // Y-bracketed lerp (not index-based) then reads the outer radius.
+  const v = Math.max(0, Math.min(1, 1 - cy / height));
+  const minY = pts[0].y;
+  const maxY = pts[pts.length - 1].y;
+  const yTarget = minY + v * Math.max(1e-6, maxY - minY);
 
-  // Sắp xếp profile theo Y để tìm bracketing points
-  const sorted = [...pts].sort((a, b) => a.y - b.y);
-  let rAt = sorted[0].r;
-  for (let i = 0; i < sorted.length - 1; i++) {
-    if (sorted[i].y <= yTarget && sorted[i + 1].y >= yTarget) {
-      const span = Math.max(0.001, sorted[i + 1].y - sorted[i].y);
-      const frac = (yTarget - sorted[i].y) / span;
-      rAt = sorted[i].r + frac * (sorted[i + 1].r - sorted[i].r);
+  let rAt = pts[0].r;
+  for (let i = 0; i < pts.length - 1; i++) {
+    if (pts[i].y <= yTarget && pts[i + 1].y >= yTarget) {
+      const span = Math.max(1e-9, pts[i + 1].y - pts[i].y);
+      const frac = (yTarget - pts[i].y) / span;
+      rAt = pts[i].r + frac * (pts[i + 1].r - pts[i].r);
       break;
     }
   }
@@ -462,12 +434,10 @@ export function createCeramicTexture(options = {}) {
   return texture;
 }
 
-// ─────────────────────────────────────────────────────────────────────────────
 // DECAL MODE (thay thế Cylindrical UV Wrapping): tách vẽ thành 2 phần
 //   1) glaze base  = createCeramicTextureCanvas({ pattern:'none', customText:'' })  — thân men (đối xứng, không seam)
 //   2) decals      = createDecalCanvases(...)  — họa tiết/logo/text trong suốt, dán lên bề mặt bằng DecalGeometry
 // Hai phần dùng chung computePatternPlacement để cx/cy/scale/tilt khớp hệt với texture cũ.
-// ─────────────────────────────────────────────────────────────────────────────
 
 /**
  * Tính toán TẤT CẢ tọa độ/mời đặt họa tiết & chữ trên canvas (cx, cy, scale, tilt,
@@ -923,83 +893,68 @@ export function createDecalCanvases(opts) {
  * @param {number} footprintW,footprintH - kích thước motif trên canvas (px) → quy đổi ra world
  * @returns {{position:[x,y,z], normal:[x,y,z], up:[0,1,0], size:[w,h,d], y:number, r:number}}
  */
-export function computeDecalPlacement(modelType, customLathePoints, cx, cy, texW, texH, footprintW, footprintH) {
-  let profile = (customLathePoints && Array.isArray(customLathePoints) && customLathePoints.length >= 4)
-    ? customLathePoints
-    : getDefaultModelProfile(modelType);
+/**
+ * Thành ngoài (bán kính lớn nhất tại mỗi cao độ) của một tiết diện khép kín.
+ * Nội suy trên toàn profile sẽ bắt nhầm nhánh thành trong ⇒ decal lún vào lòng gốm.
+ * @param {Array<{x:number,y:number}>} points
+ * @returns {Array<{y:number,r:number}>} y tăng dần
+ */
+function outerSilhouette(points, samples = 96) {
+  const ys = points.map((p) => p.y);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const span = Math.max(1e-6, maxY - minY);
+  const out = [];
 
-  // Chuẩn hoá tỷ lệ đồng bộ 1:1 với createCeramicGeometry trong orthographicRenderer.js
-  if (customLathePoints && Array.isArray(customLathePoints) && customLathePoints.length >= 4) {
-    let minY = Infinity, maxY = -Infinity, maxX = 0;
-    for (const p of customLathePoints) {
-      const py = p.y !== undefined ? p.y : 0;
-      const px = p.r !== undefined ? p.r : (p.x !== undefined ? p.x : 0);
-      if (py < minY) minY = py;
-      if (py > maxY) maxY = py;
-      if (px > maxX) maxX = px;
+  for (let s = 0; s <= samples; s++) {
+    const y = minY + span * (s / samples);
+    let best = -Infinity;
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i];
+      const b = points[i + 1];
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-12) continue;
+      if ((a.y - y) * (b.y - y) > 0) continue;
+      best = Math.max(best, a.x + ((y - a.y) / dy) * (b.x - a.x));
     }
-    const currentYSpan = Math.max(0.1, maxY - minY);
-    const currentMaxX = Math.max(0.1, maxX);
-
-    let targetYSpan = 2.45;
-    let targetMaxR = 1.15;
-    let targetMinY = -1.15;
-
-    if (modelType === 'bowl') {
-      targetYSpan = 1.20;
-      targetMaxR = 1.40;
-      targetMinY = -0.65;
-    } else if (modelType === 'plate') {
-      targetYSpan = 0.48;
-      targetMaxR = 1.55;
-      targetMinY = -0.22;
-    } else if (modelType === 'mug') {
-      targetYSpan = 1.50;
-      targetMaxR = 1.05;
-      targetMinY = -0.75;
-    }
-
-    const ySpanRatio = currentYSpan / targetYSpan;
-    const alreadyNormalized = ySpanRatio > 0.85 && ySpanRatio < 1.15;
-
-    if (alreadyNormalized) {
-      const rScale = targetMaxR / currentMaxX;
-      profile = customLathePoints.map((p) => {
-        const py = p.y !== undefined ? p.y : 0;
-        const px = p.r !== undefined ? p.r : (p.x !== undefined ? p.x : 0);
-        return { y: py, r: px * rScale };
-      });
-    } else {
-      const yScale = targetYSpan / currentYSpan;
-      const rScale = targetMaxR / currentMaxX;
-      profile = customLathePoints.map((p) => {
-        const py = p.y !== undefined ? p.y : 0;
-        const px = p.r !== undefined ? p.r : (p.x !== undefined ? p.x : 0);
-        return {
-          y: targetMinY + (py - minY) * yScale,
-          r: px * rScale,
-        };
-      });
-    }
+    if (best > -Infinity) out.push({ y, r: Math.max(0, best) });
   }
+  return out;
+}
 
-  // chuẩn hoá thành {y, r} (lathePoints dùng {x:r,y} ; profile dùng {y,r})
-  const pts = profile.map((p) => ({ y: p.y !== undefined ? p.y : 0, r: p.r !== undefined ? p.r : (p.x !== undefined ? p.x : 0) }));
+export function computeDecalPlacement(modelType, customLathePoints, cx, cy, texW, texH, footprintW, footprintH) {
+  const hasCustom = Array.isArray(customLathePoints) && customLathePoints.length >= 4;
+
+  // Decal phải bám đúng bề mặt mà createCeramicGeometry thực sự render.
+  // Chuẩn hoá theo CÙNG cờ profileSpace (không đoán bằng biên độ Y nữa),
+  // rồi chỉ lấy nhánh thành ngoài.
+  const outer = hasCustom
+    ? outerSilhouette(
+      normalizeProfile(
+        customLathePoints.map((p) => ({
+          x: p.x !== undefined ? p.x : (p.r !== undefined ? p.r : 0),
+          y: p.y !== undefined ? p.y : 0,
+        })),
+        modelType,
+        { profileSpace: customLathePoints.profileSpace || 'raw' }
+      )
+    )
+    : buildSurfaceProfile(modelType, { space: 'model' }).map((p) => ({ y: p.y, r: p.r }));
 
   const v = Math.max(0, Math.min(1, 1 - cy / texH)); // 0=base, 1=mouth
-  const minYPt = Math.min(...pts.map((p) => p.y));
-  const maxYPt = Math.max(...pts.map((p) => p.y));
+  const minYPt = outer[0].y;
+  const maxYPt = outer[outer.length - 1].y;
   const yRange = Math.max(0.001, maxYPt - minYPt);
   const yTarget = minYPt + v * yRange;
 
-  const sorted = [...pts].sort((a, b) => a.y - b.y);
-  let yModel = sorted[0].y, r = sorted[0].r;
-  for (let i = 0; i < sorted.length - 1; i++) {
-    if (sorted[i].y <= yTarget && sorted[i + 1].y >= yTarget) {
-      const span = Math.max(0.001, sorted[i + 1].y - sorted[i].y);
-      const frac = (yTarget - sorted[i].y) / span;
-      yModel = sorted[i].y + frac * (sorted[i + 1].y - sorted[i].y);
-      r = sorted[i].r + frac * (sorted[i + 1].r - sorted[i].r);
+  let yModel = outer[0].y;
+  let r = outer[0].r;
+  for (let i = 0; i < outer.length - 1; i++) {
+    if (outer[i].y <= yTarget && outer[i + 1].y >= yTarget) {
+      const span = Math.max(1e-6, outer[i + 1].y - outer[i].y);
+      const frac = (yTarget - outer[i].y) / span;
+      yModel = outer[i].y + frac * (outer[i + 1].y - outer[i].y);
+      r = outer[i].r + frac * (outer[i + 1].r - outer[i].r);
       break;
     }
   }
@@ -1034,14 +989,9 @@ export function computeDecalPlacement(modelType, customLathePoints, cx, cy, texW
  * rơi đúng trên bề mặt thành khởi tạo.
  */
 export function getDefaultModelProfile(modelType = 'bowl') {
-  const curves = {
-    bowl: [{x:0,y:-0.65},{x:0.48,y:-0.65},{x:0.50,y:-0.52},{x:0.68,y:-0.40},{x:0.92,y:-0.22},{x:1.18,y:0.00},{x:1.38,y:0.25},{x:1.48,y:0.50},{x:1.46,y:0.54},{x:1.38,y:0.55},{x:1.26,y:0.50},{x:1.08,y:0.25},{x:0.88,y:0.00},{x:0.62,y:-0.22},{x:0.42,y:-0.40},{x:0.30,y:-0.52},{x:0,y:-0.55}],
-    mug: [{x:0,y:-0.75},{x:0.55,y:-0.75},{x:0.70,y:-0.68},{x:0.85,y:-0.55},{x:0.98,y:-0.35},{x:1.04,y:-0.10},{x:1.04,y:0.10},{x:0.99,y:0.30},{x:0.94,y:0.50},{x:0.98,y:0.65},{x:1.02,y:0.72},{x:0.97,y:0.74},{x:0.90,y:0.70},{x:0.85,y:0.50},{x:0.88,y:0.15},{x:0.85,y:-0.20},{x:0.68,y:-0.50},{x:0.40,y:-0.62},{x:0,y:-0.64}],
-    plate: [{x:0,y:-0.22},{x:0.82,y:-0.22},{x:1.26,y:-0.07},{x:1.76,y:0.12},{x:1.72,y:0.26},{x:1.22,y:0.00},{x:0.76,y:-0.18},{x:0,y:-0.20}],
-    vase: [{x:0,y:-1.15},{x:0.70,y:-1.15},{x:0.75,y:-0.90},{x:1.15,y:-0.30},{x:1.18,y:0.10},{x:0.55,y:0.70},{x:0.48,y:1.10},{x:0.75,y:1.30},{x:0.68,y:1.30},{x:0.40,y:1.05},{x:0.45,y:0.50},{x:0.10,y:0.00},{x:0,y:0.00}],
-    'vase-narrow-neck': [{x:0,y:-1.20},{x:0.55,y:-1.20},{x:0.65,y:-1.00},{x:1.05,y:-0.40},{x:1.15,y:0.00},{x:0.95,y:0.45},{x:0.55,y:0.80},{x:0.28,y:1.00},{x:0.26,y:1.30},{x:0.42,y:1.40},{x:0.35,y:1.40},{x:0.20,y:1.30},{x:0.18,y:0.80},{x:0,y:0.00}],
-  };
-  return curves[modelType] || curves.bowl;
+  // Cùng miền/đường cong với buildLatheProfile ⇒ body và decal dùng chung một
+  // tiết diện, decal không còn lún vào lòng gốm hay lơ lửng ngoài thành.
+  return buildSurfaceProfile(modelType, { space: 'model' }).map((p) => ({ x: p.r, y: p.y }));
 }
 
 

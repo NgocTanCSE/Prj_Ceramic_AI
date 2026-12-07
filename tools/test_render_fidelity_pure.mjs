@@ -9,7 +9,6 @@ const ok = (c, m) => { if (!c) { console.error('  FAIL:', m); failures++; } };
 const size = 4;
 const n = size * size;
 
-// --- silhouetteIoU ---
 const full = new Uint8Array(n).fill(1);
 const empty = new Uint8Array(n).fill(0);
 const half = new Uint8Array(n).fill(0);
@@ -21,7 +20,6 @@ eq(silhouetteIoU(full, empty, size, size), 0.0, 'disjoint masks IoU should be 0'
 eq(silhouetteIoU(half, full, size, size), 0.5, 'half-overlap IoU should be 0.5');
 eq(silhouetteIoU(empty, empty, size, size), 0.0, 'two empty masks IoU should be 0');
 
-// --- rgbMse ---
 const rgbaA = new Uint8Array(n * 4).fill(100); // all (100,100,100,100)
 const rgbaB = new Uint8Array(n * 4).fill(100);
 eq(rgbMse(rgbaA, rgbaB, n), 0, 'identical rgba mse should be 0');

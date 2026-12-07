@@ -70,7 +70,6 @@ const bgOnly = makeRgba(W, H, () => false, STUDIO);
   assert('missing -> ok false', computeSilhouetteFidelity(null, makeRgba(W, H, obj, STUDIO), W, H).ok === false);
   assert('short buffer -> ok false', computeSilhouetteFidelity(makeRgba(W, H, obj, STUDIO).slice(0, 10), makeRgba(W, H, obj, STUDIO), W, H).ok === false);
 }
-// --- NEW: bg normalization (Phase 1-B) ---
 console.log('--- bg normalization (opts.bg / opts.refBg / opts.rendBg) ---');
 {
   // ảnh A: vật light ceramic (250,240,230) trên nền STUDIO -> default studio-mask: cd=2+6+6=14<30 -> rỗng

@@ -1,225 +1,236 @@
 import * as THREE from 'three';
 import { createCeramicTexture, createCeramicTextureCanvas } from './ceramicTextureGenerator.js';
+import {
+  PROFILE_SPEC,
+  buildLatheProfile,
+  buildClosedProfileFromOuter,
+  normalizeProfile,
+  buildMugHandleGeometry as buildHandleFromProfile,
+} from './ceramicProfile.js';
 
 /**
- * Tạo mô hình hình học Three.js chuẩn mực cho từng dáng gốm:
- * Ưu tiên tuyệt đối dùng lathePoints thực tế trích xuất từ phôi ảnh/tiêu bản.
+ * Độ rộng vách nhỏ nhất của một profile khép kín, đo theo phương ngang trên
+ * ~64 mức Y thuộc vùng thân (bỏ 8% sát miệng/sát đáy để tránh mặt vành phẳng
+ * và mặt bàn). Trả null nếu không tìm được cặp giao điểm hợp lệ.
  */
-export function createCeramicGeometry(modelType = 'bowl', lathePoints = null, customGeometry = null) {
+function minWallWidth(points, samples = 64) {
+  const ys = points.map((p) => p.y);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanY = Math.max(1e-6, maxY - minY);
+
+  let min = Infinity;
+  for (let s = 0; s <= samples; s++) {
+    const y = minY + spanY * (0.08 + 0.84 * (s / samples));
+    const xs = [];
+    for (let i = 0; i < points.length - 1; i++) {
+      const p = points[i];
+      const q = points[i + 1];
+      const dy = q.y - p.y;
+      if (Math.abs(dy) < 1e-12) continue;
+      if ((p.y - y) * (q.y - y) > 0) continue;
+      const f = (y - p.y) / dy;
+      xs.push(p.x + f * (q.x - p.x));
+    }
+    const pos = xs.filter((x) => x > 1e-7);
+    if (pos.length < 2) continue;
+    const w = Math.max(...pos) - Math.min(...pos);
+    if (w < min) min = w;
+  }
+  return Number.isFinite(min) ? min : null;
+}
+
+/**
+ * Diện tích có dấu của đa giác 2D (shoelace). Âm = chiều kim đồng hồ.
+ */
+function signedArea(points) {
+  let area = 0;
+  for (let i = 0; i < points.length; i++) {
+    const a = points[i];
+    const b = points[(i + 1) % points.length];
+    area += a.x * b.y - b.x * a.y;
+  }
+  return area / 2;
+}
+
+/**
+ * Trích silhouette thành ngoài (bán kính LỚN NHẤT tại mỗi cao độ) từ profile
+ * khép kín bất kỳ, dùng để dựng lại vách đúng chuẩn.
+ * @returns {Array<{y:number,r:number}>} y ∈ [0, maxY], tăng dần
+ */
+function extractOuterSilhouette(points, samples = 64) {
+  const ys = points.map((p) => p.y);
+  const minY = Math.min(...ys);
+  const maxY = Math.max(...ys);
+  const spanY = Math.max(1e-6, maxY - minY);
+  const outer = [];
+
+  for (let i = 0; i <= samples; i++) {
+    const t = i / samples;
+    const y = minY + t * spanY;
+    let best = 0;
+    for (let j = 0; j < points.length - 1; j++) {
+      const a = points[j];
+      const b = points[j + 1];
+      const dy = b.y - a.y;
+      if (Math.abs(dy) < 1e-12) continue;
+      if ((a.y - y) * (b.y - y) > 0) continue;
+      const f = (y - a.y) / dy;
+      best = Math.max(best, a.x + f * (b.x - a.x));
+    }
+    outer.push({ y: y - minY, r: Math.max(1e-4, best) });
+  }
+  return outer;
+}
+
+/**
+ * Tạo mô hình hình học Three.js chuẩn mực cho từng dáng gốm.
+ *
+ * @param {string} modelType — 'vase' | 'vase-narrow-neck' | 'mug' | 'bowl' | 'plate'
+ * @param {Array<{x?:number,y:number,r?:number}>|null} lathePoints — profile tuỳ biến
+ *   (khép kín hoặc chỉ thành ngoài; x/r = bán kính, y = cao độ)
+ * @param {THREE.BufferGeometry|null} customGeometry — mesh dựng sẵn (ưu tiên cao nhất)
+ * @param {object} options
+ *   - profileSpace: 'raw' (mặc định) | 'normalized' — cờ TƯỜNG MINH thay cho heuristic
+ *     ySpanRatio ±15% cũ. 'normalized' = Y đã đúng không gian scene, chỉ scale bán kính.
+ *   - segments: số lát quanh trục (mặc định 128)
+ * @returns {THREE.BufferGeometry}
+ */
+export function createCeramicGeometry(modelType = 'bowl', lathePoints = null, customGeometry = null, options = {}) {
   if (customGeometry && customGeometry.isBufferGeometry) {
     return customGeometry.clone();
   }
 
+  const segments = Math.max(16, Math.floor(options.segments ?? 128));
+
+  // Cờ không gian profile TƯỜNG MINH, không đoán theo biên độ Y.
+  // Ưu tiên: options.profileSpace → metadata trên mảng (meshInflator) → 'raw'.
+  const profileSpace = options.profileSpace
+    || (Array.isArray(lathePoints) ? lathePoints.profileSpace : null)
+    || 'raw';
+
+  let profile;
+
   if (lathePoints && Array.isArray(lathePoints) && lathePoints.length >= 4) {
-    // Tính toán bounding box thực tế của lathePoints
-    let minY = Infinity, maxY = -Infinity, maxX = 0;
-    for (const p of lathePoints) {
-      if (p.y < minY) minY = p.y;
-      if (p.y > maxY) maxY = p.y;
-      if (p.x > maxX) maxX = p.x;
-    }
-    const currentYSpan = Math.max(0.1, maxY - minY);
-    const currentMaxX = Math.max(0.1, maxX);
+    const pts = lathePoints
+      .map((p) => ({
+        y: Number.isFinite(p.y) ? p.y : 0,
+        x: Number.isFinite(p.x) ? p.x : (Number.isFinite(p.r) ? p.r : 0),
+      }))
+      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y));
 
-    // Chuẩn hóa tỷ lệ theo từng loại hình gốm để KHÔNG BAO GIỜ bị ép bẹt như đĩa xoắn
-    let targetYSpan = 2.45;
-    let targetMaxR = 1.15;
-    let targetMinY = -1.15;
+    // Profile HỞ (một hoặc hai đầu nằm ngoài trục) = chỉ có thành ngoài
+    // (silhouette / getDefaultLatheProfile) → tự khép kín để ra khối rắn:
+    // thêm foot ring, thành trong và vành bo tròn.
+    const isOpen = pts.length >= 4
+      && (Math.abs(pts[0].x) > 1e-3 || Math.abs(pts[pts.length - 1].x) > 1e-3);
 
-    if (modelType === 'bowl') {
-      targetYSpan = 1.20;
-      targetMaxR = 1.40;
-      targetMinY = -0.65;
-    } else if (modelType === 'plate') {
-      targetYSpan = 0.48;
-      targetMaxR = 1.55;
-      targetMinY = -0.22;
-    } else if (modelType === 'mug') {
-      targetYSpan = 1.50;
-      targetMaxR = 1.05;
-      targetMinY = -0.75;
-    }
-
-    // FIX (object height bug): Server (API/server.js) ALREADY normalizes lathePoints to this
-    // exact [targetMinY, targetMinY + targetYSpan] space (lines 626-631). Re-normalizing an
-    // already-normalized profile causes double-normalization height distortion: interior points
-    // (rim extensions +0.04, foot center +0.15 — see server lines 650/659) extend the Y range
-    // beyond the outer curve, so FE's (maxY-minY) > targetYSpan → yScale < 1.0 → object
-    // gets vertically compressed. Detect already-normalized points (Y span within 15% of
-    // target) and use as-is, only adjusting radius if needed.
-    const ySpanRatio = currentYSpan / targetYSpan;
-    const alreadyNormalized = ySpanRatio > 0.85 && ySpanRatio < 1.15;
-
-    let points;
-    if (alreadyNormalized) {
-      // Points already in target Y space — preserve Y, only normalize radius
-      const rScale = targetMaxR / currentMaxX;
-      points = lathePoints.map((p) => new THREE.Vector2(p.x * rScale, p.y));
+    if (isOpen) {
+      const ys = pts.map((p) => p.y);
+      const minY = Math.min(...ys);
+      const spanY = Math.max(1e-6, Math.max(...ys) - minY);
+      const maxR = Math.max(1e-6, ...pts.map((p) => p.x));
+      const closed = buildClosedProfileFromOuter(
+        pts.map((p) => ({ y: p.y - minY, r: p.x })),
+        {
+          modelType,
+          height: spanY,
+          maxRadius: maxR,
+          samples: options.samples,
+          outerSamples: options.samples,
+          rimSegments: options.rimSegments,
+        }
+      );
+      // buildClosedProfileFromOuter dựng trong [0, spanY] → trả Y về đúng gốc
+      // ban đầu để cờ 'normalized' giữ nguyên không gian mà caller đã chuẩn bị.
+      profile = normalizeProfile(
+        closed.map((p) => ({ x: p.x, y: p.y + minY })),
+        modelType,
+        { profileSpace }
+      );
     } else {
-      // Points NOT in target space — full re-normalization (e.g. raw silhouette from meshInflator)
-      const yScale = targetYSpan / currentYSpan;
-      const rScale = targetMaxR / currentMaxX;
-      points = lathePoints.map((p) => {
-        const normY = targetMinY + (p.y - minY) * yScale;
-        const normX = p.x * rScale;
-        return new THREE.Vector2(normX, normY);
-      });
+      // Profile KHÉP KÍN nhưng có thể đến từ nguồn cũ với vách quá mỏng / tự cắt
+      // (vd. getDefaultModelProfile.vase: đáy dày ~0, thành trong cắt thành ngoài).
+      // Sửa tại chỗ: nếu vách mỏng hơn ngưỡng kỹ thuật, lấy lại đúng silhouette
+      // ngoài rồi dựng tiết diện khép kín chuẩn. Bán kính tại mỗi Y được giữ
+      // nguyên (chỉ uniform-scale) nên decal vẫn bám đúng vị trí.
+      const spec = PROFILE_SPEC[modelType] || PROFILE_SPEC.bowl;
+      const maxR = Math.max(1e-6, ...pts.map((p) => p.x));
+      const minWidth = minWallWidth(pts);
+      const required = 0.8 * spec.thicknessRatio * maxR;
+
+      // Rebuild khi vách quá mỏng (nguồn cũ lỗi) HOẶC profile quá thô (< 24 điểm)
+      // ⇒ Lathe 128 lát vẫn ra silhouette lồi lõm nếu chỉ có 8-19 điểm.
+      const tooCoarse = pts.length < 24;
+
+      if (tooCoarse || minWidth === null || minWidth < required) {
+        const ys = pts.map((p) => p.y);
+        const minY = Math.min(...ys);
+        const spanY = Math.max(1e-6, Math.max(...ys) - minY);
+        const outer = extractOuterSilhouette(pts, Math.max(24, options.samples ?? 64));
+        profile = normalizeProfile(
+          buildClosedProfileFromOuter(outer, {
+            modelType,
+            height: spanY,
+            maxRadius: maxR,
+            samples: options.samples,
+            rimSegments: options.rimSegments,
+          }).map((p) => ({ x: p.x, y: p.y + minY })),
+          modelType,
+          { profileSpace }
+        );
+      } else {
+        profile = normalizeProfile(pts, modelType, { profileSpace });
+      }
     }
-
-    const geo = new THREE.LatheGeometry(points, 64);
-    geo.rotateY(Math.PI);
-    return geo;
+  } else {
+    // Không có lathePoints → dựng tiết diện chuẩn từ PROFILE_SPEC.
+    profile = normalizeProfile(buildLatheProfile(modelType, options), modelType, {
+      profileSpace: 'raw',
+    });
   }
 
-  if (modelType === 'vase-narrow-neck') {
-    // Dáng Bình Cổ Nhỏ (Narrow-neck bottle vase): Thân bầu tròn, cổ thon nhỏ, miệng loe thanh thoát
-    const points = [];
-    points.push(new THREE.Vector2(0, -1.2));
-    points.push(new THREE.Vector2(0.55, -1.2));
-    points.push(new THREE.Vector2(0.65, -1.0));
-    points.push(new THREE.Vector2(1.05, -0.4));
-    points.push(new THREE.Vector2(1.15, 0.0));
-    points.push(new THREE.Vector2(0.95, 0.45));
-    points.push(new THREE.Vector2(0.55, 0.8));
-    points.push(new THREE.Vector2(0.28, 1.0));
-    points.push(new THREE.Vector2(0.26, 1.3));
-    points.push(new THREE.Vector2(0.42, 1.4));
-    points.push(new THREE.Vector2(0.35, 1.4));
-    points.push(new THREE.Vector2(0.20, 1.3));
-    points.push(new THREE.Vector2(0.18, 0.8));
-    points.push(new THREE.Vector2(0, 0));
-    const geo = new THREE.LatheGeometry(points, 64);
-    geo.rotateY(Math.PI);
-    return geo;
-  }
+  // Winding: tiết diện khép kín đi "thành trong lên → vành → thành ngoài xuống"
+  // là chiều kim đồng hồ trong mặt (x,y). LatheGeometry giả định profile đi
+  // ngược chiều kim đồng hồ thì pháp tuyến mới hướng RA NGOÀI ⇒ đảo thứ tự điểm
+  // khi signed area âm (nếu không, khối bị lật pháp tuyến, shading tối/sai).
+  const ordered = signedArea(profile) < 0 ? [...profile].reverse() : profile;
 
-  if (modelType === 'vase') {
-    const points = [];
-    points.push(new THREE.Vector2(0, -1.15));
-    points.push(new THREE.Vector2(0.7, -1.15));
-    points.push(new THREE.Vector2(0.75, -0.9));
-    points.push(new THREE.Vector2(1.15, -0.3));
-    points.push(new THREE.Vector2(1.18, 0.1));
-    points.push(new THREE.Vector2(0.55, 0.7));
-    points.push(new THREE.Vector2(0.48, 1.1));
-    points.push(new THREE.Vector2(0.75, 1.3));
-    points.push(new THREE.Vector2(0.68, 1.3));
-    points.push(new THREE.Vector2(0.4, 1.05));
-    points.push(new THREE.Vector2(0.45, 0.5));
-    points.push(new THREE.Vector2(0.1, 0.0));
-    points.push(new THREE.Vector2(0, 0.0));
-    const geo = new THREE.LatheGeometry(points, 64);
-    geo.rotateY(Math.PI);
-    return geo;
-  }
-
-  if (modelType === 'bowl') {
-    // FIX (bug 5 — sai tỷ lệ): Profile có inner wall độ dày thực tế (~8-9%),
-    // đồng bộ với getDefaultModelProfile.bowl + aiPromptParser.js.
-    // Rim curve bo tròn tránh góc sắc.
-    const points = [];
-    points.push(new THREE.Vector2(0, -0.65));        // Tâm chân đế ngoài
-    points.push(new THREE.Vector2(0.48, -0.65));     // Chân đế mộc tiếp đất
-    points.push(new THREE.Vector2(0.50, -0.52));     // Đáy lên
-    points.push(new THREE.Vector2(0.68, -0.40));     // Bụng dưới bắt đầu cong
-    points.push(new THREE.Vector2(0.92, -0.22));     // Thân dưới nở tròn
-    points.push(new THREE.Vector2(1.18, 0.00));      // Thân giữa
-    points.push(new THREE.Vector2(1.38, 0.25));      // Thân trên nở ra miệng
-    points.push(new THREE.Vector2(1.48, 0.50));      // Mép ngoài miệng loe (rộng nhất)
-    points.push(new THREE.Vector2(1.46, 0.54));      // Đỉnh vành miệng bo tròn
-    points.push(new THREE.Vector2(1.38, 0.55));      // Mép trong miệng bo tròn
-    points.push(new THREE.Vector2(1.26, 0.50));      // Vách trong gần miệng (1.38 * 0.91)
-    points.push(new THREE.Vector2(1.08, 0.25));      // Lòng trên
-    points.push(new THREE.Vector2(0.88, 0.00));      // Lòng giữa
-    points.push(new THREE.Vector2(0.62, -0.22));     // Lòng dưới
-    points.push(new THREE.Vector2(0.42, -0.40));     // Lòng về đáy
-    points.push(new THREE.Vector2(0.30, -0.52));     // Lòng sát đáy
-    points.push(new THREE.Vector2(0, -0.55));        // Tâm đáy lòng trong (lòng chân không)
-    const geo = new THREE.LatheGeometry(points, 64);
-    geo.rotateY(Math.PI);
-    return geo;
-  }
-
-  if (modelType === 'plate') {
-    // FIX (bug 5): Profile Y span = 0.60 > target 0.48 → trước đây bị nén dọc.
-    // Điều chỉnh điểm để Y span ∈ [-0.22, +0.26] = 0.48 (targetYSpan).
-    const points = [];
-    points.push(new THREE.Vector2(0, -0.22));
-    points.push(new THREE.Vector2(0.82, -0.22));
-    points.push(new THREE.Vector2(1.26, -0.07));
-    points.push(new THREE.Vector2(1.76, 0.12));
-    points.push(new THREE.Vector2(1.72, 0.26));
-    points.push(new THREE.Vector2(1.22, 0.0));
-    points.push(new THREE.Vector2(0.76, -0.18));
-    points.push(new THREE.Vector2(0, -0.20));
-    const geo = new THREE.LatheGeometry(points, 64);
-    geo.rotateY(Math.PI);
-    return geo;
-  }
-
-  // Mặc định: Cốc gốm (mug)
-  const points = [];
-  points.push(new THREE.Vector2(0, -1.0));
-  points.push(new THREE.Vector2(0.85, -1.0));
-  points.push(new THREE.Vector2(0.92, -0.85));
-  points.push(new THREE.Vector2(0.96, 0.0));
-  points.push(new THREE.Vector2(0.98, 0.95));
-  points.push(new THREE.Vector2(0.92, 1.05));
-  points.push(new THREE.Vector2(0.84, 1.0));
-  points.push(new THREE.Vector2(0.82, -0.82));
-  points.push(new THREE.Vector2(0, -0.82));
-  const geo = new THREE.LatheGeometry(points, 64);
+  const points = ordered.map((p) => new THREE.Vector2(p.x, p.y));
+  const geo = new THREE.LatheGeometry(points, segments);
   geo.rotateY(Math.PI);
+  geo.computeVertexNormals();
   return geo;
 }
+
 /**
- * Tạo quai cầm 3D dáng chữ C kết nối tự động và mượt mà vào thân cốc/ly/tách:
- * - Tự động nội suy bán kính ngoài tại điểm tiếp xúc trên (yTop) và dưới (yBottom)
- * - Ăn sâu nhẹ vào thành gốm để đảm bảo không bị hở khe hoặc bay lơ lửng ngoài không gian
+ * Quai cầm cốc — delegate sang ceramicProfile/ceramicHandle.
+ * Giữ signature cũ: (modelType, profile) để không vỡ import hiện có.
+ *
+ * Quan trọng: profile được normalize về CÙNG không gian với thân
+ * (`createCeramicGeometry`) trước khi dựng quai — nếu không quai sẽ lệch tỷ lệ
+ * khi caller truyền profile thô theo cm (paramsToLathePoints).
+ * `profile` có thể là {x,y} hoặc {r,y}.
  */
 export function createMugHandleGeometry(modelType, profile = null) {
   if (modelType !== 'mug') return null;
 
-  let rTop = 0.94;
-  let rBottom = 0.85;
-  let yTop = 0.50;
-  let yBottom = -0.45;
+  const pts = Array.isArray(profile)
+    ? profile
+      .map((p) => ({
+        y: Number.isFinite(p?.y) ? p.y : 0,
+        x: Number.isFinite(p?.x) ? p.x : (Number.isFinite(p?.r) ? p.r : 0),
+      }))
+      .filter((p) => Number.isFinite(p.x) && Number.isFinite(p.y))
+    : [];
 
-  if (profile && Array.isArray(profile) && profile.length >= 4) {
-    const pts = profile.map((p) => ({
-      y: p.y !== undefined ? p.y : 0,
-      r: p.r !== undefined ? p.r : (p.x !== undefined ? p.x : 0),
-    }));
-    const minY = Math.min(...pts.map((p) => p.y));
-    const maxY = Math.max(...pts.map((p) => p.y));
-    const spanY = Math.max(0.2, maxY - minY);
+  const normalized = pts.length >= 4
+    ? normalizeProfile(pts, 'mug', {
+      profileSpace: profile.profileSpace || 'raw',
+    })
+    : null;
 
-    yTop = maxY - spanY * 0.18;
-    yBottom = minY + spanY * 0.22;
-
-    const sorted = [...pts].sort((a, b) => a.y - b.y);
-    const interpR = (targetY) => {
-      for (let i = 0; i < sorted.length - 1; i++) {
-        if (sorted[i].y <= targetY && sorted[i + 1].y >= targetY) {
-          const frac = (targetY - sorted[i].y) / Math.max(0.001, sorted[i + 1].y - sorted[i].y);
-          return sorted[i].r + frac * (sorted[i + 1].r - sorted[i].r);
-        }
-      }
-      return sorted[sorted.length - 1].r;
-    };
-    rTop = interpR(yTop);
-    rBottom = interpR(yBottom);
-  }
-
-  // Đầu cắm ăn sâu vào thành phôi 0.04 đơn vị để nối liền mộc tự nhiên
-  const p0 = new THREE.Vector3(rTop - 0.04, yTop, 0);
-  const p1 = new THREE.Vector3(rTop + 0.72, yTop - 0.05, 0);
-  const p2 = new THREE.Vector3(rBottom + 0.78, yBottom + 0.22, 0);
-  const p3 = new THREE.Vector3(rBottom - 0.04, yBottom, 0);
-
-  const curve = new THREE.CubicBezierCurve3(p0, p1, p2, p3);
-  const handleRadius = Math.max(0.08, Math.min(0.12, (rTop + rBottom) * 0.065));
-  return new THREE.TubeGeometry(curve, 36, handleRadius, 16, false);
+  return buildHandleFromProfile(normalized, { modelType: 'mug' });
 }
 
 /**
@@ -454,7 +465,7 @@ const renderer = new THREE.WebGLRenderer({
     alpha: false,
     preserveDrawingBuffer: true,
   });
-  renderer.setSize(size, size);
+  renderer.setSize(width, height);
   renderer.setPixelRatio(1);
   renderer.setClearColor(0xfcfbf9, 1.0);
   renderer.toneMapping = THREE.ReinhardToneMapping;
@@ -463,7 +474,6 @@ const renderer = new THREE.WebGLRenderer({
   const scene = new THREE.Scene();
   scene.background = new THREE.Color(0xfcfbf9);
 
-  // Ánh sáng Studio trung tính (color-accurate)
   const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
   scene.add(ambientLight);
   const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);

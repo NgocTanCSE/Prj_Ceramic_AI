@@ -94,7 +94,6 @@ export function normalizeTextForPottery(text, options = {}) {
   };
 }
 
-// ---- internals ----
 function measureLineWidth(ctx, lines, fontCss) {
   ctx.font = fontCss;
   let max = 0;
