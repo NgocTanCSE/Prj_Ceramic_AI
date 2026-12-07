@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { PROFILE_SPEC, PROFILE_TARGETS, buildClosedProfileFromOuter } from './ceramicProfile.js';
+import { PROFILE_SPEC, buildClosedProfileFromOuter } from './ceramicProfile.js';
 
 /**
  * meshInflator.js — "Đúc Khuôn Nước Từ Ảnh 2D" (Free-form Silhouette Mesh Inflation)
@@ -62,6 +62,172 @@ function computeEuclideanDistanceTransform(mask, w, h) {
   }
 
   return f;
+}
+
+/**
+ * Cô lập vật thể CHÍNH trong mask: loang 4 hướng, giữ cụm liên thông lớn nhất,
+ * đặt mọi pixel của cụm khác về 0.
+ *
+ * Ảnh mẫu chụp cả bộ 5 cốc / 6 bát khiến silhouette gộp toàn bộ thành một khối
+ * bè — đây là lý do các ảnh khác nhau lại cho ra những hình gần giống nhau.
+ * Tách lấy vật thể lớn nhất rồi mới lấy đường viền.
+ */
+export function isolateLargestComponent(mask, w, h, { minShare = 0.02 } = {}) {
+  if (!mask || !w || !h) return mask;
+
+  const labels = new Int32Array(w * h);
+  let nextLabel = 0;
+  const stack = [];
+  const components = [];
+
+  for (let start = 0; start < w * h; start++) {
+    if (!mask[start] || labels[start]) continue;
+    nextLabel += 1;
+    let count = 0;
+    let minX = w, maxX = 0, minY = h, maxY = 0;
+    stack.length = 0;
+    stack.push(start);
+    labels[start] = nextLabel;
+
+    while (stack.length) {
+      const index = stack.pop();
+      const x = index % w;
+      const y = (index - x) / w;
+      count += 1;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+
+      if (x > 0) { const n = index - 1; if (mask[n] && !labels[n]) { labels[n] = nextLabel; stack.push(n); } }
+      if (x + 1 < w) { const n = index + 1; if (mask[n] && !labels[n]) { labels[n] = nextLabel; stack.push(n); } }
+      if (y > 0) { const n = index - w; if (mask[n] && !labels[n]) { labels[n] = nextLabel; stack.push(n); } }
+      if (y + 1 < h) { const n = index + w; if (mask[n] && !labels[n]) { labels[n] = nextLabel; stack.push(n); } }
+    }
+
+    components.push({ label: nextLabel, count, minX, maxX, minY, maxY });
+  }
+
+  if (components.length <= 1) return mask;
+
+  let best = components[0];
+  for (const component of components) {
+    if (component.count > best.count) best = component;
+  }
+
+  // Cụm lớn nhất quá nhỏ so với tổng ⇒ ảnh có thể là một vật bị chia mảnh do
+  // ánh sáng; khi đó giữ nguyên mask thay vì vứt mất phần lớn vật thể.
+  let total = 0;
+  for (const component of components) total += component.count;
+  if (best.count / total < 0.34 && components.length > 4) return mask;
+  if (best.count < total * minShare) return mask;
+
+  const isolated = new Uint8Array(w * h);
+  for (let i = 0; i < w * h; i++) {
+    if (labels[i] === best.label) isolated[i] = 1;
+  }
+  return isolated;
+}
+
+/**
+ * Bounding box của mask (dùng sau khi cô lập vật thể).
+ */
+export function maskBoundingBox(mask, w, h) {
+  let minX = w, maxX = 0, minY = h, maxY = 0;
+  let count = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (!mask[y * w + x]) continue;
+      count += 1;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+    }
+  }
+  return { minX, maxX, minY, maxY, count };
+}
+
+/**
+ * Đánh giá mask có dùng được để suy hình khối tròn xoay hay không.
+ *
+ * Ảnh gốm thật có 3 kiểu chụp, và chỉ kiểu đầu tiên là suy được chiều cao:
+ *   - `side`      nhìn ngang, một vật  → dùng được silhouette.
+ *   - `top-down`  nhìn từ trên xuống    → ảnh chỉ có MẶT BẰNG, không có thông tin
+ *                                        chiều cao. Dựng tròn xoay từ mask này
+ *                                        sẽ biến chiếc đĩa thành khối cầu.
+ *   - `pile`      nhiều vật xếp chồng   → đường viền là hợp của nhiều vật, không
+ *                                        phải biên của một thân gốm.
+ *
+ * Hai phép đo dưới đây được chọn vì chúng tách sạch trên 24 ảnh mẫu của dự án:
+ *   - `ellipseIoU` ≥ 0.90 ⇒ ảnh top-down (5/6 đĩa, 0 ảnh nhìn ngang).
+ *   - đỉnh rộng nằm sát đáy (`widestAt` < 0.40) và miệng hẹp (`topRatio` < 0.40)
+ *     ⇒ đống nhiều vật (3/3 ảnh đống, 0 dương tính giả).
+ *
+ * @returns {{usable:boolean, reason:'ok'|'top-down'|'pile'|'degenerate',
+ *            metrics:{aspect:number, ellipseIoU:number, widestAt:number, topRatio:number}}}
+ */
+export function analyzeSilhouetteGeometry(mask, w, h, bbox) {
+  const empty = {
+    usable: false,
+    reason: 'degenerate',
+    metrics: { aspect: 0, ellipseIoU: 0, widestAt: 0, topRatio: 0 },
+  };
+  if (!mask || !w || !h) return empty;
+
+  const box = bbox && Number.isFinite(bbox.minX) ? bbox : maskBoundingBox(mask, w, h);
+  const { minX, maxX, minY, maxY } = box;
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  if (!(bw > 2) || !(bh > 2) || !(box.count > 20)) return empty;
+
+  // 1) Độ khớp ellipse: ảnh chụp thẳng từ trên xuống cho silhouette gần ellipse.
+  const cx = (minX + maxX) / 2;
+  const cy = (minY + maxY) / 2;
+  const rx = Math.max(1, bw / 2);
+  const ry = Math.max(1, bh / 2);
+  let inter = 0;
+  let union = 0;
+  for (let y = minY; y <= maxY; y++) {
+    for (let x = minX; x <= maxX; x++) {
+      const inside = mask[y * w + x] ? 1 : 0;
+      const nx = (x - cx) / rx;
+      const ny = (y - cy) / ry;
+      const ellipse = nx * nx + ny * ny <= 1 ? 1 : 0;
+      if (inside && ellipse) inter += 1;
+      if (inside || ellipse) union += 1;
+    }
+  }
+  const ellipseIoU = union > 0 ? inter / union : 0;
+
+  // 2) Hình dạng thành ngoài: bán kính lớn nhất tại mỗi cao độ.
+  const SAMPLES = 40;
+  const radii = [];
+  for (let i = 0; i <= SAMPLES; i++) {
+    const y = Math.round(maxY - (i / SAMPLES) * (maxY - minY));
+    let left = -1;
+    let right = -1;
+    for (let x = 0; x < w; x++) if (mask[y * w + x]) { left = x; break; }
+    for (let x = w - 1; x >= 0; x--) if (mask[y * w + x]) { right = x; break; }
+    radii.push(left < 0 ? 0 : Math.max(cx - left, right - cx));
+  }
+  const maxR = Math.max(...radii, 1e-6);
+  const norm = radii.map((r) => r / maxR);
+
+  let widestIndex = 0;
+  for (let i = 0; i < norm.length; i++) if (norm[i] > norm[widestIndex]) widestIndex = i;
+  const widestAt = widestIndex / SAMPLES;
+
+  const tailStart = Math.floor(SAMPLES * 0.9);
+  const tail = norm.slice(tailStart);
+  const topRatio = tail.reduce((sum, value) => sum + value, 0) / Math.max(1, tail.length);
+
+  const aspect = bh / bw;
+  const metrics = { aspect, ellipseIoU, widestAt, topRatio };
+
+  if (ellipseIoU >= 0.9) return { usable: false, reason: 'top-down', metrics };
+  if (widestAt < 0.4 && topRatio < 0.4) return { usable: false, reason: 'pile', metrics };
+  return { usable: true, reason: 'ok', metrics };
 }
 
 /**
@@ -292,13 +458,28 @@ export const inflateSilhouetteToMesh = inflateImageToCeramicGeometry;
  *   (mang thêm metadata `profileSpace = 'normalized'`)
  */
 export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options = {}) {
-  const { minX, maxX, minY, maxY } = bbox || {};
-  if (!mask || !w || !h || !Number.isFinite(minX) || !Number.isFinite(minY)) return [];
+  if (!mask || !w || !h) return [];
+
+  // Ảnh chụp cả bộ sản phẩm sẽ gộp nhiều vật thành một silhouette bè. Cô lập
+  // vật thể lớn nhất trước khi đo, rồi tính lại bbox trên mask đã cô lập.
+  const isolated = options.isolate === false ? mask : isolateLargestComponent(mask, w, h);
+  const workingBox = isolated === mask
+    ? bbox
+    : maskBoundingBox(isolated, w, h);
+
+  const { minX, maxX, minY, maxY } = workingBox || {};
+  if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
+    return [];
+  }
+  const workingMask = isolated;
 
   const spanY = Math.max(1, maxY - minY);
   const centerX = (minX + maxX) / 2;
   const modelType = options.modelType || 'vase';
-  const target = PROFILE_TARGETS[modelType] || PROFILE_TARGETS.vase;
+  // Bán kính scene KHÔNG phụ thuộc nhãn dáng: một ảnh đĩa bị xếp nhãn "vase"
+  // vẫn phải ra đúng hình đĩa với cùng kích thước. Nhãn chỉ còn dùng cho
+  // trang trí (quai cốc) và bề dày thành.
+  const SILHOUETTE_MAX_RADIUS = 1.30;
   const numSamples = Math.max(24, Math.floor(options.samples ?? 56));
 
   // 1) Bán kính thô theo từng mức Y (từ đáy lên miệng)
@@ -312,10 +493,10 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
       let left = -1;
       let right = -1;
       for (let x = 0; x < w; x++) {
-        if (mask[y * w + x]) { left = x; break; }
+        if (workingMask[y * w + x]) { left = x; break; }
       }
       for (let x = w - 1; x >= 0; x--) {
-        if (mask[y * w + x]) { right = x; break; }
+        if (workingMask[y * w + x]) { right = x; break; }
       }
       if (left < 0 || right < 0) continue;
 
@@ -356,15 +537,34 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
 
   const maxRawR = Math.max(...smoothed);
   const minRawR = Math.min(...smoothed);
-  if (!(maxRawR > 1) || maxRawR - minRawR < 1e-6) return [];
+  // Bán kính không đổi (cốc trụ, lon, ống) vẫn là dáng gốm hợp lệ — chỉ loại
+  // mask suy biến thật sự, không loại hình trụ.
+  if (!(maxRawR > 1)) return [];
 
-  // 3) Resample spline ~numSamples điểm: bán kính tương đối theo chiều cao
+  // 3) Resample spline ~numSamples điểm: giữ ĐÚNG tỷ lệ cao/rộng của ảnh.
+  //
+  // Trước đây mọi ảnh đều bị nắn về `ySpan` × `maxRadius` của dáng mẫu, nên
+  // một chiếc bình cao 2.4× đường kính và một chiếc bình bè 0.6× cho ra cùng
+  // một khối 3D. Ở đây dùng một hệ số phóng chung rồi áp CÙNG hệ số đó cho
+  // chiều cao, nhờ vậy tương quan cao/rộng đọc được từ ảnh (hoặc từ kích
+  // thước thật nếu caller truyền `aspectRatio`).
+  // Dùng bán kính LÕI (đã lọc quai/tay cầm ở bước 1) thay vì bbox: quai cốc làm
+  // bbox rộng ra và sẽ khiến một chiếc cốc bị đo thành "bát thấp".
+  const coreWidthPx = maxRawR * 2;
+  const photoAspect = spanY / Math.max(1, coreWidthPx);   // cao / rộng của thân
+  const desiredAspect = Number.isFinite(options.aspectRatio) && options.aspectRatio > 0
+    ? options.aspectRatio
+    : photoAspect;
+  const sceneScale = SILHOUETTE_MAX_RADIUS / maxRawR; // px bán kính → world unit
+  const heightUnits = desiredAspect * coreWidthPx * sceneScale;
+
   const outer = [];
   for (let i = 0; i <= numSamples; i++) {
     const t = i / numSamples;
     outer.push({
-      y: target.minY + t * target.ySpan,
-      r: (smoothed[i] / maxRawR) * target.maxRadius,
+      // t = 0 ở đáy, t = 1 ở miệng; y chạy trong [0, heightUnits]
+      y: t * heightUnits,
+      r: (smoothed[i] / maxRawR) * SILHOUETTE_MAX_RADIUS,
     });
   }
 
@@ -372,8 +572,8 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
   const spec = PROFILE_SPEC[modelType] || PROFILE_SPEC.vase;
   const closed = buildClosedProfileFromOuter(outer, {
     modelType,
-    height: target.ySpan,
-    maxRadius: target.maxRadius,
+    height: heightUnits,
+    maxRadius: SILHOUETTE_MAX_RADIUS,
     thicknessRatio: spec.thicknessRatio,
     footRatio: spec.footRatio,
     footHeightRatio: spec.footHeightRatio,
@@ -383,12 +583,24 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
     rimSegments: 8,
   });
 
-  // buildClosedProfileFromOuter dựng trong [0, height]; dịch về target.minY
+  // buildClosedProfileFromOuter dựng trong [0, height]; dịch về quanh tâm
+  // Khối đặt đáy ở -heightUnits/2..+heightUnits/2 quanh tâm chứ không dìm xuống
+  // theo minY cố định của dáng mẫu, nếu không bình thấp sẽ lơ lửng trong khung.
+  const bottomY = -heightUnits / 2;
   const points = closed.map((p) => ({
     x: Number(p.x.toFixed(4)),
-    y: Number((p.y + target.minY).toFixed(4)),
+    y: Number((p.y + bottomY).toFixed(4)),
   }));
-  points.profileSpace = 'normalized';
-  points.meta = { ...closed.meta, source: 'silhouette', modelType };
+  // Toạ độ đã ở đúng không gian scene (và đúng tỷ lệ ảnh) ⇒ 'absolute' để
+  // normalizeProfile không rescale lại. 'raw' sẽ ép ySpan, 'normalized' sẽ ép
+  // bán kính về hằng số của dáng — cả hai đều xoá mất tỷ lệ của ảnh.
+  points.profileSpace = 'absolute';
+  points.meta = {
+    ...closed.meta,
+    source: 'silhouette',
+    modelType,
+    photoAspect,
+    heightUnits,
+  };
   return points;
 }

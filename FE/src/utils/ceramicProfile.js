@@ -241,6 +241,64 @@ export const PROFILE_META = Object.freeze({
   }),
 });
 
+/**
+ * Đọc quy cách (cao × đường kính) TỪ HÌNH KHỐI đã dựng, không lấy từ chữ.
+ *
+ * Ảnh 2D chỉ cho biết TỶ LỆ cao/rộng, không cho biết kích thước tuyệt đối, nên
+ * cách duy nhất để số in ra không mâu thuẫn với khối 3D là: chọn một kích thước
+ * quy chuẩn của dáng rồi suy kích thước còn lại từ tỷ lệ đo được. Nhờ vậy một
+ * chiếc bình bè 0.56× sẽ ghi "Đường kính 12cm × Cao 6,7cm" thay vì dán nhãn
+ * "Cao 22cm × Đường kính 12cm" của bình cao.
+ *
+ * @param {Array<{x:number,y:number}>} lathePoints tiết diện đã ở không gian scene
+ * @param {string} modelType
+ * @returns {{heightCm:number, diameterCm:number, aspect:number|null, text:string, measured:boolean}}
+ */
+export function describeProfileDimensions(lathePoints, modelType = 'bowl') {
+  const meta = PROFILE_META[modelType] || PROFILE_META.vase;
+  const round = (value) => Math.round(value * 10) / 10;
+  const fmt = (value) => `${round(value)}`.replace('.', ',');
+
+  const points = (Array.isArray(lathePoints) ? lathePoints : [])
+    .filter((p) => Number.isFinite(p?.x) && Number.isFinite(p?.y));
+
+  let maxRadius = 0;
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of points) {
+    const r = Math.abs(p.x);
+    if (r > maxRadius) maxRadius = r;
+    if (p.y < minY) minY = p.y;
+    if (p.y > maxY) maxY = p.y;
+  }
+
+  const heightUnits = maxY - minY;
+  const diameterUnits = maxRadius * 2;
+  const measured = points.length >= 4 && maxRadius > 1e-4 && heightUnits > 1e-4;
+
+  let aspect = null;
+  let heightCm = meta.heightCm;
+  let diameterCm = meta.widthCm;
+
+  if (measured) {
+    aspect = heightUnits / diameterUnits;
+    // aspect ≥ 1: vật cao hơn rộng ⇒ neo chiều cao, suy đường kính.
+    if (aspect >= 1) {
+      heightCm = meta.heightCm;
+      diameterCm = heightCm / aspect;
+    } else {
+      diameterCm = meta.widthCm;
+      heightCm = diameterCm * aspect;
+    }
+  }
+
+  const text = diameterCm >= heightCm
+    ? `Đường kính ${fmt(diameterCm)}cm × Cao ${fmt(heightCm)}cm`
+    : `Cao ${fmt(heightCm)}cm × Đường kính ${fmt(diameterCm)}cm`;
+
+  return { heightCm: round(heightCm), diameterCm: round(diameterCm), aspect, text, measured };
+}
+
 
 function clamp(v, lo, hi) {
   return Math.min(hi, Math.max(lo, v));
@@ -578,7 +636,8 @@ export function getDefaultModelProfile(modelType = 'bowl') {
  *
  * @param {Array<{x?:number,y:number,r?:number}>} points
  * @param {string} modelType
- * @param {{profileSpace?: 'raw'|'normalized'}} options
+ * @param {{profileSpace?: 'raw'|'normalized'|'absolute'}} options
+ *   - 'absolute': dùng nguyên toạ độ (profile đã nằm trong không gian scene).
  *   - 'normalized': giữ nguyên Y, chỉ scale bán kính về target.
  *   - 'raw' (mặc định): scale cả X và Y (map Y span → target ySpan).
  * @returns {Array<{x:number,y:number}>}
@@ -606,6 +665,12 @@ export function normalizeProfile(points, modelType = 'bowl', options = {}) {
   }
   const currentYSpan = Math.max(1e-6, maxY - minY);
   const currentMaxX = Math.max(1e-6, maxX);
+
+  // 'absolute' = đã ở toạ độ scene (vd. dựng từ silhouette ảnh thật). Phải
+  // giữ NGUYÊN cả X và Y, nếu không tỷ lệ cao/rộng đọc từ ảnh bị bóp méo.
+  if (profileSpace === 'absolute') {
+    return src.map((p) => ({ x: p.x, y: p.y }));
+  }
 
   const rScale = target.maxRadius / currentMaxX;
 
