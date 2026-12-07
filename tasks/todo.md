@@ -64,6 +64,21 @@
 ## Phase 9 — Dọn giao diện
 - [x] T9.1: Gỡ marquee ticker ở `HomeScreen`, CSS liên quan và `useScrollVelocity.js`
 
+## Phase 10 — Decal tiêu bản: tách đúng NÉT VẼ khỏi thân gốm
+Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một mảng/vệt tối dán trên thân 3D".
+- [x] T10.1: `computeDecalPlacement` lệch pha 90° — `LatheGeometry` + `rotateY(Math.PI)` đặt đỉnh tại `(-r·sinφ, y, -r·cosφ)`, không phải `(-r·cosφ, y, -r·sinφ)`; sửa vị trí + pháp tuyến
+- [x] T10.2: Hộp chiếu decal sâu bằng đường kính thân ⇒ chiếu xuyên thành, hiện mảng trên mặt trong lòng gốm. Độ sâu = `min(2r, 2·sagitta + 0.12)` và `cullInwardFaces()` bỏ tam giác quay lưng projector
+- [x] T10.3: Gộp cơ chế decal: `ceramicDecals.attachCeramicDecals` dùng chung cho `CeramicCanvas3D` và `orthographicRenderer` (6 ảnh góc trước đây cuộn nguyên ảnh chụp quanh miệng)
+- [x] T10.4: Men tham chiếu CỤC BỘ thay cho màu men trung bình cả phôi — nửa thân khuất sáng từng bị nhận là hoa văn
+- [x] T10.5: Blur tham chiếu lượt 2 có loại ngoại lai (robust) — nét vẽ rộng không còn tự kéo tham chiếu về phía nó, hết mảng men be quanh nét
+- [x] T10.6: Raster bằng mask ăn mòn 2px — mép silhouette anti-alias không còn bị nhận là nét vẽ (hết đường viền chạy quanh thân)
+- [x] T10.7: Loại lòng miệng (sáng, gần như vô sắc) khỏi decal — hết mảng trắng lơ lửng khi cốc/bát chụp hơi cao
+- [x] T10.8: Bỏ pixel cùng tông viền miệng khỏi decal khi `rimStyle !== 'none'` — vành miệng là elip vắt ngang thân ảnh, dán lên thân tròn xoay thành vệt vàng vô nghĩa (viền đã được lớp men vẽ sẵn)
+- [x] T10.9: Feather rìa decal bằng blur premultiplied alpha rồi chia lại — hết viền/đốm đen do RGB vùng trong suốt là (0,0,0)
+- [x] T10.10: `decalMotifDecision.js` — độ đặc `decalFill` thay heuristic "màu trội"; ngưỡng 0.6 nằm giữa 0.55 (motif rời) và 0.62 (phủ kín)
+- [x] T10.11: Ảnh bị `analyzeSilhouetteGeometry` loại (nhìn từ trên / chồng vật) thì bỏ decal — không xác định được decal nằm đâu trên thân
+- [x] T10.12: `tools/test_decal_motif_decision.mjs`, `tools/test_decal_raster.mjs`, `tools/test_decal_inner_wall.mjs`
+
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
 - [ ] Test tự động `cloudflareService` (mock fetch: 410/429/5xx/timeout)
@@ -75,7 +90,7 @@
 - [x] Chat fallback rule-engine trả lời khi không có key Cloudflare
 - [x] `grep gradio|HF_|gemini` trong `API/` sạch (trừ `node_modules`)
 - [x] `npx vite build` xanh
-- [x] `tools/test_*.mjs` — 9/9 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`)
+- [x] `tools/test_*.mjs` — 12/12 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`; `test_decal_raster` cần dev server `:3101`)
 - [x] Playwright e2e — 63/63 PASS
 
 ## Giới hạn đã biết của silhouette 1 ảnh

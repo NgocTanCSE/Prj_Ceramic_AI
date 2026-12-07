@@ -37,9 +37,32 @@ hệ thống trả lời bằng **rule-engine gốm sứ nội bộ (offline)**.
   từ text parser, nên bình cao và bình thấp ra số đo khác nhau.
 - `ceramicSpecimenAnalyzer.js`: `objectMask` được dựng cùng vòng quét bbox; pixel họa tiết chỉ
   được nhận khi nằm trong thân gốm, decal cũng bị cắt theo mask → hết vệt đen do nền/bóng đổ.
+
 - FE: ảnh upload gọi `/api/ai/image-to-3d` (timeout 25s, fallback `parsePromptToConcept`),
   canvas đo dùng cạnh dài cố định thay vì ép 128×128 (giữ tỷ lệ ảnh).
 - Home: gỡ marquee ticker cùng `useScrollVelocity.js` và CSS liên quan.
+
+## Decal tiêu bản (Phase 10)
+Chuỗi lỗi cùng một triệu chứng — "một mảng/vệt tối dán trên thân 3D" — đã truy hết gốc:
+- **Lệch pha 90°** trong `computeDecalPlacement`: `LatheGeometry` + `rotateY(Math.PI)` đặt đỉnh tại
+  `(-r·sinφ, y, -r·cosφ)`, không phải `(-r·cosφ, y, -r·sinφ)`. Decal rơi lệch một phần tư vòng.
+- **Hộp chiếu sâu bằng đường kính thân** ⇒ chiếu xuyên thành, sinh mảng trên mặt trong lòng gốm
+  (nhìn qua miệng thành vết mực). Nay `depth = min(2r, 2·sagitta + 0.12)` + `cullInwardFaces()`.
+- **Hai đường dựng hình dán khác nhau**: `orthographicRenderer` cuộn nguyên ảnh chụp quanh trục
+  (cả nền + bóng đổ). Nay `attachCeramicDecals` dùng chung cho cả canvas 3D và 6 ảnh góc.
+- **Tham chiếu men**: so với màu men trung bình cả phôi thì nửa thân khuất sáng "lệch men" và bị
+  nhận là hoa văn → decal là cả mảng thân. Nay tham chiếu là men LÀM MỜ CỤC BỘ (`refRadius`), và
+  blur lượt 2 loại ngoại lai để nét vẽ rộng không tự kéo tham chiếu về phía nó.
+- **Rìa decal**: blur chỉ alpha giữ nguyên RGB ⇒ rìa mờ vẫn là (0,0,0) ⇒ viền đen. Nay blur
+  premultiplied alpha rồi chia lại.
+- **Mép silhouette anti-alias** và **lòng miệng** đều "lệch men" nên từng lọt vào decal; nay raster
+  dùng mask ăn mòn 2px và loại pixel sáng-vô-sắc.
+- **Vành miệng**: viền đã được lớp men vẽ theo `rimStyle`, nhưng dải da lươn/chỉ vàng trong ảnh
+  (elip vắt ngang thân) cũng bị bóc vào decal. Nay bỏ pixel cùng tông viền khi `rimStyle !== 'none'`.
+- **Khi nào bóc decal**: `decalMotifDecision.js` dùng `decalFill` (độ đặc trong khung bao). Đo 24 ảnh
+  mẫu: motif rời 0.10–0.55, phủ kín 0.62–0.71, ngưỡng `WHOLE_SURFACE_FILL = 0.6` nằm giữa khoảng
+  trống. Thay heuristic `dominantShare < 0.09` từng loại oan 15/24 ảnh.
+- **Ảnh không dựng được silhouette ngang** (`top-down`/`pile`) thì bỏ decal: không biết nó nằm đâu trên thân.
 
 ## Hạng mục đang mở
 - [ ] Rate-limit + cache cho endpoint AI (tránh gọi Cloudflare lặp lại cùng prompt).
@@ -59,3 +82,6 @@ hệ thống trả lời bằng **rule-engine gốm sứ nội bộ (offline)**.
 - `node --check API/server.js API/aiService.js API/cloudflareService.js`
 - `cd API && PORT=8077 node server.js` → `curl localhost:8077/api/health`
 - `curl -X POST localhost:8077/api/ai/chat -H 'Content-Type: application/json' -d '{"message":"men xanh đồng"}'`
+- `for f in tools/test_*.mjs; do node "$f" || break; done` — 12/12 PASS
+  (`test_bowl_photo` cần API `:8001`; `test_decal_raster` cần dev server `:3101`)
+- `cd FE && npx playwright test` — 63/63 PASS
