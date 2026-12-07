@@ -12,13 +12,7 @@ import { sketchPatternImage } from '../utils/patternSketcher.js';
 import { downloadCeramicPackage } from '../utils/ceramicExporter.js';
 import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, inflateSilhouetteToMesh } from '../utils/meshInflator.js';
 
-/* ──────────────────────────────────────────────────────────
-   AICoCreatorScreen - Bàn Phác Thảo & Bản Vẽ Trực Giao 6 Mặt
-   - Pipeline AI đơn giản hóa (bỏ HF ZeroGPU/InstantMesh):
-     1. Cloudflare LLaMA Vision: Khách upload ảnh ➔ concept {archetype, shapeParams}
-     2. Catmull-Rom spline: shapeParams ➔ lathePoints (parametric 3D geometry)
-     3. Three.js: Render lathePoints ngay trên StudioCanvas (không cần .glb)
-   ────────────────────────────────────────────────────────── */
+// Bàn phác thảo AI: prompt/ảnh → concept tham số → lathePoints → xem trước 3D và 6 góc chiếu.
 
 export default function AICoCreatorScreen({
   aiApiBase = import.meta.env.VITE_AI_API_BASE_URL || 'http://localhost:8000'
@@ -67,7 +61,7 @@ export default function AICoCreatorScreen({
     return () => clearInterval(timer);
   }, [isLoading]);
 
-  // Bắt sự kiện khi mô hình 3D (.glb) load xong trong CeramicCanvas3D -> Tự động chụp 6 góc
+  // GLB load xong → chụp lại 6 góc trực giao.
   const handleModelLoaded = (model3D) => {
     if (!model3D) return;
     try {
@@ -79,7 +73,7 @@ export default function AICoCreatorScreen({
       console.warn('Lỗi tự động chụp 6 góc trực giao từ model 3D:', err);
     }
   };
-// Procedural fallback: khi API Cloudflare không khả dụng, dùng parsePromptToConcept local
+  // Fallback cục bộ khi API Cloudflare không khả dụng.
   const handleGenerateAIFallback = async (text) => {
     let concept = null;
     try {
@@ -147,21 +141,13 @@ try {
       setIsLoading(false);
       showToast(`Đã tạo mẫu 3D "${concept.title}"!`, 'success');
     } catch (renderErr) {
-      console.error('generateOrthographicViews ERROR:', renderErr);
-      console.error('Stack:', renderErr?.stack);
-      console.error('Concept data:', JSON.stringify({
-        modelType: concept.modelType,
-        lathePoints: concept.lathePoints?.slice?.(0, 5),
-        pattern: concept.pattern,
-        glaze: concept.suggestedGlaze,
-      }, null, 2));
+      console.warn('Không dựng được ảnh xem trước 3D:', renderErr?.message || renderErr);
       setIsLoading(false);
-      setError('Lỗi render 3D: ' + (renderErr?.message || renderErr) + '\nStack: ' + (renderErr?.stack || ''));
-      throw renderErr;
+      setError('Không dựng được mẫu 3D. Vui lòng thử lại.');
     }
   };
 
-  // GIAI ĐOẠN 1: Khách gõ prompt -> gọi trực tiếp Cloudflare LLaMA -> concept parametric -> spline 3D
+  // Prompt → Cloudflare LLaMA → concept tham số → spline 3D.
   const handleGenerateFromPrompt = async (queryText) => {
     const text = (queryText || prompt).trim();
     if (!text) {
@@ -174,7 +160,6 @@ try {
     setError(null);
 
     try {
-      // Gọi handleGenerateAIFallback — Cloudflare LLaMA → shapeParams → Catmull-Rom spline
       await handleGenerateAIFallback(text);
     } catch (err) {
       console.warn('handleGenerateAIFallback error:', err);
@@ -183,7 +168,7 @@ try {
     }
   };
 
-  // GIAI ĐOẠN 2: Khách duyệt ảnh 2D -> gọi trực tiếp Cloudflare Vision → concept parametric → spline
+  // Ảnh 2D → Cloudflare Vision → concept tham số → spline 3D.
   const handleBuild3DFrom2D = async (imageUrl, promptText) => {
     setIsLoading(true);
     setLoadingMessage('Cloudflare Vision đang phân tích & sinh model 3D tham số...');
@@ -206,7 +191,6 @@ try {
     }
 
     if (imageBase64) {
-      // Gọi handleSpecimenFallback — Cloudflare Vision → shapeParams → Catmull-Rom spline
       try {
         await handleSpecimenFallback(imageBase64, promptText, null);
       } catch (fbErr) {
@@ -215,13 +199,12 @@ try {
         showToast('Phân tích ảnh sang 3D thất bại. Vui lòng thử lại.', 'error');
       }
     } else {
-      // Không có ảnh — dùng LLaMA text-to-concept
       setLoadingMessage('Cloudflare LLaMA đang sinh model 3D từ mô tả...');
       await handleGenerateAIFallback(promptText || 'Tiêu Bản Gốm Sứ');
     }
   };
 
-  // Nạp ảnh phác thảo/chụp tay -> AI làm sạch & dựng 3D
+  // Ảnh phác thảo tải lên → phân tích → dựng 3D.
   const handleUploadSketch = async (file) => {
     if (!file) return;
     setIsLoading(true);
@@ -235,7 +218,6 @@ try {
           const imageBase64 = reader.result;
           const promptText = prompt.trim() || file.name.replace(/\.[^/.]+$/, '');
 
-          // Trực tiếp chuyển sang phân tích tham số LLaMA (bỏ qua HF ZeroGPU — luôn quota thấp)
           try {
             await handleSpecimenFallback(imageBase64, promptText, file);
           } catch (fbErr) {
@@ -451,8 +433,7 @@ try {
       });
       showToast('Đã tải xuống thành công trọn bộ file 3D & 6 ảnh chiếu!', 'success');
     } catch (err) {
-      console.error(err);
-      showToast('Lỗi khi tải gói file: ' + err.message, 'error');
+      showToast('Lỗi khi tải gói file: ' + (err?.message || err), 'error');
     } finally {
       setIsExporting(false);
     }
@@ -496,7 +477,7 @@ try {
     showToast('Đang đưa tác phẩm vào Xưởng Gốm 3D...');
   };
 
-  // ── Đặt lịch ngắm mẫu tại xưởng (giống nút "Đặt lịch" trên ProductCard) ──
+  // Đặt lịch ngắm mẫu tại xưởng.
   // Đóng gói concept đang xem (tiêu đề, dáng, ảnh view đầu tiên) thành "mẫu đã chọn"
   // rồi chuyển thẳng sang form đặt lịch. KHÔNG gọi selectProductForDesign
   // để không reset lathePoints/pattern của bản phác thảo.
@@ -527,9 +508,7 @@ try {
 
   return (
     <div className="w-full h-full overflow-hidden bg-ceramic-paper flex flex-col">
-      {/* ────────────────────────────────────────────────────────
-          TRẠNG THÁI 1: Giao diện AI Tư vấn ở màn hình khởi đầu
-          ──────────────────────────────────────────────────────── */}
+      {/* Trạng thái 1: màn hình khởi đầu */}
       {!conceptResult && (
         <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-12 max-w-4xl mx-auto w-full space-y-8 animate-fade-in">
           {/* Logo & Headline */}
@@ -680,9 +659,7 @@ try {
         </div>
       )}
 
-      {/* ────────────────────────────────────────────────────────
-          TRẠNG THÁI 2: Bản vẽ & Không gian 3D tương tác (Kết quả)
-          ──────────────────────────────────────────────────────── */}
+      {/* Trạng thái 2: bản vẽ & không gian 3D kết quả */}
       {conceptResult && (
         <div className="px-6 md:px-8 py-3 space-y-2 animate-fade-in flex-1 flex flex-col overflow-hidden">
           {/* Top Search Bar (Cho phép gõ lại / tải ảnh mới mà không mất giao diện) */}

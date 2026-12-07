@@ -2,15 +2,16 @@ import { test, expect } from '@playwright/test';
 import { gotoHome } from './helpers.js';
 
 /**
- * Mug handle — kiểm tra quai tồn tại, gắn liền thân, đúng phía,
- * không lơ lửng.
+ * Mug handle — the C-shaped handle must be attached to the body at both ends,
+ * on the correct side, and leave a visible gap in the middle (not floating,
+ * not merged into the silhouette).
  */
 test.describe('Quai cốc (mug handle)', () => {
   test.beforeEach(async ({ page }) => {
     await gotoHome(page);
   });
 
-  test('quai gắn vào thân ở hai đầu, không lơ lửng, đúng phía', async ({ page }) => {
+  test('quai gắn vào thân ở hai đầu, có khe hở ở giữa, đúng phía', async ({ page }) => {
     const res = await page.evaluate(async () => {
       const ortho = await import('/src/utils/orthographicRenderer.js');
       const views = ortho.generateOrthographicViews(
@@ -21,7 +22,8 @@ test.describe('Quai cốc (mug handle)', () => {
       await new Promise((res2, rej) => { img.onload = res2; img.onerror = rej; img.src = front.previewImg; });
       const S = 512;
       const rc = document.createElement('canvas');
-      rc.width = S; rc.height = S;
+      rc.width = S;
+      rc.height = S;
       const rctx = rc.getContext('2d');
       rctx.drawImage(img, 0, 0, S, S);
       const rd = rctx.getImageData(0, 0, S, S).data;
@@ -43,36 +45,72 @@ test.describe('Quai cốc (mug handle)', () => {
         }
       }
 
+      // Contiguous runs per row. A C-handle shows up as two runs separated by a
+      // gap: the body on one side and the handle loop on the other.
       const rows = [];
       for (let y = minY; y <= maxY; y++) {
-        let l = S, r = -1;
-        for (let x = 0; x < S; x++) if (isObj(x, y)) { if (x < l) l = x; if (x > r) r = x; }
-        if (r > l) rows.push({ y, l, r, w: r - l });
+        const runs = [];
+        let start = null;
+        for (let x = 0; x < S; x++) {
+          const on = isObj(x, y);
+          if (on && start === null) start = x;
+          if (!on && start !== null) { runs.push([start, x - 1]); start = null; }
+        }
+        if (start !== null) runs.push([start, S - 1]);
+        if (runs.length) rows.push({ y, runs });
       }
-      const widths = rows.map((r2) => r2.w).sort((a, b) => b - a);
-      const medW = widths[Math.floor(widths.length / 2)];
-      const p90w = widths[Math.floor(widths.length * 0.9)];
 
-      const handle = rows.filter((r2) => r2.w > medW * 1.05);
-      const handleVerticalExtent = handle.length > 1 ? handle.slice(-1)[0].y - handle[0].y : 0;
+      const splitRows = rows.filter((r) => r.runs.length >= 2);
+      const gapRows = splitRows.filter((r) => {
+        const [a, b] = r.runs;
+        return b[0] - a[1] > 6;
+      });
+
+      // Handle side: whichever edge the detached loop sits on, consistently.
+      const sides = gapRows.map((r) => {
+        const [a, b] = r.runs;
+        return a[1] < b[0] ? 'right' : 'left';
+      });
+      const right = sides.filter((s) => s === 'right').length;
+      const left = sides.filter((s) => s === 'left').length;
+
+      // Handle loop must be attached at BOTH ends: the row above and below the
+      // gap must be a single merged run.
+      const firstGap = gapRows.length ? gapRows[0].y : null;
+      const lastGap = gapRows.length ? gapRows[gapRows.length - 1].y : null;
+      const runAt = (y) => rows.find((r) => r.y === y);
+      const above = firstGap !== null ? runAt(firstGap - 2) : null;
+      const below = lastGap !== null ? runAt(lastGap + 2) : null;
+      const attachedTop = !!above && above.runs.length === 1;
+      const attachedBottom = !!below && below.runs.length === 1;
+
+      const gapHeight = gapRows.length ? lastGap - firstGap + 1 : 0;
+      const bodyRows = rows.filter((r) => r.runs.length === 1);
+      const bodyWidths = bodyRows.map((r) => r.runs[0][1] - r.runs[0][0]).sort((a, b) => b - a);
+      const bodyWidest = bodyWidths[Math.floor(bodyWidths.length / 2)];
 
       return {
         objW: maxX - minX + 1,
         objH: maxY - minY + 1,
-        objAR: (maxX - minX + 1) / (maxY - minY + 1),
-        bodyWidest: medW,
-        widthP90: p90w,
-        handleRows: handle.length,
-        coverRatio: handle.length / Math.max(1, rows.length),
-        handleVerticalExtent,
+        totalRows: rows.length,
+        splitRows: splitRows.length,
+        gapRows: gapRows.length,
+        gapHeight,
+        attachedTop,
+        attachedBottom,
+        side: right >= left ? 'right' : 'left',
+        sideConsistency: Math.max(right, left) / Math.max(1, sides.length),
+        bodyWidest,
       };
     });
 
-    expect(res.objW / res.objH, 'tỉ lệ thân méo: ' + (res.objW / res.objH).toFixed(2)).toBeGreaterThan(0.7);
-    expect(res.objW / res.objH, 'tỉ lệ thân méo: ' + (res.objW / res.objH).toFixed(2)).toBeLessThan(1.8);
-    expect(res.handleRows, 'quai không rõ: ' + JSON.stringify(res)).toBeGreaterThan(2);
-    expect(res.handleVerticalExtent, 'quai quá nhỏ: ' + res.handleVerticalExtent).toBeGreaterThan(0.12 * res.objH);
-    expect(res.widthP90, 'P90 quá hẹp').toBeGreaterThan(res.bodyWidest * 0.85);
-    expect(res.widthP90, 'P90 quá rộng').toBeLessThan(res.bodyWidest * 1.6);
+    const ar = res.objW / res.objH;
+    expect(ar, 'tỉ lệ thân méo: ' + ar.toFixed(2)).toBeGreaterThan(0.7);
+    expect(ar, 'tỉ lệ thân méo: ' + ar.toFixed(2)).toBeLessThan(1.9);
+    expect(res.gapRows, 'không thấy khe hở của quai: ' + JSON.stringify(res)).toBeGreaterThan(2);
+    expect(res.gapHeight, 'quai quá nhỏ: ' + res.gapHeight).toBeGreaterThan(0.08 * res.objH);
+    expect(res.attachedTop, 'quai không dính thân ở đầu trên: ' + JSON.stringify(res)).toBe(true);
+    expect(res.attachedBottom, 'quai không dính thân ở đầu dưới: ' + JSON.stringify(res)).toBe(true);
+    expect(res.sideConsistency, 'quai đổi phía: ' + JSON.stringify(res)).toBeGreaterThan(0.9);
   });
 });

@@ -38,6 +38,7 @@ export const NAV = {
   gallery: 'Thư viện mẫu',
   aiCreator: 'Phác thảo mẫu',
   studio: 'Xưởng tạo hình',
+  newsroom: 'Bảng tin',
   cart: 'Giỏ hàng',
   schedule: 'Đặt lịch ngắm mẫu',
 };

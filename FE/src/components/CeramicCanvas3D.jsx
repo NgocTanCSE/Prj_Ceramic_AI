@@ -2,23 +2,539 @@ import React, { useEffect, useRef, useState, useCallback } from 'react';
 import * as THREE from 'three';
 import { DecalGeometry } from 'three/examples/jsm/geometries/DecalGeometry.js';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
+import { RoomEnvironment } from 'three/examples/jsm/environments/RoomEnvironment.js';
 import {
   createCeramicTextureCanvas, createDecalCanvases, computeDecalPlacement,
-  getDefaultModelProfile, getDefaultLatheProfile, imageCache,
+  getDefaultModelProfile, imageCache,
 } from '../utils/ceramicTextureGenerator';
 import { createCeramicGeometry, createMugHandleGeometry } from '../utils/orthographicRenderer';
 import { renderFidelityScore } from '../utils/renderFidelity';
 import { createRadialShadowCanvas, createContactShadowCanvas } from '../utils/shadowCanvas';
-
-// Studio backdrop colour (warm paper). Kept as {r,g,b} (0-255) so the scene
-// background can be built from separate channels — passing a single float to
-// THREE.Color is misread as a hex code (0x000000 = black).
-const STUDIO_BG = { r: 0xf4, g: 0xf1, b: 0xea };
-
-// Small outward offset (world units) applied along a placement normal so decals
-// sit just above the ceramic surface and avoid z-fighting.
-const DECAL_NUDGE = 0.006;
 import { useDesign } from '../contexts/DesignContext';
+
+const STUDIO_BG = { r: 0xf4, g: 0xf1, b: 0xea };
+const DECAL_NUDGE = 0.006;
+const DEFAULT_DISTANCE = 4.6;
+// Fixed framing: the camera looks at the ceramic's own centre (recomputed per
+// model) instead of the world origin, so tall shapes never lose their rim.
+const VIEW_ELEVATION = 0.25;
+const FIT_MARGIN = 1.28;
+const TEXTURE_KEYS = [
+  'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap',
+  'alphaMap', 'bumpMap', 'displacementMap', 'clearcoatMap',
+  'clearcoatRoughnessMap', 'sheenColorMap', 'specularMap',
+];
+const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
+
+const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+
+const isTypingTarget = (el) =>
+  !!el && (TYPING_TAGS.has(el.tagName) || el.isContentEditable === true);
+
+const transformKey = (t) =>
+  t ? [t.yPercent, t.rotationAngle, t.scale, t.fontSize, t.rotation, t.placement].join('|') : '';
+
+export function disposeMaterial(material, { disposeTextures = true } = {}) {
+  if (!material) return;
+  const mats = Array.isArray(material) ? material : [material];
+  for (const mat of mats) {
+    if (!mat) continue;
+    if (disposeTextures) {
+      for (const key of TEXTURE_KEYS) {
+        const tex = mat[key];
+        if (tex && typeof tex.dispose === 'function') tex.dispose();
+      }
+    }
+    if (typeof mat.dispose === 'function') mat.dispose();
+  }
+}
+
+export function disposeObject3D(root, { disposeTextures = true } = {}) {
+  if (!root) return;
+  root.traverse((obj) => {
+    if (obj.geometry && typeof obj.geometry.dispose === 'function') obj.geometry.dispose();
+    if (obj.material) disposeMaterial(obj.material, { disposeTextures });
+  });
+}
+
+/** Bảng men → thông số PBR. Roughness thấp ⇒ clearcoat cao (ánh men bóng). */
+export function computeGlazeSurface(glazeRoughness = 0.18) {
+  const roughness = clamp(Number.isFinite(glazeRoughness) ? glazeRoughness : 0.18, 0, 1);
+  const gloss = clamp((0.55 - roughness) / 0.5, 0, 1);
+  return {
+    gloss,
+    roughness,
+    clearcoat: gloss,
+    clearcoatRoughness: 0.06 + roughness * 0.55,
+    envMapIntensity: 0.6 + 0.3 * gloss,
+  };
+}
+
+/** Môi trường PBR dùng chung (RoomEnvironment + PMREM). Trả về render target để dispose. */
+export function createStudioEnvironment(renderer) {
+  const pmrem = new THREE.PMREMGenerator(renderer);
+  const room = new RoomEnvironment();
+  const target = pmrem.fromScene(room, 0.04);
+  pmrem.dispose();
+  disposeObject3D(room);
+  room.clear?.();
+  return target;
+}
+
+/**
+ * Bộ điều khiển xoay/zoom dùng chung cho các khung 3D của xưởng.
+ * - Pointer Events + pointer capture (drag không mất khi rê ra ngoài canvas)
+ * - Inertia + damping khi thả tay
+ * - Pinch zoom 2 ngón, wheel zoom, clamp theo bounding sphere
+ * - Phím R (đặt lại), Space (bật/tắt xoay), Alt (kéo họa tiết/chữ)
+ */
+export function createStudioOrbitControls({
+  domElement,
+  camera,
+  getGroup,
+  getHitMesh,
+  intersectRecursive = false,
+  getMode,
+  getActiveElement,
+  getHasPattern,
+  getHasText,
+  getTransform,
+  onDecalTransform,
+  onAltChange,
+  onAutoRotateChange,
+  onZoomChange,
+  onSnapshot,
+  rotationSpeed = 0.008,
+  minPolar = -1.539,
+  maxPolar = 1.539,
+  autoRotateSpeed = 0.21,
+  damping = 0.94,
+  initialRadius = 1.5,
+}) {
+  let radius = initialRadius;
+  let minDistance = radius * 1.6;
+  let maxDistance = radius * 6;
+  let distance = DEFAULT_DISTANCE;
+  // Look-at point, updated by setModelRadius() to the model's own centre.
+  const target = new THREE.Vector3(0, 0.05, 0);
+  // Camera elevation above the horizon. The "view top / view bottom" buttons
+  // orbit the camera; they must not spin the model around its own origin,
+  // which used to push tall shapes out of the viewport.
+  let elevation = VIEW_ELEVATION;
+  // Sampled silhouette points of the current model, relative to its own
+  // origin. Framing projects these instead of a bounding sphere: a sphere
+  // shrinks a tall vase and a wide plate alike, and box corners over-estimate
+  // a rounded body by sqrt(2).
+  let framePoints = null;
+  let modelScale = 1;
+  let autoRotate = true;
+  let altPressed = false;
+  let dragging = false;
+  let dragKind = null;
+  let prevPointer = { x: 0, y: 0 };
+  let velocity = { x: 0, y: 0 };
+  let pinchSpan = 0;
+  let pinchBaseDistance = 0;
+  const pointers = new Map();
+  const raycaster = new THREE.Raycaster();
+  const ndc = new THREE.Vector2();
+  let pendingDecal = null;
+  let decalRaf = 0;
+  let disposed = false;
+
+  const notifyZoom = () => {
+    if (onZoomChange) onZoomChange(Math.round((DEFAULT_DISTANCE / distance) * 100));
+  };
+
+  const applyCameraDistance = () => {
+    // Elevation is expressed relative to the distance so short and tall shapes
+    // both get the same slight top-down angle.
+    camera.position.set(
+      target.x,
+      target.y + Math.sin(elevation) * distance,
+      target.z + Math.cos(elevation) * distance
+    );
+    camera.lookAt(target);
+    notifyZoom();
+  };
+
+  const setDistance = (next, force = false) => {
+    const clamped = clamp(next, minDistance, maxDistance);
+    if (!force && Math.abs(clamped - distance) < 5e-4) return;
+    distance = clamped;
+    applyCameraDistance();
+  };
+
+  const setAutoRotate = (value, notify = true) => {
+    autoRotate = !!value;
+    if (value) velocity = { x: 0, y: 0 };
+    if (notify && onAutoRotateChange) onAutoRotateChange(autoRotate);
+  };
+
+  const resolveDragKind = (event) => {
+    const mode = getMode ? getMode() : 'orbit';
+    if (mode === 'drag-text') return 'text';
+    if (mode === 'drag-pattern') return 'pattern';
+    if (event.altKey || altPressed) {
+      const hasText = !!(getHasText && getHasText());
+      const hasPattern = !!(getHasPattern && getHasPattern());
+      if (hasText && hasPattern) {
+        return (getActiveElement && getActiveElement()) === 'text' ? 'text' : 'pattern';
+      }
+      if (hasText) return 'text';
+      if (hasPattern) return 'pattern';
+    }
+    return null;
+  };
+
+  const flushDecal = () => {
+    decalRaf = 0;
+    const queued = pendingDecal;
+    pendingDecal = null;
+    if (!queued || disposed) return;
+    const current = (getTransform && getTransform(queued.kind)) || {};
+    const changed =
+      Math.abs((current.yPercent ?? 0) - queued.next.yPercent) > 1e-3 ||
+      Math.abs((current.rotationAngle ?? 0) - queued.next.rotationAngle) > 1e-3;
+    if (!changed) return;
+    if (onDecalTransform) onDecalTransform(queued.kind, queued.next);
+  };
+
+  const applyDecalFromPointer = (event, kind, snap) => {
+    const mesh = getHitMesh ? getHitMesh() : null;
+    const group = getGroup ? getGroup() : null;
+    if (!mesh) return;
+    const rect = domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    ndc.set(
+      ((event.clientX - rect.left) / rect.width) * 2 - 1,
+      -((event.clientY - rect.top) / rect.height) * 2 + 1
+    );
+    if (group) group.updateMatrixWorld(true);
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObject(mesh, intersectRecursive);
+
+    const current = (getTransform && getTransform(kind)) || {};
+    let next = null;
+
+    if (hits.length > 0 && hits[0].uv) {
+      const uv = hits[0].uv;
+      const yPercent = clamp(Math.round((1 - uv.y) * 100), 0, 100);
+      let rotationAngle = Math.round((uv.x - 0.5) * 360);
+      if (rotationAngle > 180) rotationAngle -= 360;
+      if (rotationAngle < -180) rotationAngle += 360;
+      next = { ...current, yPercent, rotationAngle };
+    } else if (!snap) {
+      const dx = event.clientX - prevPointer.x;
+      const dy = event.clientY - prevPointer.y;
+      if (!dx && !dy) return;
+      let rotationAngle = (current.rotationAngle ?? 0) + Math.round((dx / rect.width) * 360 * 1.1);
+      while (rotationAngle > 180) rotationAngle -= 360;
+      while (rotationAngle < -180) rotationAngle += 360;
+      const yPercent = clamp(
+        Math.round((current.yPercent ?? 68) + (dy / rect.height) * 100 * 0.9),
+        0,
+        100
+      );
+      next = { ...current, yPercent, rotationAngle };
+    }
+
+    if (!next) return;
+    pendingDecal = { kind, next };
+    if (!decalRaf) decalRaf = requestAnimationFrame(flushDecal);
+  };
+
+  const firstTwoPointers = () => {
+    const it = pointers.values();
+    const a = it.next().value;
+    const b = it.next().value;
+    return [a, b];
+  };
+
+  const beginPinch = () => {
+    const [a, b] = firstTwoPointers();
+    if (!a || !b) return;
+    pinchSpan = Math.hypot(a.x - b.x, a.y - b.y);
+    pinchBaseDistance = distance;
+  };
+
+  const updatePinch = () => {
+    const [a, b] = firstTwoPointers();
+    if (!a || !b) return;
+    const span = Math.hypot(a.x - b.x, a.y - b.y);
+    if (span < 8 || pinchSpan < 8) return;
+    setDistance(pinchBaseDistance * (pinchSpan / span));
+  };
+
+  const onPointerDown = (event) => {
+    if (event.pointerType === 'mouse' && event.button !== 0) return;
+    try { domElement.setPointerCapture(event.pointerId); } catch (_) { /* not supported */ }
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+    prevPointer = { x: event.clientX, y: event.clientY };
+
+    if (pointers.size === 2) {
+      dragging = false;
+      dragKind = null;
+      beginPinch();
+      return;
+    }
+    if (pointers.size > 2) return;
+
+    dragKind = resolveDragKind(event);
+    dragging = true;
+    velocity = { x: 0, y: 0 };
+    setAutoRotate(false);
+    if (dragKind) {
+      event.preventDefault();
+      applyDecalFromPointer(event, dragKind, true);
+    }
+  };
+
+  const onPointerMove = (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
+
+    if (pointers.size >= 2) {
+      updatePinch();
+      return;
+    }
+    if (!dragging) return;
+
+    if (dragKind) {
+      applyDecalFromPointer(event, dragKind, false);
+      prevPointer = { x: event.clientX, y: event.clientY };
+      return;
+    }
+
+    const group = getGroup ? getGroup() : null;
+    if (!group) return;
+    const dx = event.clientX - prevPointer.x;
+    const dy = event.clientY - prevPointer.y;
+    prevPointer = { x: event.clientX, y: event.clientY };
+    if (!dx && !dy) return;
+    group.rotation.y += dx * rotationSpeed;
+    group.rotation.x = clamp(group.rotation.x + dy * rotationSpeed, minPolar, maxPolar);
+    velocity = { y: dx * rotationSpeed, x: dy * rotationSpeed };
+  };
+
+  const endPointer = (event) => {
+    if (!pointers.has(event.pointerId)) return;
+    pointers.delete(event.pointerId);
+    try { domElement.releasePointerCapture(event.pointerId); } catch (_) { /* ignore */ }
+    if (pointers.size === 0) {
+      dragging = false;
+      dragKind = null;
+      pinchSpan = 0;
+      return;
+    }
+    if (pointers.size === 1) {
+      const remaining = pointers.values().next().value;
+      if (remaining) prevPointer = { x: remaining.x, y: remaining.y };
+      pinchSpan = 0;
+      dragging = false;
+      dragKind = null;
+    }
+  };
+
+  const onWheel = (event) => {
+    event.preventDefault();
+    setDistance(distance * Math.exp(event.deltaY * 0.0012));
+  };
+
+  const onDblClick = () => {
+    if (onSnapshot) onSnapshot();
+  };
+
+  const onKeyDown = (event) => {
+    if (event.key === 'Alt') {
+      altPressed = true;
+      if (onAltChange) onAltChange(true);
+      return;
+    }
+    if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) return;
+    if (event.code === 'Space') {
+      event.preventDefault();
+      api.toggleAutoRotate();
+      return;
+    }
+    if (event.key === 'r' || event.key === 'R') {
+      api.reset();
+    }
+  };
+
+  const onKeyUp = (event) => {
+    if (event.key === 'Alt') {
+      altPressed = false;
+      if (onAltChange) onAltChange(false);
+    }
+  };
+
+  const onWindowBlur = () => {
+    altPressed = false;
+    dragging = false;
+    dragKind = null;
+    pointers.clear();
+    pinchSpan = 0;
+    if (onAltChange) onAltChange(false);
+  };
+
+  const api = {
+    update(dt) {
+      if (disposed) return;
+      const group = getGroup ? getGroup() : null;
+      if (!group) return;
+      const step = clamp(Number.isFinite(dt) ? dt : 0.016, 0.0005, 0.05);
+      const frames = step * 60;
+
+      if (autoRotate) group.rotation.y += autoRotateSpeed * step;
+
+      if (!dragging && (velocity.y !== 0 || velocity.x !== 0)) {
+        group.rotation.y += velocity.y * frames;
+        group.rotation.x = clamp(group.rotation.x + velocity.x * frames, minPolar, maxPolar);
+        const decay = Math.pow(damping, frames);
+        velocity.y *= decay;
+        velocity.x *= decay;
+        if (Math.abs(velocity.y) < 0.0002) velocity.y = 0;
+        if (Math.abs(velocity.x) < 0.0002) velocity.x = 0;
+      }
+    },
+    fit() {
+      setDistance(this.fitDistance(), true);
+    },
+    /** Orbit the camera to a given elevation (radians) and re-frame. */
+    setElevation(next) {
+      if (!Number.isFinite(next)) return;
+      elevation = clamp(next, minPolar, maxPolar);
+      setDistance(this.fitDistance(), true);
+    },
+    getElevation: () => elevation,
+    reset() {
+      const group = getGroup ? getGroup() : null;
+      if (group) group.rotation.set(0, 0, 0);
+      dragging = false;
+      dragKind = null;
+      velocity = { x: 0, y: 0 };
+      elevation = VIEW_ELEVATION;
+      // Re-frame instead of a fixed distance, so resetting a plate does not
+      // leave it as small as a reset flag on a fixed mug-sized camera.
+      setDistance(this.fitDistance(), true);
+    },
+    setAutoRotate,
+    getAutoRotate: () => autoRotate,
+    toggleAutoRotate() {
+      setAutoRotate(!autoRotate);
+    },
+    /**
+     * Update the framing. `value` is the bounding-sphere radius (orbit limits
+     * and fallback), `centre` the model centre, `geometry` the mesh geometry
+     * whose vertices define the exact silhouette.
+     */
+    setModelRadius(value, centre = null, { fit = false, geometry = null } = {}) {
+      if (!Number.isFinite(value) || value <= 0) return;
+      radius = value;
+      minDistance = radius * 1.6;
+      maxDistance = radius * 6;
+      if (centre) {
+        target.set(centre.x || 0, centre.y || 0, centre.z || 0);
+      }
+      // Only replace the silhouette samples when a geometry is supplied; the
+      // slider/reset paths call this without one and must not forget them.
+      if (geometry) this.setFrameGeometry(geometry);
+      // Callers pass `fit` when the body changed. Resizing the same body must
+      // NOT re-fit, otherwise the size slider would look like it does nothing.
+      if (fit) setDistance(this.fitDistance(), true);
+    },
+    fitDistance() {
+      const vFov = THREE.MathUtils.degToRad(camera.fov || 38);
+      const tanV = Math.max(0.05, Math.tan(vFov / 2));
+      const tanH = Math.max(0.05, tanV * Math.max(0.2, camera.aspect || 1));
+
+      const toCamera = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
+      const right = new THREE.Vector3(1, 0, 0);
+      const up = new THREE.Vector3().crossVectors(toCamera, right).normalize();
+
+      const sample = new THREE.Vector3();
+      // Fallback: a sphere must stay inside the tighter of the two frustum
+      // angles. Without this the minimum distance was far too close.
+      let needed = radius / Math.max(0.1, Math.sin(vFov / 2));
+
+      if (framePoints && framePoints.length) {
+        for (let i = 0; i < framePoints.length; i += 1) {
+          sample.copy(framePoints[i]).multiplyScalar(modelScale).sub(target);
+          const depth = sample.dot(toCamera);
+          const lateralX = Math.abs(sample.dot(right));
+          const lateralY = Math.abs(sample.dot(up));
+          needed = Math.max(
+            needed,
+            depth + lateralX / tanH,
+            depth + lateralY / tanV
+          );
+        }
+      }
+      return needed * FIT_MARGIN;
+    },
+    /**
+     * Tell the framing that the model is now rendered at `factor`× its own
+     * size. Storing the factor (instead of scaling the samples in place) keeps
+     * it idempotent, so scaling 2× then back to 1× frames correctly again.
+     */
+    setModelScale(factor) {
+      if (!Number.isFinite(factor) || factor <= 0) return;
+      modelScale = factor;
+    },
+    /**
+     * Give the framing the model's own vertices for a pixel-tight fit.
+     * Pass every geometry that belongs to the body (e.g. body + handle) so the
+     * frame covers the whole silhouette instead of clipping the attachment.
+     */
+    setFrameGeometry(...geometries) {
+      const points = [];
+      for (const geometry of geometries.flat()) {
+        const pos = geometry?.attributes?.position;
+        if (!pos) continue;
+        const stride = Math.max(1, Math.floor(pos.count / 1200));
+        for (let i = 0; i < pos.count; i += stride) {
+          points.push(new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)));
+        }
+      }
+      framePoints = points.length ? points : null;
+    },
+    stopInertia() {
+      velocity = { x: 0, y: 0 };
+    },
+    getDistance: () => distance,
+    dispose() {
+      disposed = true;
+      cancelAnimationFrame(decalRaf);
+      decalRaf = 0;
+      pendingDecal = null;
+      domElement.removeEventListener('pointerdown', onPointerDown);
+      domElement.removeEventListener('pointermove', onPointerMove);
+      domElement.removeEventListener('pointerup', endPointer);
+      domElement.removeEventListener('pointercancel', endPointer);
+      domElement.removeEventListener('wheel', onWheel);
+      domElement.removeEventListener('dblclick', onDblClick);
+      window.removeEventListener('keydown', onKeyDown);
+      window.removeEventListener('keyup', onKeyUp);
+      window.removeEventListener('blur', onWindowBlur);
+    },
+  };
+
+  domElement.addEventListener('pointerdown', onPointerDown);
+  domElement.addEventListener('pointermove', onPointerMove);
+  domElement.addEventListener('pointerup', endPointer);
+  domElement.addEventListener('pointercancel', endPointer);
+  domElement.addEventListener('wheel', onWheel, { passive: false });
+  domElement.addEventListener('dblclick', onDblClick);
+  window.addEventListener('keydown', onKeyDown);
+  window.addEventListener('keyup', onKeyUp);
+  window.addEventListener('blur', onWindowBlur);
+
+  applyCameraDistance();
+
+  return api;
+}
 
 export default function CeramicCanvas3D({
   glbUrl = null,
@@ -36,6 +552,9 @@ export default function CeramicCanvas3D({
   textTransform = null,
   onTextTransformChange,
   customLathePoints = null,
+  customGeometry = null,
+  profileVersion = 0,
+  modelScale = 1,
   showControls = false,
   showInteractionPill = true,
   interactionMode = null,
@@ -43,23 +562,21 @@ export default function CeramicCanvas3D({
   onSnapshotCapture,
   sourceImage = null,
   onFidelityScore = null,
-  customGeometry = null,
 }) {
   let design = null;
   try {
     design = useDesign();
   } catch (err) {
-    /* instantiated outside DesignProvider — optional context */
+    design = null;
   }
 
   const effectiveInteractionMode = interactionMode || design?.interactionMode || 'orbit';
   const setEffectivePatternTransform = onPatternTransformChange || design?.setPatternTransform;
   const setEffectiveTextTransform = onTextTransformChange || design?.setTextTransform;
-  const setEffectiveInteractionMode = onInteractionModeChange || design?.setInteractionMode;
 
   const [isRotating, setIsRotating] = useState(true);
   const [isAltPressed, setIsAltPressed] = useState(false);
-  const [zoomLevel, _setZoomLevel] = useState(100);
+  const [zoomLevel, setZoomLevel] = useState(100);
 
   const mountRef = useRef(null);
   const sceneRef = useRef(null);
@@ -69,28 +586,34 @@ export default function CeramicCanvas3D({
   const handleMeshRef = useRef(null);
   const shadowMeshRef = useRef(null);
   const contactMeshRef = useRef(null);
-  const textureMapRef = useRef(null);
-  const textureCanvasRef = useRef(null);
-  const isDraggingRef = useRef(false);
-  const previousMousePositionRef = useRef({ x: 0, y: 0 });
-  const activeDragTypeRef = useRef(null);
   const rotationGroupRef = useRef(null);
-  const autoRotateRef = useRef(true);
-  const isAltPressedRef = useRef(false);
-  const decalMeshesRef = useRef([]);
+  const glbModelRef = useRef(null);
+  const controlsRef = useRef(null);
+  const baseRadiusRef = useRef(1.5);
+  const baseCentreRef = useRef(new THREE.Vector3(0, 0.05, 0));
+  // Geometry of the current body. The scene effect can start before the body
+  // exists, so it reads this ref to frame the model it inherits.
+  const baseGeometryRef = useRef(null);
   const shiftYRef = useRef(0);
+  const decalMeshesRef = useRef([]);
+  const textureCacheRef = useRef(new Map());
+  const activeMapsRef = useRef({ body: null, handle: null });
+  const appliedDecalSigRef = useRef(null);
+  const patternCommitRef = useRef({ timer: null, pending: null });
+  const textCommitRef = useRef({ timer: null, pending: null });
+  const modelScaleRef = useRef(modelScale);
 
-  // Synced refs for event handlers (tránh stale closure)
   const interactionModeRef = useRef(effectiveInteractionMode);
   useEffect(() => { interactionModeRef.current = effectiveInteractionMode; }, [effectiveInteractionMode]);
+
+  const activeElementRef = useRef(design?.activeElement || 'pattern');
+  useEffect(() => { activeElementRef.current = design?.activeElement || 'pattern'; }, [design?.activeElement]);
 
   const patternRef = useRef(pattern);
   useEffect(() => { patternRef.current = pattern; }, [pattern]);
 
   const patternImageRef = useRef(patternImage);
-  useEffect(() => {
-    patternImageRef.current = patternImage;
-  }, [patternImage]);
+  useEffect(() => { patternImageRef.current = patternImage; }, [patternImage]);
 
   const patternTransformRef = useRef(patternTransform);
   useEffect(() => { patternTransformRef.current = patternTransform; }, [patternTransform]);
@@ -107,52 +630,83 @@ export default function CeramicCanvas3D({
   const setTextTransformRef = useRef(setEffectiveTextTransform);
   useEffect(() => { setTextTransformRef.current = setEffectiveTextTransform; }, [setEffectiveTextTransform]);
 
+  const glazeColorRef = useRef(glazeColor);
+  useEffect(() => { glazeColorRef.current = glazeColor; }, [glazeColor]);
+
+  const glazeRoughnessRef = useRef(glazeRoughness);
+  useEffect(() => { glazeRoughnessRef.current = glazeRoughness; }, [glazeRoughness]);
+
+  const onModelLoadedRef = useRef(onModelLoaded);
+  useEffect(() => { onModelLoadedRef.current = onModelLoaded; }, [onModelLoaded]);
+
+  const onSnapshotRef = useRef(onSnapshotCapture);
+  useEffect(() => { onSnapshotRef.current = onSnapshotCapture; }, [onSnapshotCapture]);
+
   const buildProfile = () => customLathePoints || getDefaultModelProfile(modelType);
 
-  // ── 1. Texture kem CƠ SỞ (glaze + rim + speckle) — thân đối xứng, không seam ──
-  //    Họa tiết & chữ được tách thành DecalGeometry (xem rebuildDecals) → thay thế cylindrical UV.
-  const updateTextureFast = useCallback((currentPatTransform, currentTxtTransform) => {
+  const currentDecalSignature = useCallback(
+    () => [
+      patternRef.current,
+      patternImageRef.current,
+      customTextRef.current,
+      transformKey(patternTransformRef.current),
+      transformKey(textTransformRef.current),
+    ].join('~'),
+    []
+  );
+
+  // CanvasTexture cache: mỗi tổ hợp men/dáng chỉ tạo texture một lần.
+  const buildGlazeTexture = useCallback(({ rim, type, latheProfile, cacheTag }) => {
+    const cache = textureCacheRef.current;
+    const key = [cacheTag, glazeColor, glazeName, glazeRoughness, type, rim].join('|');
+    const cached = cache.get(key);
+    if (cached) {
+      cache.delete(key);
+      cache.set(key, cached);
+      return cached;
+    }
     const canvas = createCeramicTextureCanvas({
       glazeColor,
       glazeName,
-      pattern: 'none',           // body chỉ có kem base
-      customText: '',            // chữ dán qua decal
-      rimStyle,
-      modelType,
+      pattern: 'none',
+      customText: '',
+      rimStyle: rim,
+      modelType: type,
       width: 1024,
       height: 1024,
-      latheProfile: customLathePoints,
-      onImageLoaded: () => {
-        if (textureMapRef.current) updateTextureFast(currentPatTransform, currentTxtTransform);
-      },
+      latheProfile,
     });
-    textureCanvasRef.current = canvas;
-
-    if (!textureMapRef.current) {
-      textureMapRef.current = new THREE.CanvasTexture(canvas);
-      textureMapRef.current.wrapS = THREE.RepeatWrapping;
-      textureMapRef.current.wrapT = THREE.ClampToEdgeWrapping;
-    } else {
-      textureMapRef.current.image = canvas;
-      textureMapRef.current.needsUpdate = true;
+    const texture = new THREE.CanvasTexture(canvas);
+    texture.wrapS = THREE.RepeatWrapping;
+    texture.wrapT = THREE.ClampToEdgeWrapping;
+    texture.anisotropy = 4;
+    cache.set(key, texture);
+    if (cache.size > 12) {
+      const oldestKey = cache.keys().next().value;
+      const old = cache.get(oldestKey);
+      cache.delete(oldestKey);
+      const inUse = old && (old === activeMapsRef.current.body || old === activeMapsRef.current.handle);
+      if (old && old !== texture && !inUse) old.dispose();
     }
-    return textureMapRef.current;
-  }, [glazeColor, glazeName, modelType, rimStyle, customLathePoints]);
+    return texture;
+  }, [glazeColor, glazeName, glazeRoughness]);
 
-  // ── 2. Dựng lại decal (DecalGeometry) cho hoa văn / chữ trên thân gốm ──
-  const rebuildDecals = useCallback(() => {
-    if (decalMeshesRef.current) {
-      for (const m of decalMeshesRef.current) {
-        m.geometry && m.geometry.dispose();
-        m.material && (Array.isArray(m.material) ? m.material.forEach((mm) => mm.dispose()) : m.material.dispose());
-      }
+  const clearDecals = useCallback(() => {
+    for (const mesh of decalMeshesRef.current) {
+      if (mesh.parent) mesh.parent.remove(mesh);
+      disposeObject3D(mesh);
     }
     decalMeshesRef.current = [];
+  }, []);
 
+  const rebuildDecals = useCallback(() => {
+    appliedDecalSigRef.current = currentDecalSignature();
+    clearDecals();
     const body = ceramicMeshRef.current;
-    if (!body) return;
+    if (!body || !body.isMesh) return;
 
     const profile = buildProfile();
+    const surface = computeGlazeSurface(glazeRoughness);
     const decals = createDecalCanvases({
       glazeColor,
       glazeName,
@@ -172,42 +726,40 @@ export default function CeramicCanvas3D({
       },
     });
 
-    for (const d of decals) {
-      const pl = computeDecalPlacement(
-        modelType, profile, d.cx, d.cy, 1024, 1024, d.footprintW, d.footprintH
+    for (const decal of decals) {
+      const placement = computeDecalPlacement(
+        modelType, profile, decal.cx, decal.cy, 1024, 1024, decal.footprintW, decal.footprintH
       );
-      // Tính position trong local của mesh (rotateY(PI) + shiftY đã áp dụng trên geometry)
-      const pos = new THREE.Vector3(
-        pl.position[0],
-        pl.position[1] + shiftYRef.current,
-        pl.position[2]
+      const position = new THREE.Vector3(
+        placement.position[0],
+        placement.position[1] + shiftYRef.current,
+        placement.position[2]
       );
-      // lùi dọc theo normal để tránh z-fighting với thân gốm
-      pos.addScaledVector(new THREE.Vector3(pl.normal[0], pl.normal[1], pl.normal[2]), DECAL_NUDGE);
-
-      const ori = new THREE.Quaternion().setFromUnitVectors(
+      position.addScaledVector(
+        new THREE.Vector3(placement.normal[0], placement.normal[1], placement.normal[2]),
+        DECAL_NUDGE
+      );
+      const orientation = new THREE.Quaternion().setFromUnitVectors(
         new THREE.Vector3(0, 0, 1),
-        new THREE.Vector3(pl.normal[0], pl.normal[1], pl.normal[2])
+        new THREE.Vector3(placement.normal[0], placement.normal[1], placement.normal[2])
       );
-      const size = new THREE.Vector3(pl.size[0], pl.size[1], pl.size[2]);
+      const size = new THREE.Vector3(placement.size[0], placement.size[1], placement.size[2]);
 
-      let dgeo;
+      let geometry;
       try {
-        dgeo = new DecalGeometry(body, pos, ori, size);
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.warn('DecalGeometry lỗi:', e?.message);
+        geometry = new DecalGeometry(body, position, orientation, size);
+      } catch (err) {
         continue;
       }
-      if (!dgeo.attributes.position.count) continue;
+      if (!geometry.attributes.position || geometry.attributes.position.count === 0) continue;
 
-      const dtex = new THREE.CanvasTexture(d.canvas);
-      dtex.wrapS = THREE.ClampToEdgeWrapping;
-      dtex.wrapT = THREE.ClampToEdgeWrapping;
+      const texture = new THREE.CanvasTexture(decal.canvas);
+      texture.wrapS = THREE.ClampToEdgeWrapping;
+      texture.wrapT = THREE.ClampToEdgeWrapping;
 
-      const dmat = new THREE.MeshPhysicalMaterial({
+      const material = new THREE.MeshPhysicalMaterial({
         color: new THREE.Color(0xffffff),
-        map: dtex,
+        map: texture,
         transparent: true,
         depthWrite: false,
         depthTest: true,
@@ -215,54 +767,220 @@ export default function CeramicCanvas3D({
         polygonOffsetFactor: -1,
         polygonOffsetUnits: -1,
         side: THREE.DoubleSide,
-        roughness: glazeRoughness,
+        roughness: surface.roughness,
         metalness: 0.05,
-        clearcoat: 0.95,
-        clearcoatRoughness: 0.08,
-        reflectivity: 0.85,
-        envMapIntensity: 1.2,
+        clearcoat: surface.clearcoat,
+        clearcoatRoughness: surface.clearcoatRoughness,
+        envMapIntensity: surface.envMapIntensity,
       });
 
-      const dmesh = new THREE.Mesh(dgeo, dmat);
-      body.add(dmesh); // con của body → thừa hưởng rotateY(PI) + shiftY + quay bàn xoay
-      decalMeshesRef.current.push(dmesh);
+      const mesh = new THREE.Mesh(geometry, material);
+      body.add(mesh);
+      decalMeshesRef.current.push(mesh);
     }
-  }, [
-    glazeColor, glazeRoughness, modelType, customLathePoints,
-    glazeName, rimStyle,
-  ]);
+  }, [clearDecals, currentDecalSignature, glazeColor, glazeRoughness, glazeName, rimStyle, modelType, customLathePoints]);
 
-  // ── 3. Khởi tạo Three.js scene / renderer / ánh sáng / bóng / animation ──
+  const rebuildDecalsRef = useRef(rebuildDecals);
+  useEffect(() => { rebuildDecalsRef.current = rebuildDecals; }, [rebuildDecals]);
+
+  const applyGlazeMaterials = useCallback(() => {
+    const body = ceramicMeshRef.current;
+    if (!body) return;
+    const surface = computeGlazeSurface(glazeRoughness);
+    const sheenColor = new THREE.Color(glazeColor).lerp(new THREE.Color(0xffffff), 0.08);
+
+    const applySurface = (mat) => {
+      if (!mat) return;
+      mat.roughness = surface.roughness;
+      mat.clearcoat = surface.clearcoat;
+      mat.clearcoatRoughness = surface.clearcoatRoughness;
+      mat.envMapIntensity = surface.envMapIntensity;
+      mat.sheen = 0.15;
+      if (mat.sheenColor) mat.sheenColor.copy(sheenColor);
+      mat.needsUpdate = true;
+    };
+
+    if (glbUrl) {
+      const root = glbModelRef.current || body;
+      root.traverse((child) => {
+        if (!child.isMesh) return;
+        const mats = Array.isArray(child.material) ? child.material : [child.material];
+        for (const mat of mats) {
+          if (!mat) continue;
+          if (mat.color) mat.color.set(glazeColor);
+          if (mat.metalness !== undefined) mat.metalness = 0.02;
+          applySurface(mat);
+        }
+      });
+    } else {
+      const texture = buildGlazeTexture({
+        rim: rimStyle, type: modelType, latheProfile: customLathePoints, cacheTag: 'body',
+      });
+      activeMapsRef.current.body = texture;
+      const mats = Array.isArray(body.material) ? body.material : [body.material];
+      for (const mat of mats) {
+        if (!mat) continue;
+        mat.map = texture;
+        if (mat.color) mat.color.set(0xffffff);
+        mat.metalness = 0.02;
+        applySurface(mat);
+      }
+    }
+
+    const handle = handleMeshRef.current;
+    if (handle && handle.material) {
+      const handleTexture = buildGlazeTexture({
+        rim: 'none', type: 'mug', latheProfile: null, cacheTag: 'handle',
+      });
+      activeMapsRef.current.handle = handleTexture;
+      const mat = handle.material;
+      mat.map = handleTexture;
+      if (mat.color) mat.color.set(0xffffff);
+      mat.metalness = 0.02;
+      applySurface(mat);
+    }
+  }, [glazeColor, glazeRoughness, buildGlazeTexture, glbUrl, modelType, customLathePoints, rimStyle]);
+
+  const applyGlazeMaterialsRef = useRef(applyGlazeMaterials);
+  useEffect(() => { applyGlazeMaterialsRef.current = applyGlazeMaterials; }, [applyGlazeMaterials]);
+
+  const clearModelGroup = useCallback(() => {
+    const group = rotationGroupRef.current;
+    if (!group) return;
+    clearDecals();
+    while (group.children.length > 0) {
+      const child = group.children[0];
+      group.remove(child);
+      // Texture men nằm trong cache dùng chung — không dispose ở đây.
+      disposeObject3D(child, { disposeTextures: false });
+    }
+    for (const texture of textureCacheRef.current.values()) texture.dispose();
+    textureCacheRef.current.clear();
+    ceramicMeshRef.current = null;
+    handleMeshRef.current = null;
+    glbModelRef.current = null;
+    activeMapsRef.current = { body: null, handle: null };
+    appliedDecalSigRef.current = null;
+  }, [clearDecals]);
+
+  const buildParametricMesh = useCallback(() => {
+    const group = rotationGroupRef.current;
+    if (!group) return;
+
+    const profile = buildProfile();
+    // Cờ profileSpace chỉ chuyển tiếp khi profile đến từ người dùng/AI; S3 renderer
+    // có thể chưa dùng tham số thứ 4 nên tuyệt đối không được vỡ nếu bị bỏ qua.
+    const profileOptions = customLathePoints
+      ? { profileSpace: customLathePoints.profileSpace || 'raw' }
+      : undefined;
+    const geometry = customGeometry && customGeometry.isBufferGeometry
+      ? customGeometry.clone()
+      : createCeramicGeometry(modelType, profile, null, profileOptions);
+    const handleGeometry = (!customGeometry && modelType === 'mug')
+      ? createMugHandleGeometry(modelType, profile)
+      : null;
+
+    geometry.computeBoundingBox();
+    const shiftY = geometry.boundingBox ? -geometry.boundingBox.min.y - 1.0 : 0;
+    shiftYRef.current = shiftY;
+    geometry.translate(0, shiftY, 0);
+    if (handleGeometry) handleGeometry.translate(0, shiftY, 0);
+    geometry.computeBoundingBox();
+    geometry.computeBoundingSphere();
+
+    const box = geometry.boundingBox;
+    const footprintRadius = box
+      ? Math.max(Math.abs(box.max.x), Math.abs(box.min.x), 0.8)
+      : 1.0;
+    if (shadowMeshRef.current) {
+      shadowMeshRef.current.position.y = -1.002;
+      const s = Math.max(2.0, footprintRadius * 2.2);
+      shadowMeshRef.current.scale.set(s, s, 1);
+    }
+    if (contactMeshRef.current) {
+      contactMeshRef.current.position.y = -1.001;
+      const s = Math.max(1.3, footprintRadius * 1.8);
+      contactMeshRef.current.scale.set(s, s, 1);
+    }
+
+    const material = new THREE.MeshPhysicalMaterial({
+      side: THREE.DoubleSide,
+      metalness: 0.02,
+      roughness: glazeRoughnessRef.current,
+    });
+    const mesh = new THREE.Mesh(geometry, material);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+    ceramicMeshRef.current = mesh;
+
+    if (handleGeometry) {
+      const handleMaterial = new THREE.MeshPhysicalMaterial({
+        metalness: 0.02,
+        roughness: glazeRoughnessRef.current,
+      });
+      const handleMesh = new THREE.Mesh(handleGeometry, handleMaterial);
+      handleMesh.castShadow = true;
+      handleMesh.receiveShadow = true;
+      group.add(handleMesh);
+      handleMeshRef.current = handleMesh;
+    }
+
+    const sphere = geometry.boundingSphere || new THREE.Sphere(new THREE.Vector3(0, 0, 0), 1.5);
+    baseGeometryRef.current = geometry;
+    baseRadiusRef.current = sphere.radius || 1.5;
+    baseCentreRef.current.copy(sphere.center);
+    controlsRef.current?.setModelRadius(baseRadiusRef.current, sphere.center, {
+      fit: true,
+      geometry: handleMeshRef.current
+        ? [geometry, handleMeshRef.current.geometry]
+        : geometry,
+    });
+    applyGlazeMaterialsRef.current?.();
+    rebuildDecalsRef.current?.();
+  }, [customGeometry, modelType, customLathePoints]);
+
+  // Scene, renderer, ánh sáng, môi trường PBR, bóng và vòng lặp render.
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const width = container.clientWidth || window.innerWidth;
-    const height = container.clientHeight || window.innerHeight;
+    const width = container.clientWidth || window.innerWidth || 1;
+    const height = container.clientHeight || window.innerHeight || 1;
 
     const scene = new THREE.Scene();
-    // FIX (bug 1 — màn hình đen): THREE.Color(singleFloat) được thông dịch
-    // như mã hex nguyên 0x000000 = đen tuyệt đối. Phải truyền 3 tham số r,g,b riêng biệt.
     scene.background = new THREE.Color(STUDIO_BG.r / 255, STUDIO_BG.g / 255, STUDIO_BG.b / 255);
     sceneRef.current = scene;
 
     const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
-    camera.position.set(0, 0.25, 4.6);
+    camera.position.set(0, 0.05 + Math.sin(VIEW_ELEVATION) * DEFAULT_DISTANCE, Math.cos(VIEW_ELEVATION) * DEFAULT_DISTANCE);
     camera.lookAt(0, 0.05, 0);
     cameraRef.current = camera;
 
-const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+    const renderer = new THREE.WebGLRenderer({
+      antialias: true,
+      alpha: true,
+      preserveDrawingBuffer: true,
+    });
     renderer.setSize(width, height);
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
-    renderer.toneMapping = THREE.ReinhardToneMapping; // Reinhard trung tính hơn ACES
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.toneMapping = THREE.ReinhardToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.domElement.style.touchAction = 'none';
     container.innerHTML = '';
     container.appendChild(renderer.domElement);
     rendererRef.current = renderer;
 
-    // Ánh sáng Studio trung tính (color-accurate) — tránh lệch màu men
+    let envTarget = null;
+    try {
+      envTarget = createStudioEnvironment(renderer);
+      scene.environment = envTarget.texture;
+    } catch (err) {
+      console.warn('[CeramicCanvas3D] Không tạo được môi trường PBR:', err?.message || err);
+    }
+
     const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
     scene.add(ambientLight);
     const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
@@ -278,36 +996,40 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserv
     rimLight.position.set(0, -3, -4);
     scene.add(rimLight);
 
-    // Group xoay 360° (order YXZ để tránh khoá trục)
     const rotationGroup = new THREE.Group();
     rotationGroup.rotation.order = 'YXZ';
+    rotationGroup.scale.setScalar(modelScaleRef.current);
     scene.add(rotationGroup);
     rotationGroupRef.current = rotationGroup;
 
-    // Bóng đổ nền + bóng tiếp xúc chân đế
-    const shadowGeo = new THREE.PlaneGeometry(3.6, 3.6);
-    const shadowMat = new THREE.MeshBasicMaterial({
-      map: new THREE.CanvasTexture(createRadialShadowCanvas()),
-      transparent: true, opacity: 0.65, depthWrite: false,
-    });
-    const shadowMesh = new THREE.Mesh(shadowGeo, shadowMat);
+    const shadowMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(3.6, 3.6),
+      new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture(createRadialShadowCanvas()),
+        transparent: true,
+        opacity: 0.65,
+        depthWrite: false,
+      })
+    );
     shadowMesh.rotation.x = -Math.PI / 2;
     shadowMesh.position.y = -1.002;
     scene.add(shadowMesh);
     shadowMeshRef.current = shadowMesh;
 
-    const contactGeo = new THREE.PlaneGeometry(2.0, 2.0);
-    const contactMat = new THREE.MeshBasicMaterial({
-      map: new THREE.CanvasTexture(createContactShadowCanvas()),
-      transparent: true, opacity: 0.85, depthWrite: false,
-    });
-    const contactMesh = new THREE.Mesh(contactGeo, contactMat);
+    const contactMesh = new THREE.Mesh(
+      new THREE.PlaneGeometry(2.0, 2.0),
+      new THREE.MeshBasicMaterial({
+        map: new THREE.CanvasTexture(createContactShadowCanvas()),
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+      })
+    );
     contactMesh.rotation.x = -Math.PI / 2;
     contactMesh.position.y = -1.001;
     scene.add(contactMesh);
     contactMeshRef.current = contactMesh;
 
-    // Resize
     const resizeObserver = new ResizeObserver((entries) => {
       const entry = entries[0];
       const newWidth = entry ? entry.contentRect.width : container.clientWidth;
@@ -319,326 +1041,158 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserv
     });
     resizeObserver.observe(container);
 
-    // Animation
+    const commitTransform = (commitRef, setterRef) => (kind, next) => {
+      const store = commitRef.current;
+      store.pending = next;
+      if (store.timer) clearTimeout(store.timer);
+      store.timer = setTimeout(() => {
+        store.timer = null;
+        if (store.pending && setterRef.current) setterRef.current(store.pending);
+      }, 60);
+    };
+    const commitPattern = commitTransform(patternCommitRef, setPatternTransformRef);
+    const commitText = commitTransform(textCommitRef, setTextTransformRef);
+
+    const controls = createStudioOrbitControls({
+      domElement: renderer.domElement,
+      camera,
+      getGroup: () => rotationGroupRef.current,
+      getHitMesh: () => ceramicMeshRef.current,
+      intersectRecursive: false,
+      getMode: () => interactionModeRef.current,
+      getActiveElement: () => activeElementRef.current,
+      getHasPattern: () => !!patternRef.current && patternRef.current !== 'none',
+      getHasText: () => !!(customTextRef.current && customTextRef.current.trim()),
+      getTransform: (kind) => (kind === 'text' ? textTransformRef.current : patternTransformRef.current),
+      onDecalTransform: (kind, next) => {
+        if (kind === 'text') {
+          textTransformRef.current = next;
+          rebuildDecalsRef.current?.();
+          commitText(kind, next);
+        } else {
+          patternTransformRef.current = next;
+          rebuildDecalsRef.current?.();
+          commitPattern(kind, next);
+        }
+      },
+      onAltChange: setIsAltPressed,
+      onAutoRotateChange: setIsRotating,
+      onZoomChange: setZoomLevel,
+      onSnapshot: () => {
+        if (!rendererRef.current || !onSnapshotRef.current) return;
+        try {
+          onSnapshotRef.current(rendererRef.current.domElement.toDataURL('image/png'));
+        } catch (err) {
+          console.warn('[CeramicCanvas3D] Không chụp được canvas:', err?.message || err);
+        }
+      },
+      initialRadius: baseRadiusRef.current,
+    });
+    controlsRef.current = controls;
+    // Frame the geometry that the other effect may already have built.
+    controls.setModelScale(modelScaleRef.current);
+    controls.setModelRadius(
+      baseRadiusRef.current * modelScaleRef.current,
+      baseCentreRef.current.clone().multiplyScalar(modelScaleRef.current),
+      { fit: true, geometry: baseGeometryRef.current }
+    );
+
+    const clock = new THREE.Clock();
     let animationFrameId;
     const animate = () => {
       animationFrameId = requestAnimationFrame(animate);
-      if (autoRotateRef.current && rotationGroupRef.current) {
-        rotationGroupRef.current.rotation.y += 0.0035;
-      }
+      controls.update(clock.getDelta());
       renderer.render(scene, camera);
     };
     animate();
 
-    // Mouse / touch / wheel / keyboard listeners (orbit + bề mặt drag)
-    const raycaster = new THREE.Raycaster();
-    const mouseNDC = new THREE.Vector2();
-
-    const updateDecalFromPointer = (e, dragType, isMouseDownSnap = false) => {
-      if (!rendererRef.current || !cameraRef.current || !ceramicMeshRef.current) return;
-      const canvasEl = rendererRef.current.domElement;
-      const rect = canvasEl.getBoundingClientRect();
-      const clientX = e.clientX ?? (e.touches && e.touches[0]?.clientX);
-      const clientY = e.clientY ?? (e.touches && e.touches[0]?.clientY);
-      if (clientX === undefined || clientY === undefined) return;
-
-      mouseNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
-      mouseNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
-      if (rotationGroupRef.current) rotationGroupRef.current.updateMatrixWorld(true);
-
-      raycaster.setFromCamera(mouseNDC, cameraRef.current);
-      const intersects = raycaster.intersectObject(ceramicMeshRef.current, true);
-
-      if (intersects.length > 0 && intersects[0].uv) {
-        const uv = intersects[0].uv;
-        const newY = Math.max(0, Math.min(100, Math.round((1.0 - uv.y) * 100)));
-        let newAngle = Math.round((uv.x - 0.5) * 360);
-        if (newAngle > 180) newAngle -= 360;
-        if (newAngle < -180) newAngle += 360;
-
-        if (dragType === 'pattern') {
-          const cur = patternTransformRef.current || { yPercent: 68, rotationAngle: 0, scale: 1.0, rotation: 0 };
-          const next = { ...cur, rotationAngle: newAngle, yPercent: newY };
-          patternTransformRef.current = next;
-          updateTextureFast(next, textTransformRef.current);
-          rebuildDecals();
-          if (setPatternTransformRef.current) setPatternTransformRef.current(next);
-        } else if (dragType === 'text') {
-          const cur = textTransformRef.current || { yPercent: 82, rotationAngle: 0, fontSize: 44, placement: 'belly' };
-          const next = { ...cur, rotationAngle: newAngle, yPercent: newY };
-          textTransformRef.current = next;
-          updateTextureFast(patternTransformRef.current, next);
-          rebuildDecals();
-          if (setTextTransformRef.current) setTextTransformRef.current(next);
-        }
-      } else if (!isMouseDownSnap) {
-        const deltaX = clientX - previousMousePositionRef.current.x;
-        const deltaY = clientY - previousMousePositionRef.current.y;
-        const domWidth = rect.width || window.innerWidth || 800;
-        const domHeight = rect.height || window.innerHeight || 800;
-        if (dragType === 'pattern') {
-          const cur = patternTransformRef.current || { yPercent: 68, rotationAngle: 0, scale: 1.0, rotation: 0 };
-          const angleDelta = Math.round((deltaX / domWidth) * 360 * 1.1);
-          let newAngle = cur.rotationAngle + angleDelta;
-          if (newAngle > 180) newAngle -= 360;
-          if (newAngle < -180) newAngle += 360;
-          const yDelta = (deltaY / domHeight) * 100 * 0.9;
-          const newY = Math.max(0, Math.min(100, Math.round(cur.yPercent + yDelta)));
-          const next = { ...cur, rotationAngle: newAngle, yPercent: newY };
-          patternTransformRef.current = next;
-          updateTextureFast(next, textTransformRef.current);
-          rebuildDecals();
-          if (setPatternTransformRef.current) setPatternTransformRef.current(next);
-        } else if (dragType === 'text') {
-          const cur = textTransformRef.current || { yPercent: 82, rotationAngle: 0, fontSize: 44, placement: 'belly' };
-          const angleDelta = Math.round((deltaX / domWidth) * 360 * 1.1);
-          let newAngle = cur.rotationAngle + angleDelta;
-          if (newAngle > 180) newAngle -= 360;
-          if (newAngle < -180) newAngle += 360;
-          const yDelta = (deltaY / domHeight) * 100 * 0.9;
-          const newY = Math.max(0, Math.min(100, Math.round(cur.yPercent + yDelta)));
-          const next = { ...cur, rotationAngle: newAngle, yPercent: newY };
-          textTransformRef.current = next;
-          updateTextureFast(patternTransformRef.current, next);
-          rebuildDecals();
-          if (setTextTransformRef.current) setTextTransformRef.current(next);
-        }
-      }
-    };
-
-    const handleMouseDown = (e) => {
-      const isAlt = e.altKey || isAltPressedRef.current;
-      const isDragPattern = interactionModeRef.current === 'drag-pattern';
-      const isDragText = interactionModeRef.current === 'drag-text';
-      let dragType = null;
-      if (isDragText || (isAlt && customTextRef.current?.trim())) {
-        dragType = 'text';
-      } else if (isDragPattern || (isAlt && patternRef.current !== 'none')) {
-        dragType = 'pattern';
-      }
-      isDraggingRef.current = true;
-      activeDragTypeRef.current = dragType;
-      autoRotateRef.current = false;
-      setIsRotating(false);
-      previousMousePositionRef.current = { x: e.clientX, y: e.clientY };
-      if (dragType) {
-        if (e.altKey) e.preventDefault();
-        updateDecalFromPointer(e, dragType, true);
-      }
-    };
-
-    const handleMouseMove = (e) => {
-      if (!isDraggingRef.current) return;
-      const dragType = activeDragTypeRef.current;
-      if (dragType === 'pattern' || dragType === 'text') {
-        updateDecalFromPointer(e, dragType, false);
-        previousMousePositionRef.current = { x: e.clientX, y: e.clientY };
-        return;
-      }
-      if (!rotationGroupRef.current) return;
-      const deltaX = e.clientX - previousMousePositionRef.current.x;
-      const deltaY = e.clientY - previousMousePositionRef.current.y;
-      previousMousePositionRef.current = { x: e.clientX, y: e.clientY };
-      rotationGroupRef.current.rotation.y += deltaX * 0.008;
-      rotationGroupRef.current.rotation.x = Math.max(
-        -1.54, Math.min(1.54, rotationGroupRef.current.rotation.x + deltaY * 0.008)
-      );
-    };
-
-    const handleMouseUp = () => {
-      isDraggingRef.current = false;
-      activeDragTypeRef.current = null;
-    };
-
-    const handleTouchStart = (e) => {
-      if (e.touches.length !== 1) return;
-      const touch = e.touches[0];
-      const isDragText = interactionModeRef.current === 'drag-text';
-      const isDragPattern = interactionModeRef.current === 'drag-pattern';
-      let dragType = isDragText ? 'text' : (isDragPattern ? 'pattern' : null);
-      isDraggingRef.current = true;
-      activeDragTypeRef.current = dragType;
-      autoRotateRef.current = false;
-      setIsRotating(false);
-      previousMousePositionRef.current = { x: touch.clientX, y: touch.clientY };
-      if (dragType) updateDecalFromPointer(touch, dragType, true);
-    };
-
-    const handleTouchMove = (e) => {
-      if (!isDraggingRef.current || e.touches.length !== 1) return;
-      const touch = e.touches[0];
-      const dragType = activeDragTypeRef.current;
-      if (dragType === 'pattern' || dragType === 'text') {
-        updateDecalFromPointer(touch, dragType, false);
-        previousMousePositionRef.current = { x: touch.clientX, y: touch.clientY };
-        return;
-      }
-      if (!rotationGroupRef.current) return;
-      const deltaX = touch.clientX - previousMousePositionRef.current.x;
-      const deltaY = touch.clientY - previousMousePositionRef.current.y;
-      previousMousePositionRef.current = { x: touch.clientX, y: touch.clientY };
-      rotationGroupRef.current.rotation.y += deltaX * 0.008;
-      rotationGroupRef.current.rotation.x = Math.max(
-        -1.54, Math.min(1.54, rotationGroupRef.current.rotation.x + deltaY * 0.008)
-      );
-    };
-
-    const handleTouchEnd = () => {
-      isDraggingRef.current = false;
-      activeDragTypeRef.current = null;
-    };
-
-    const handleKeyDown = (e) => {
-      if (e.key === 'Alt') { isAltPressedRef.current = true; setIsAltPressed(true); }
-    };
-    const handleKeyUp = (e) => {
-      if (e.key === 'Alt') { isAltPressedRef.current = false; setIsAltPressed(false); }
-    };
-    const handleBlur = () => {
-      isAltPressedRef.current = false;
-      setIsAltPressed(false);
-      isDraggingRef.current = false;
-      activeDragTypeRef.current = null;
-    };
-
-    const handleWheel = (e) => {
-      e.preventDefault();
-      if (!cameraRef.current) return;
-      const next = Math.max(1.2, Math.min(12, cameraRef.current.position.z - e.deltaY * 0.004));
-      cameraRef.current.position.z = next;
-      _setZoomLevel(Math.round((4.6 / next) * 100));
-    };
-
-    const domElement = renderer.domElement;
-    domElement.addEventListener('mousedown', handleMouseDown);
-    window.addEventListener('mousemove', handleMouseMove);
-    window.addEventListener('mouseup', handleMouseUp);
-    domElement.addEventListener('touchstart', handleTouchStart, { passive: false });
-    domElement.addEventListener('touchmove', handleTouchMove, { passive: false });
-    domElement.addEventListener('touchend', handleTouchEnd);
-    domElement.addEventListener('wheel', handleWheel, { passive: false });
-    window.addEventListener('keydown', handleKeyDown);
-    window.addEventListener('keyup', handleKeyUp);
-    window.addEventListener('blur', handleBlur);
-
-    // Chụp tiêu bản (double-click) → callback cho cha
-    const handleDblClick = () => {
-      if (!rendererRef.current) return;
-      try {
-        const url = rendererRef.current.domElement.toDataURL('image/png');
-        onSnapshotCapture && onSnapshotCapture(url);
-      } catch (e) {
-        // eslint-disable-next-line no-console
-        console.warn('Snapshot thất bại:', e?.message);
-      }
-    };
-    domElement.addEventListener('dblclick', handleDblClick);
-
     return () => {
       cancelAnimationFrame(animationFrameId);
-      domElement.removeEventListener('mousedown', handleMouseDown);
-      window.removeEventListener('mousemove', handleMouseMove);
-      window.removeEventListener('mouseup', handleMouseUp);
-      domElement.removeEventListener('touchstart', handleTouchStart);
-      domElement.removeEventListener('touchmove', handleTouchMove);
-      domElement.removeEventListener('touchend', handleTouchEnd);
-      domElement.removeEventListener('wheel', handleWheel);
-      window.removeEventListener('keydown', handleKeyDown);
-      window.removeEventListener('keyup', handleKeyUp);
-      window.removeEventListener('blur', handleBlur);
-      domElement.removeEventListener('dblclick', handleDblClick);
+      controls.dispose();
       resizeObserver.disconnect();
+      clearModelGroup();
+      disposeObject3D(shadowMesh);
+      disposeObject3D(contactMesh);
+      scene.remove(shadowMesh);
+      scene.remove(contactMesh);
+      if (envTarget) {
+        scene.environment = null;
+        envTarget.dispose();
+      }
+      for (const texture of textureCacheRef.current.values()) texture.dispose();
+      textureCacheRef.current.clear();
       renderer.dispose();
+      controlsRef.current = null;
+      sceneRef.current = null;
+      cameraRef.current = null;
+      rendererRef.current = null;
+      rotationGroupRef.current = null;
+      shadowMeshRef.current = null;
+      contactMeshRef.current = null;
     };
-    // capture onSnapshotCapture by ref to avoid re-init on change
+    // Scene chỉ khởi tạo một lần cho mỗi lần mount.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ── 4. Tái tạo hình học khi dáng phôi / lathePoints thay đổi ──
+  // Dựng geometry khi dáng phôi / GLB thay đổi (không phụ thuộc men/họa tiết).
   useEffect(() => {
     if (!rotationGroupRef.current) return;
 
-    // Dọn mesh cũ (kể cả decal con)
-    while (rotationGroupRef.current.children.length > 0) {
-      const child = rotationGroupRef.current.children[0];
-      child.traverse((obj) => {
-        if (obj.isMesh) {
-          if (obj.geometry) obj.geometry.dispose();
-          if (obj.material) {
-            Array.isArray(obj.material)
-              ? obj.material.forEach((m) => m.dispose())
-              : obj.material.dispose();
-          }
-        }
-      });
-      rotationGroupRef.current.remove(child);
-    }
-    // Nếu có mô hình GLB tải về từ AI (Hugging Face SF3D / Trellis)
+    clearModelGroup();
+
     if (glbUrl) {
       const loader = new GLTFLoader();
+      let cancelled = false;
       loader.load(
         glbUrl,
         (gltf) => {
-          if (!rotationGroupRef.current) return;
+          const group = rotationGroupRef.current;
+          if (cancelled || !group) {
+            disposeObject3D(gltf.scene);
+            return;
+          }
           const model = gltf.scene;
 
-          // Căn giữa và chuẩn hóa scale của model
           const box = new THREE.Box3().setFromObject(model);
           const size = box.getSize(new THREE.Vector3());
-          const maxDim = Math.max(size.x, size.y, size.z);
-          const scale = maxDim > 0 ? 2.0 / maxDim : 1.0;
-          model.scale.setScalar(scale);
+          const maxDim = Math.max(size.x, size.y, size.z) || 1;
+          model.scale.setScalar(2.0 / maxDim);
 
           const scaledBox = new THREE.Box3().setFromObject(model);
-          const scaledCenter = scaledBox.getCenter(new THREE.Vector3());
-          model.position.x = -scaledCenter.x;
-          model.position.z = -scaledCenter.z;
-          model.position.y = -scaledBox.min.y - 1.0; // Đặt đáy tiếp đất tại Y = -1.0
+          const center = scaledBox.getCenter(new THREE.Vector3());
+          model.position.x = -center.x;
+          model.position.z = -center.z;
+          model.position.y = -scaledBox.min.y - 1.0;
 
-          // FIX: Áp dụng texture men gốm + glazeColor vào model GLB
-          // (trước đây chỉ set DoubleSide + roughness → model hiển thị texture mặc định "vũ trụ")
-          // Lưu ý: GLB từ SF3D có UV mapping riêng, không khớp với texture cylindrical.
-          // Dùng color đơn (glazeColor) thay vì map texture để tránh texture bị méo.
           model.traverse((child) => {
-            if (child.isMesh) {
-              child.castShadow = true;
-              child.receiveShadow = true;
-              if (child.geometry) {
-                child.geometry.computeVertexNormals();
-              }
-              if (child.material) {
-                // Thay thế material bằng MeshPhysicalMaterial có màu men gốm
-                const oldRoughness = ('roughness' in child.material && child.material.roughness !== undefined)
-                  ? child.material.roughness
-                  : glazeRoughness;
-                const newMat = new THREE.MeshPhysicalMaterial({
-                  color: new THREE.Color(glazeColor),
-                  roughness: Math.min(oldRoughness, glazeRoughness),
-                  metalness: 0.0,
-                  clearcoat: 0.3,
-                  clearcoatRoughness: 0.4,
-                  envMapIntensity: 0.2,
-                  side: THREE.DoubleSide,
-                });
-                child.material.dispose();
-                child.material = newMat;
-              }
+            if (!child.isMesh) return;
+            child.castShadow = true;
+            child.receiveShadow = true;
+            if (child.geometry && !child.geometry.attributes.normal) {
+              child.geometry.computeVertexNormals();
             }
+            const previous = child.material;
+            if (previous) disposeMaterial(previous);
+            child.material = new THREE.MeshPhysicalMaterial({
+              color: new THREE.Color(glazeColorRef.current),
+              side: THREE.DoubleSide,
+              metalness: 0.02,
+              roughness: glazeRoughnessRef.current,
+            });
           });
 
-          rotationGroupRef.current.add(model);
+          group.add(model);
+          glbModelRef.current = model;
+          shiftYRef.current = 0;
 
-          // FIX: Tìm mesh cụ thể (không phải Group) để rebuildDecals có thể dùng DecalGeometry
           let targetMesh = null;
           model.traverse((child) => {
-            if (child.isMesh && !targetMesh && child.geometry) {
-              targetMesh = child;
-            }
+            if (!targetMesh && child.isMesh && child.geometry) targetMesh = child;
           });
           ceramicMeshRef.current = targetMesh || model;
 
-          // Cập nhật bóng đổ tiếp xúc
-          const footprintRadius = Math.max(scaledBox.max.x - scaledBox.min.x, 0.8) * 0.5;
+          const groundedBox = new THREE.Box3().setFromObject(model);
+          const footprintRadius = Math.max(groundedBox.max.x - groundedBox.min.x, 0.8) * 0.5;
           if (shadowMeshRef.current) {
             shadowMeshRef.current.position.y = -1.002;
             const s = Math.max(2.0, footprintRadius * 2.8);
@@ -650,106 +1204,84 @@ const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserv
             contactMeshRef.current.scale.set(s, s, 1);
           }
 
-          // FIX: Áp dụng decals (họa tiết + chữ) lên model GLB
-          rebuildDecals();
+          const sphere = new THREE.Sphere();
+          groundedBox.getBoundingSphere(sphere);
+          baseRadiusRef.current = sphere.radius || 1.5;
+          baseCentreRef.current.copy(sphere.center);
+          controlsRef.current?.setModelRadius(baseRadiusRef.current, sphere.center, {
+            fit: true,
+            geometry: ceramicMeshRef.current?.geometry,
+          });
 
-          if (onModelLoaded) {
-            onModelLoaded(model);
+          model.updateMatrixWorld(true);
+          applyGlazeMaterialsRef.current?.();
+          rebuildDecalsRef.current?.();
+
+          if (onModelLoadedRef.current) {
+            try {
+              onModelLoadedRef.current(model);
+            } catch (err) {
+              console.warn('[CeramicCanvas3D] onModelLoaded lỗi:', err?.message || err);
+            }
           }
         },
         undefined,
         (err) => {
-          console.warn('[CeramicCanvas3D] Lỗi load GLB:', err);
+          console.warn('[CeramicCanvas3D] Không tải được GLB, dùng phôi tham số:', err?.message || err);
+          if (!cancelled) buildParametricMesh();
         }
       );
-      return;
+      return () => { cancelled = true; };
     }
 
-    const texture = updateTextureFast();
+    buildParametricMesh();
+    return undefined;
+  }, [glbUrl, profileVersion, buildParametricMesh, clearModelGroup]);
 
-const ceramicMaterial = new THREE.MeshPhysicalMaterial({
-      roughness: glazeRoughness,
-      metalness: 0.02,
-      clearcoat: 0.2,           // giảm clearcoat tới mức tối thiểu
-      clearcoatRoughness: 0.2,
-      map: texture,
-      envMapIntensity: 0.1,     // gần như tắt env reflection
-      side: THREE.DoubleSide,
-    });
-
-    const mainGeometry = customGeometry ? customGeometry.clone() : createCeramicGeometry(modelType, buildProfile());
-    const handleGeometry = (!customGeometry && modelType === 'mug') ? createMugHandleGeometry(modelType, buildProfile()) : null;
-
-    // Căn đáy phôi tiếp đất tại Y = -1.0
-    mainGeometry.computeBoundingBox();
-    const bbox = mainGeometry.boundingBox;
-    const shiftY = bbox ? -bbox.min.y - 1.0 : 0;
-    shiftYRef.current = shiftY;
-    mainGeometry.translate(0, shiftY, 0);
-    if (handleGeometry) handleGeometry.translate(0, shiftY, 0);
-
-    mainGeometry.computeBoundingBox();
-    const groundedBbox = mainGeometry.boundingBox;
-    const footprintRadius = groundedBbox
-      ? Math.max(Math.abs(groundedBbox.max.x), Math.abs(groundedBbox.min.x), 0.8)
-      : 1.0;
-
-    if (shadowMeshRef.current) {
-      shadowMeshRef.current.position.y = -1.002;
-      const s = Math.max(2.0, footprintRadius * 2.2);
-      shadowMeshRef.current.scale.set(s, s, 1);
-    }
-    if (contactMeshRef.current) {
-      contactMeshRef.current.position.y = -1.001;
-      const s = Math.max(1.3, footprintRadius * 1.8);
-      contactMeshRef.current.scale.set(s, s, 1);
-    }
-
-    const mainMesh = new THREE.Mesh(mainGeometry, ceramicMaterial);
-    mainMesh.castShadow = true;
-    mainMesh.receiveShadow = true;
-    rotationGroupRef.current.add(mainMesh);
-    ceramicMeshRef.current = mainMesh;
-
-    // Xây decal SAU khi body tồn tại + shiftY đã cập nhật
-    rebuildDecals();
-
-    if (handleGeometry) {
-      const handleMat = ceramicMaterial.clone();
-      const handleMesh = new THREE.Mesh(handleGeometry, handleMat);
-      handleMesh.castShadow = true;
-      handleMesh.receiveShadow = true;
-      rotationGroupRef.current.add(handleMesh);
-      handleMeshRef.current = handleMesh;
-    }
-  }, [glbUrl, modelType, customLathePoints, updateTextureFast]);
-
-  // ── 5. Cập nhật men & decal khi glaze / pattern / text thay đổi ──
+  // Cập nhật men + decal khi màu/độ bóng/họa tiết/chữ thay đổi.
   useEffect(() => {
     if (!ceramicMeshRef.current) return;
-    updateTextureFast();
-    rebuildDecals();
-    const applyRoughness = (m) => {
-      if (m && m.material) {
-        m.material.roughness = glazeRoughness;
-        m.material.needsUpdate = true;
-      }
-    };
-    applyRoughness(ceramicMeshRef.current);
-    applyRoughness(handleMeshRef.current);
+    applyGlazeMaterials();
+
+    const signature = [
+      pattern,
+      patternImage,
+      customText,
+      transformKey(patternTransform),
+      transformKey(textTransform),
+    ].join('~');
+    if (signature !== appliedDecalSigRef.current) {
+      appliedDecalSigRef.current = signature;
+      rebuildDecals();
+    }
   }, [
-    glazeColor, glazeRoughness, glazeName, pattern, patternImage,
-    patternTransform, customText, textTransform, updateTextureFast,
+    glazeColor, glazeRoughness, glazeName, rimStyle,
+    pattern, patternImage, customText, patternTransform, textTransform,
+    applyGlazeMaterials, rebuildDecals,
   ]);
 
-  // ── (Tùy chọn) Đánh giá "3D vs ảnh gốc" bằng render WebGL thật ──
-  // Chỉ bật khi cha truyền sourceImage + onFidelityScore. Ở AICoCreator hiện tại
-  // chưa truyền → effect này là inert (không chạy WebGL không cần thiết).
+  // Tỉ lệ mô hình (thanh trượt "Kích thước" ở RightSidebar).
+  useEffect(() => {
+    modelScaleRef.current = modelScale;
+    if (rotationGroupRef.current) rotationGroupRef.current.scale.setScalar(modelScale);
+    controlsRef.current?.setModelScale(modelScale);
+    controlsRef.current?.setModelRadius(
+      baseRadiusRef.current * modelScale,
+      baseCentreRef.current.clone().multiplyScalar(modelScale)
+    );
+  }, [modelScale]);
+
+  // Huỷ các lần commit transform đang chờ khi unmount.
+  useEffect(() => () => {
+    if (patternCommitRef.current.timer) clearTimeout(patternCommitRef.current.timer);
+    if (textCommitRef.current.timer) clearTimeout(textCommitRef.current.timer);
+  }, []);
+
+  // Đánh giá "3D vs ảnh gốc" (chỉ chạy khi cha truyền sourceImage + onFidelityScore).
   useEffect(() => {
     if (!sourceImage || !onFidelityScore || !sceneRef.current || !rendererRef.current || !cameraRef.current) {
       return;
     }
-    // chờ renderer vẽ frame mới nhất của model trước khi sample
     const id = setTimeout(() => {
       renderFidelityScore({
         threeScene: sceneRef.current,
@@ -757,9 +1289,11 @@ const ceramicMaterial = new THREE.MeshPhysicalMaterial({
         threeRenderer: rendererRef.current,
         sourceImage,
         size: 256,
-      }).then((res) => onFidelityScore(res)).catch((e) => {
-        onFidelityScore({ score: null, note: 'fidelity effect lỗi: ' + (e && e.message ? e.message : e) });
-      });
+      })
+        .then((res) => onFidelityScore(res))
+        .catch((err) => {
+          onFidelityScore({ score: null, note: `fidelity lỗi: ${err && err.message ? err.message : err}` });
+        });
     }, 64);
     return () => clearTimeout(id);
   }, [
@@ -769,36 +1303,70 @@ const ceramicMaterial = new THREE.MeshPhysicalMaterial({
   ]);
 
   const toggleAutoRotate = useCallback(() => {
-    autoRotateRef.current = !autoRotateRef.current;
-    setIsRotating(autoRotateRef.current);
+    controlsRef.current?.toggleAutoRotate();
+    if (!controlsRef.current) {
+      setIsRotating((prev) => !prev);
+    }
   }, []);
 
   const resetCamera = useCallback(() => {
-    if (cameraRef.current && rotationGroupRef.current) {
-      cameraRef.current.position.set(0, 0.25, 4.6);
-      cameraRef.current.lookAt(0, 0.05, 0);
-      rotationGroupRef.current.rotation.set(0, 0, 0);
+    controlsRef.current?.reset();
+  }, []);
+
+  const fitCamera = useCallback(() => {
+    controlsRef.current?.fit();
+  }, []);
+
+  const captureSnapshot = useCallback(() => {
+    if (!rendererRef.current) return;
+    try {
+      const url = rendererRef.current.domElement.toDataURL('image/png');
+      if (onSnapshotRef.current) onSnapshotRef.current(url);
+    } catch (err) {
+      console.warn('[CeramicCanvas3D] Không chụp được canvas:', err?.message || err);
     }
   }, []);
 
   return (
     <div ref={mountRef} className="relative w-full h-full">
       {showControls && (
-        <div className="absolute bottom-3 right-3 z-10 flex items-center gap-1.5 bg-ceramic-paper/92 backdrop-blur-md px-2.5 py-1 rounded-xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal">
-          <button
-            type="button"
-            onClick={toggleAutoRotate}
-            className="px-2.5 py-1 rounded-lg border border-ceramic-border text-ceramic-terracotta font-semibold hover:bg-ceramic-cream transition"
-          >
-            {isRotating ? '⏸ Dừng' : '▶ Quay'}
-          </button>
-          <button
-            type="button"
-            onClick={resetCamera}
-            className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-paper transition"
-          >
-            ⟲ Chính diện
-          </button>
+        <div className="absolute bottom-3 right-3 z-10 flex flex-col items-end gap-1.5">
+          <div className="flex items-center gap-1.5 bg-ceramic-paper/92 backdrop-blur-md px-2.5 py-1 rounded-xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal">
+            <span className="px-1.5 text-[10px] font-bold tabular-nums text-ceramic-slate" title="Mức phóng hiện tại">
+              {zoomLevel}%
+            </span>
+            <button
+              type="button"
+              onClick={fitCamera}
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition"
+            >
+              ⤢ Vừa khung
+            </button>
+            <button
+              type="button"
+              onClick={toggleAutoRotate}
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border text-ceramic-terracotta font-semibold hover:bg-ceramic-cream transition"
+            >
+              {isRotating ? '⏸ Dừng' : '▶ Quay'}
+            </button>
+            <button
+              type="button"
+              onClick={captureSnapshot}
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition"
+            >
+              ◉ Chụp ảnh
+            </button>
+            <button
+              type="button"
+              onClick={resetCamera}
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition"
+            >
+              ⟲ Đặt lại
+            </button>
+          </div>
+          <div className="text-[10px] font-mono text-ceramic-slate/80 bg-ceramic-paper/80 backdrop-blur-md px-2 py-0.5 rounded-lg border border-ceramic-border/60">
+            Alt + kéo: di chuyển họa tiết · R: đặt lại · Space: xoay
+          </div>
         </div>
       )}
       {showInteractionPill && (isAltPressed || effectiveInteractionMode === 'drag-pattern' || effectiveInteractionMode === 'drag-text') && (

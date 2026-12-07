@@ -97,7 +97,11 @@ test.describe('AI Phác thảo (Co-Creator)', () => {
       .filter({ hasText: 'Đặt lịch ngắm mẫu' })
       .last();
     await scheduleBtn.click();
-    await expect(page.getByText('ĐẶT LỊCH NGẮM MẪU TẠI XƯỞNG GỐM TÂN VẠN').first()).toBeVisible();
+    // ScheduleScreen is a lazy chunk; under a full-suite run the first import can
+    // take longer than the default 10s on software WebGL.
+    await expect(
+      page.getByText('ĐẶT LỊCH NGẮM MẪU TẠI XƯỞNG GỐM TÂN VẠN').first()
+    ).toBeVisible({ timeout: 30000 });
   });
 
   test('Nút "Tạo mẫu mới" đưa về màn hình nhập ý tưởng', async ({ page }) => {

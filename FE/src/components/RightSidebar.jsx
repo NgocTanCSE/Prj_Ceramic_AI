@@ -10,14 +10,9 @@ import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
 import Button from '../ui/Button';
+import { PROFILE_META } from '../utils/ceramicProfile';
 
-/* ──────────────────────────────────────────────────────────
-   Right Sidebar - Bảng Điều Khiển Tạo Tác Xưởng Gốm 3D
-   - Dáng phôi: Hỗ trợ tự nạp dáng mới từ ảnh/vẽ biên dạng.
-   - Men gốm: Danh sách gọn chỉ có tiêu đề (không mô tả dài),
-     kèm bảng màu đa sắc phong phú và color picker tự do.
-   - Họa tiết & Chữ: Điều chỉnh vị trí, xoay, kích thước tự do.
-   ────────────────────────────────────────────────────────── */
+// Bảng điều khiển tạo tác: dáng phôi, men, họa tiết và chữ khắc cho khung 3D.
 
 const STANDARD_MODELS = [
   { id: 'mug', name: 'Cốc Trụ', code: 'MOD.01' },
@@ -27,7 +22,7 @@ const STANDARD_MODELS = [
   { id: 'vase-narrow-neck', name: 'Bình Cổ Nhỏ', code: 'MOD.05' },
 ];
 
-export default function RightSidebar({ onClose, onGetSnapshot }) {
+export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, onModelScaleChange }) {
   const {
     modelType,
     setModelType,
@@ -73,7 +68,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
   const [customHexInput, setCustomHexInput] = useState(glazeColor);
   const [showDetailTextSliders, setShowDetailTextSliders] = useState(false);
 
-  // ── Accordion State ──
+  // Accordion State
   const [openSections, setOpenSections] = useState({
     glaze: true,
     pattern: true,
@@ -123,7 +118,12 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
 
   const designName = MODEL_LABELS[modelType] || selectedModel?.name || modelType;
 
-  // ── Handlers Chọn Men ──
+  // Thành gốm dày/mỏng theo từng dáng, lấy từ profile chuẩn thay vì số cứng.
+  const thicknessMm = PROFILE_META[modelType]?.thicknessMm ?? 5.8;
+  const wallThickness = `${thicknessMm.toFixed(1)} mm`;
+  const wallThicknessValue = Math.min(1, Math.max(0, (thicknessMm - 4) / 4));
+
+  // Handlers chọn men
   const handleGlazeSelect = (g) => {
     setGlazeColor(g.color);
     setGlazeName(g.name);
@@ -137,7 +137,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
     setCustomHexInput(hex);
   };
 
-  // ── Handlers Thêm Dáng Phôi Mới Từ File Ảnh ──
+  // Tạo dáng phôi mới từ ảnh tải lên
   const handleUploadCustomShape = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -196,7 +196,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
     showToast(`Đã thêm dáng "${name}" vào bàn xoay 3D!`, 'success');
   };
 
-  // ── Handlers Thêm Decal Họa Tiết Riêng ──
+  // Tải decal họa tiết riêng
   const handleUploadDecal = (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
@@ -284,7 +284,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
     setActiveTab('checkout');
   };
 
-  // ── Đặt lịch ngắm mẫu tại xưởng (giống nút "Đặt lịch" trên ProductCard) ──
+  // Đặt lịch ngắm mẫu tại xưởng
   // Nếu chưa chọn sản phẩm từ Thư viện, đóng gói thiết kế hiện tại
   // (dáng + men + ảnh snapshot + giá ước tính) thành "mẫu đã chọn" cho ScheduleScreen.
   // KHÔNG gọi selectProductForDesign — không reset hoa văn/chữ đang thiết kế dở.
@@ -313,7 +313,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
       aria-label="Công cụ thiết kế xưởng"
     >
       <div className="p-6 space-y-5 flex-1">
-        {/* ── 1. Sắc Men Truyền Thống & Bảng Màu Đa Sắc ── */}
+        {/* 1. Sắc men truyền thống & bảng màu */}
         <div className="border-b border-ceramic-border/60 pb-5">
           <button
             type="button"
@@ -493,11 +493,61 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
                   aria-label="Điều chỉnh độ bóng men"
                 />
               </div>
+
+              {/* Độ dày thành (chỉ đọc — lấy từ profile chuẩn của dáng gốm) */}
+              <div className="bg-ceramic-paper p-3 rounded-xl border border-ceramic-border space-y-2 shadow-paper">
+                <div className="flex justify-between text-xs font-mono text-ceramic-slate">
+                  <span>ĐỘ DÀY THÀNH:</span>
+                  <span className="font-bold text-ceramic-charcoal">{wallThickness}</span>
+                </div>
+                <input
+                  type="range"
+                  min="0"
+                  max="1"
+                  step="0.01"
+                  value={wallThicknessValue}
+                  readOnly
+                  disabled
+                  aria-label="Độ dày thành gốm (chỉ đọc)"
+                  className="w-full accent-ceramic-terracotta/60 cursor-not-allowed opacity-80"
+                />
+                <div className="flex justify-between text-[10px] font-mono text-ceramic-slate/70">
+                  <span>Mỏng</span>
+                  <span>Dày</span>
+                </div>
+              </div>
+
+              {/* Kích thước tổng thể: áp lên rotationGroup.scale trong khung 3D */}
+              <div className="bg-ceramic-paper p-3 rounded-xl border border-ceramic-border space-y-1.5 shadow-paper">
+                <div className="flex justify-between text-xs font-mono text-ceramic-slate">
+                  <span>KÍCH THƯỚC:</span>
+                  <span className="font-bold text-ceramic-charcoal">{modelScale.toFixed(2)}×</span>
+                </div>
+                <input
+                  type="range"
+                  min="0.8"
+                  max="1.2"
+                  step="0.01"
+                  value={modelScale}
+                  onChange={(e) => onModelScaleChange && onModelScaleChange(parseFloat(e.target.value))}
+                  className="w-full accent-ceramic-terracotta cursor-pointer"
+                  aria-label="Điều chỉnh kích thước mô hình 3D"
+                />
+                <div className="flex justify-center">
+                  <button
+                    type="button"
+                    onClick={() => onModelScaleChange && onModelScaleChange(1)}
+                    className="text-[10px] text-ceramic-slate hover:text-ceramic-terracotta underline cursor-pointer font-mono"
+                  >
+                    Mặc định (1.00×)
+                  </button>
+                </div>
+              </div>
             </div>
           )}
         </div>
 
-        {/* ── 2. Họa Tiết Vẽ Tay (Tự do điều chỉnh vị trí, xoay, kích thước) ── */}
+        {/* 2. Họa tiết vẽ tay */}
         <div className="border-b border-ceramic-border/60 pb-5">
           <div className="w-full flex items-center justify-between text-xs font-mono text-ceramic-slate py-1">
             <button
@@ -674,7 +724,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
           )}
         </div>
 
-        {/* ── 3. Dấu Khắc Mộc (Điều chỉnh vị trí & kích cỡ chữ tự do) ── */}
+        {/* 3. Dấu khắc chữ & vị trí */}
         <div className="pb-2">
           <button
             type="button"
@@ -856,7 +906,7 @@ export default function RightSidebar({ onClose, onGetSnapshot }) {
         </div>
       </div>
 
-      {/* ── Bottom: Pricing & Actions Docket ── */}
+      {/* Giá ước tính & thao tác */}
       <div className="p-6 border-t border-ceramic-border bg-ceramic-paper space-y-3">
         <div className="flex items-baseline justify-between border-b border-ceramic-border/50 pb-3">
           <span className="text-[11px] font-mono text-ceramic-slate uppercase">
