@@ -1,19 +1,8 @@
-import React, { useEffect, useRef } from 'react';
+import React from 'react';
 import { useDesign } from '../contexts/DesignContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import PageShell, { PageHeader } from '../components/PageShell';
-import { useReveal, useParallax, useMagnetic, useScrollVelocity } from '../motion';
-
-const TICKER_ITEMS = [
-  'TÂN VẠN',
-  'BIÊN HÒA',
-  'ĐỒNG NAI',
-  'NUNG 1220°C',
-  'LÒ RỒNG CỦI CAO SU',
-  'MEN VERT DE BIÊN HÒA',
-  'KHẮC CHÌM CHAMPLEVÉ',
-  'ĐẤT SÉT PHÙ SA SÔNG ĐỒNG NAI',
-];
+import { useReveal, useParallax, useMagnetic } from '../motion';
 
 const PROCESS_STEPS = [
   {
@@ -73,17 +62,6 @@ export default function HomeScreen() {
   const revealRef = useReveal({ stagger: 90 });
   const heroImageRef = useParallax(null, { strength: 34 });
   const ctaRef = useMagnetic({ max: 6, scale: 1.015 });
-  const tickerRef = useRef(null);
-  const velocity = useScrollVelocity({ max: 22 });
-
-  // A whisper of skew scaled by scroll speed keeps the ticker feeling physical.
-  useEffect(() => {
-    const el = tickerRef.current;
-    if (!el) return;
-    const skew = Math.max(-1.1, Math.min(1.1, velocity * 0.049));
-    el.style.transform = skew === 0 ? '' : `skewY(${skew.toFixed(3)}deg)`;
-  }, [velocity]);
-
   const { setModelType } = useDesign();
   const { setActiveTab } = useNavigation();
 
@@ -177,29 +155,6 @@ export default function HomeScreen() {
           </div>
         </div>
       </PageShell>
-
-      <div className="marquee border-b border-ceramic-border bg-ceramic-charcoal py-3">
-        <div ref={tickerRef} className="will-change-transform">
-          <div className="marquee-track" aria-hidden="true">
-            {[0, 1].map((copy) => (
-              <div key={copy} className="flex items-center">
-                {TICKER_ITEMS.map((item) => (
-                  <span
-                    key={`${copy}-${item}`}
-                    className="flex items-center whitespace-nowrap font-mono text-[11px] uppercase tracking-[0.18em] text-ceramic-paper"
-                  >
-                    <span className="px-5">{item}</span>
-                    <span className="text-ceramic-terracotta">·</span>
-                  </span>
-                ))}
-              </div>
-            ))}
-          </div>
-        </div>
-        <span className="sr-only">
-          Tân Vạn, Biên Hòa, Đồng Nai, nung 1220°C, lò rồng củi cao su, men Vert de Biên Hòa, khắc chìm champlevé.
-        </span>
-      </div>
 
       <PageShell className="border-b border-ceramic-border py-14 lg:py-20">
         <PageHeader

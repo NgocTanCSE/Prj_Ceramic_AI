@@ -278,11 +278,6 @@
   to { clip-path: inset(0 0 0 0); }
 }
 
-@keyframes marquee {
-  from { transform: translate3d(0, 0, 0); }
-  to { transform: translate3d(-50%, 0, 0); }
-}
-
 @keyframes drift {
   0%, 100% { transform: translate3d(0, 0, 0); }
   50% { transform: translate3d(0, -10px, 0); }
@@ -370,21 +365,6 @@
 .stagger-6 { --reveal-delay: 420ms; }
 .stagger-7 { --reveal-delay: 490ms; }
 .stagger-8 { --reveal-delay: 560ms; }
-
-.marquee {
-  overflow: hidden;
-}
-
-.marquee-track {
-  display: flex;
-  width: max-content;
-  animation: marquee var(--marquee-duration, 32s) linear infinite;
-  will-change: transform;
-}
-
-.marquee:hover .marquee-track {
-  animation-play-state: paused;
-}
 
 .hover-lift {
   transition:
