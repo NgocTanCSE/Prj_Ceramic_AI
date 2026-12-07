@@ -18,12 +18,12 @@ import CheckoutScreen from './screens/CheckoutScreen';
 
 // Lazy-load ScheduleScreen — only fetched when user navigates to it
 const ScheduleScreen = lazy(() => import('./screens/ScheduleScreen'));
+const NewsroomScreen = lazy(() => import('./screens/NewsroomScreen'));
 
 import './index.css';
 
-/**
- * Lightweight router based on activeTab from NavigationContext.
- */
+import PageTransition from './motion/PageTransition';
+
 function ScreenRouter() {
   const { activeTab } = useNavigation();
 
@@ -39,19 +39,27 @@ function ScreenRouter() {
         <ScheduleScreen />
       </Suspense>
     ),
+    newsroom: (
+      <Suspense fallback={<div className="w-full h-full flex items-center justify-center bg-ceramic-paper"><div className="text-ceramic-slate font-body">Đang tải bảng tin…</div></div>}>
+        <NewsroomScreen />
+      </Suspense>
+    ),
   };
 
-  return screens[activeTab] ?? screens.home;
+  // Screens that own the full viewport (fixed layout, no page scroll) must not
+  // get an entering transform — it would cut off the 3D canvas.
+  const fullBleedTabs = new Set(['studio-3d', 'ai-creator']);
+  const content = screens[activeTab] ?? screens.home;
+
+  if (fullBleedTabs.has(activeTab)) return content;
+
+  return (
+    <PageTransition key={activeTab} className="min-h-full">
+      {content}
+    </PageTransition>
+  );
 }
 
-/**
- * Root Layout Orchestrator
- * ── Wraps the atelier with providers, renders the masthead,
- *    the editorial left sidebar + main content well.
- *    The StudioScreen handles its own right tool panel internally.
- *    Mobile: the left sidebar becomes a slide-in drawer.
- *    Enhanced with Lenis for silky smooth momentum scrolling.
- */
 function AppShell() {
   const { activeTab } = useNavigation();
   const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
@@ -63,7 +71,7 @@ function AppShell() {
   const contentRef = useRef(null);
   const lenisRef = useRef(null);
 
-  // Initialize Lenis smooth scroll
+  // Lenis owns scrolling on <main>; scroll-linked effects listen to this element.
   useEffect(() => {
     const mainEl = mainRef.current;
     const contentEl = contentRef.current;
@@ -155,11 +163,6 @@ function AppShell() {
   );
 }
 
-/**
- * Root entry point - provider shell.
- * All contexts wrap the AppShell so navigation, design state,
- * cart, and toast notifications are available app-wide.
- */
 function Root() {
   return (
     <NavigationProvider>
