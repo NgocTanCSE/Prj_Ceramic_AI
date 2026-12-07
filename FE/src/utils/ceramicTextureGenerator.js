@@ -964,9 +964,15 @@ export function computeDecalPlacement(modelType, customLathePoints, cx, cy, texW
   const cos = Math.cos(phi);
   const sin = Math.sin(phi);
 
-  // rotateY(PI): (x,y,z) -> (-x, y, -z)
-  const position = [-r * cos, yModel, -r * sin];
-  const normal = [-cos, 0, -sin];
+  // LatheGeometry đặt đỉnh tại (r·sin φ, y, r·cos φ) với u = φ/2π, rồi cả hình
+  // được quay rotateY(PI): (x,y,z) → (-x, y, -z). Vì vậy điểm ứng với u là
+  // (-r·sin φ, y, -r·cos φ).
+  //
+  // Trước đây công thức dùng (-r·cos φ, y, -r·sin φ), lệch pha 90°: ở u = 0.5
+  // (tâm texture, mặt hướng camera) nó lại đặt decal sang sườn +X, nên họa tiết
+  // hiện ở cạnh gốm thay vì chính diện.
+  const position = [-r * sin, yModel, -r * cos];
+  const normal = [-sin, 0, -cos];
 
   // Quy đổi kích thước motif canvas sang world 3D theo chu vi thực tế
   const rawArcW = (footprintW / texW) * Math.PI * 2;
@@ -974,9 +980,18 @@ export function computeDecalPlacement(modelType, customLathePoints, cx, cy, texW
   const worldW = Math.max(0.08, 2 * r * Math.sin(arcW / 2));
   const AR = footprintW / Math.max(1, footprintH);
   const worldH = worldW / AR;
-  // FIX: Tăng độ sâu projector box từ 0.02 lên 0.45+ để bao trọn độ cong bề mặt thành phôi
-  // Ngăn chặn hoàn toàn hiện tượng 2 mép decal bị cắt cụt do lọt ra ngoài thể tích chiếu
-  const depth = Math.max(0.45, worldW * 0.85);
+
+  // Độ sâu projector box = 2 × sagitta (độ lún của cung so với mặt phẳng tiếp
+  // tuyến) + biên. Đủ để decal bọc hết mặt cong, nhưng KHÔNG sâu bằng đường
+  // kính thân nên không chạm tới thành đối diện.
+  //
+  // Box vẫn ăn vào thành gần (sagitta lớn hơn bề dày thành), nên `DecalGeometry`
+  // vẫn sinh thêm một mảng trên MẶT TRONG lòng gốm. Phần đó bị `cullInwardFaces`
+  // ở `CeramicCanvas3D` loại bỏ; nếu không, nhìn qua miệng sẽ thấy một mảng tối
+  // như vết mực.
+  const halfChord = Math.min(r, worldW / 2);
+  const sagitta = r - Math.sqrt(Math.max(0, r * r - halfChord * halfChord));
+  const depth = Math.min(2 * r, 2 * sagitta + 0.12);
 
   return { position, normal, up: [0, 1, 0], size: [worldW, worldH, depth], y: yModel, r };
 }
