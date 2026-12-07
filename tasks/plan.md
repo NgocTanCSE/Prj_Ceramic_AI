@@ -20,12 +20,26 @@ hệ thống trả lời bằng **rule-engine gốm sứ nội bộ (offline)**.
 ## Đã hoàn thành (đợt refactor này)
 - [x] **Newsroom**: tab biên tập trong FE + `GET /api/announcements` (list/detail, `limit`, `type`),
   9 bài tiếng Việt trong `FE/src/data/newsroom.js` làm fallback offline.
-- [x] **Motion**: `PageShell`/`PageHeader` dùng chung, hook reveal/parallax/marquee trong `FE/src/motion/`,
+- [x] **Motion**: `PageShell`/`PageHeader` dùng chung, hook reveal/parallax/magnetic trong `FE/src/motion/`,
   `PageTransition` trong `App.jsx` (bỏ qua tab 3D full-bleed), tôn trọng `prefers-reduced-motion`.
 - [x] **3D profile**: `ceramicProfile.js` (profile chuẩn hoá + `outerSilhouette`),
   `ceramicHandle.js` (C-handle), decal placement bám đúng mặt ngoài thay vì heuristic ±15%.
 - [x] **Framing camera**: target theo tâm model, fit theo đỉnh geometry của thân + quai,
   `Xem miệng`/`Xem đáy` orbit camera, slider kích thước không tự re-fit.
+
+## Ảnh thật → 3D
+- `meshInflator.js`: `extractSymmetricLatheProfileFromMask` đo tiết diện trong không gian
+  `absolute` (bán kính pixel → bán kính world, `SILHOUETTE_MAX_RADIUS = 1.30`) nên tỷ lệ
+  cao/rộng của phôi khớp ảnh; `isolateLargestComponent` bỏ vật lạ nhỏ.
+- `analyzeSilhouetteGeometry`: chặn trước khi dựng khối — `top-down` (ellipseIoU ≥ 0.90) và
+  `pile` (widestAt < 0.40 & topRatio < 0.40) → caller dùng dáng tham số + toast nêu lý do.
+- `describeProfileDimensions`: QUY CÁCH (đường kính × cao) đo từ profile đã dựng, không lấy
+  từ text parser, nên bình cao và bình thấp ra số đo khác nhau.
+- `ceramicSpecimenAnalyzer.js`: `objectMask` được dựng cùng vòng quét bbox; pixel họa tiết chỉ
+  được nhận khi nằm trong thân gốm, decal cũng bị cắt theo mask → hết vệt đen do nền/bóng đổ.
+- FE: ảnh upload gọi `/api/ai/image-to-3d` (timeout 25s, fallback `parsePromptToConcept`),
+  canvas đo dùng cạnh dài cố định thay vì ép 128×128 (giữ tỷ lệ ảnh).
+- Home: gỡ marquee ticker cùng `useScrollVelocity.js` và CSS liên quan.
 
 ## Hạng mục đang mở
 - [ ] Rate-limit + cache cho endpoint AI (tránh gọi Cloudflare lặp lại cùng prompt).

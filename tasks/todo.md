@@ -37,7 +37,7 @@
 
 ## Phase 6 — Motion & de-AI giao diện
 - [x] T6.1: `PageShell` / `PageHeader` dùng chung cho 5 màn hình
-- [x] T6.2: `FE/src/motion/*` — hook reveal/marquee/parallax + keyframes trong `index.css`
+- [x] T6.2: `FE/src/motion/*` — hook reveal/parallax/magnetic + keyframes trong `index.css`
 - [x] T6.3: `PageTransition` trong `App.jsx`, có guard cho tab 3D full-bleed
 - [x] T6.4: Dọn comment dạng banner + sửa heading trùng trong `LeftSidebar`
 
@@ -50,6 +50,20 @@
 - [x] T7.6: `Xem miệng` / `Xem đáy` orbit camera thay vì xoay model quanh gốc
 - [x] T7.7: Slider kích thước dùng `setModelScale` (idempotent), không re-fit mỗi bước
 
+## Phase 8 — Ảnh thật → 3D (silhouette pipeline)
+- [x] T8.1: `extractSymmetricLatheProfileFromMask` giữ đúng tỷ lệ khung ảnh (`SILHOUETTE_MAX_RADIUS`, profileSpace `absolute`)
+- [x] T8.2: `isolateLargestComponent` — bỏ vật lạ nhỏ trong ảnh trước khi đo tiết diện
+- [x] T8.3: Canvas đo ảnh dùng cạnh dài cố định (không kéo vuông 128×128) ở `AICoCreatorScreen` + `RightSidebar`
+- [x] T8.4: Upload ảnh gọi `/api/ai/image-to-3d` (trước đó gọi nhầm `prompt-to-3d`), timeout 25s + fallback `parsePromptToConcept`
+- [x] T8.5: Silhouette thắng nhãn dáng suy từ prompt; sửa `offCanvas` undefined ở nhánh free-form
+- [x] T8.6: `describeProfileDimensions` — QUY CÁCH đo từ profile đã dựng (bình cao/thấp ra số đo khác nhau)
+- [x] T8.7: `analyzeSilhouetteGeometry` — loại ảnh chụp từ trên xuống (`top-down`) và ảnh nhiều vật xếp chồng (`pile`), kèm toast nêu đúng lý do
+- [x] T8.8: Decal tiêu bản cắt theo `objectMask` — hết vệt đen do nền/bóng đổ lọt vào họa tiết
+- [x] T8.9: `tools/test_image_aspect_fidelity.mjs`, `tools/test_silhouette_geometry.mjs`
+
+## Phase 9 — Dọn giao diện
+- [x] T9.1: Gỡ marquee ticker ở `HomeScreen`, CSS liên quan và `useScrollVelocity.js`
+
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
 - [ ] Test tự động `cloudflareService` (mock fetch: 410/429/5xx/timeout)
@@ -61,5 +75,11 @@
 - [x] Chat fallback rule-engine trả lời khi không có key Cloudflare
 - [x] `grep gradio|HF_|gemini` trong `API/` sạch (trừ `node_modules`)
 - [x] `npx vite build` xanh
-- [x] `tools/test_*.mjs` — 7/7 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`)
+- [x] `tools/test_*.mjs` — 9/9 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`)
 - [x] Playwright e2e — 63/63 PASS
+
+## Giới hạn đã biết của silhouette 1 ảnh
+Ảnh đơn chỉ cho một **surface of revolution** xấp xỉ:
+- Ảnh chụp thẳng từ trên xuống chỉ có mặt bằng (không có chiều cao) → `analyzeSilhouetteGeometry` trả `top-down`, app dùng dáng chuẩn.
+- Ảnh nhiều vật xếp chồng có viền là hợp nhiều vật → trả `pile`, app dùng dáng chuẩn.
+- Ảnh chụp ngang một vật, nền sáng, không tay che → khớp tốt nhất.
