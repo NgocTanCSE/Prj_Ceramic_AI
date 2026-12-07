@@ -421,6 +421,15 @@ try {
       );
     }
 
+    // Ảnh không dựng được silhouette ngang (chồng nhiều vật / chụp từ trên xuống)
+    // thì cũng không biết hoa văn nằm ở đâu trên thân. Decal bóc từ ảnh đó chỉ là
+    // một mảnh của ảnh ghép nhiều vật hoặc mặt bằng nhìn từ trên — dán lên thân
+    // tròn xoay sẽ sai chỗ. Giữ dáng chuẩn + màu men, bỏ decal.
+    if (silhouetteRejected && finalPatternImage) {
+      finalPatternImage = null;
+      finalPattern = 'none';
+    }
+
     if (finalPatternImage) {
       try {
         finalPatternImage = await sketchPatternImage(finalPatternImage);
