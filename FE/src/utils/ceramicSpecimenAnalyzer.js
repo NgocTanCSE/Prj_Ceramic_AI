@@ -548,36 +548,13 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
             // Đục hoàn toàn; phần làm mềm biên do blur alpha ở bước sau đảm nhận.
             mData[dstIdx + 3] = 255;
           } else {
-            // Edge bleed: nếu pixel này là biên (alpha > 0) nhưng không phải motif,
-            // lan truyền RGB từ pixel motif gần nhất để tránh viền đen (0,0,0)
-            if (a > 100 && a < 255) {
-              // Tìm pixel motif gần nhất trong bán kính 3px
-              let found = false;
-              for (let dy = -3; dy <= 3 && !found; dy++) {
-                for (let dx = -3; dx <= 3 && !found; dx++) {
-                  const nx = srcX + dx, ny = srcY + dy;
-                  if (nx < mStartX || nx >= mEndX || ny < mStartY || ny >= mEndY) continue;
-                  if (motifMask[ny * width + nx] === 1) {
-                    const nIdx = (ny * width + nx) * 4;
-                    mData[dstIdx] = data[nIdx];
-                    mData[dstIdx + 1] = data[nIdx + 1];
-                    mData[dstIdx + 2] = data[nIdx + 2];
-                    mData[dstIdx + 3] = 0; // vẫn trong suốt
-                    found = true;
-                  }
-                }
-              }
-              if (!found) {
-                mData[dstIdx] = 0; mData[dstIdx + 1] = 0; mData[dstIdx + 2] = 0;
-                mData[dstIdx + 3] = 0;
-              }
-            } else {
-              mData[dstIdx] = 0;
-              mData[dstIdx + 1] = 0;
-              mData[dstIdx + 2] = 0;
-              // Trong suốt hoàn toàn để hòa vào men 3D
-              mData[dstIdx + 3] = 0;
-            }
+            // Trong suốt hoàn toàn để hòa vào men 3D. Không cần tô RGB ở đây:
+            // bước feather bên dưới nhân alpha trước khi blur, nên pixel trong
+            // suốt không góp màu vào rìa.
+            mData[dstIdx] = 0;
+            mData[dstIdx + 1] = 0;
+            mData[dstIdx + 2] = 0;
+            mData[dstIdx + 3] = 0;
           }
         }
       }
