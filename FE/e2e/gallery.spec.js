@@ -63,9 +63,11 @@ test.describe('Thư viện mẫu (Gallery)', () => {
   test('Bấm "Nạp vào 3D" điều hướng sang Studio và hiện canvas', async ({ page }) => {
     const loadBtn = page.getByTitle('Đưa phôi vào Bàn Xoay 3D để tùy biến hoa văn & khắc chữ');
     await expect(loadBtn.first()).toBeVisible();
-    await loadBtn.first().click();
+    // Opening the studio boots Three.js + WebGL; give the software rasterizer
+    // room under load instead of failing on the default 15s action timeout.
+    await loadBtn.first().click({ timeout: 60_000 });
 
     // Studio 3D canvas should mount.
-    await expect(page.locator('canvas').first()).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('canvas').first()).toBeVisible({ timeout: 60_000 });
   });
 });

@@ -52,10 +52,17 @@ async function canvasFingerprint(page) {
 async function enterStudioWithProduct(page) {
   await sidebarNav(page, NAV.gallery).click();
   await expect(page.locator('#gallery-grid')).toBeVisible();
-  await page.getByTitle('Đưa phôi vào Bàn Xoay 3D để tùy biến hoa văn & khắc chữ').first().click();
+  // Entering the studio boots Three.js and a WebGL context; on a software
+  // rasterizer under load that can take tens of seconds, and the default 15s
+  // action timeout surfaces as "element is not stable" while the app is fine.
+  // The canvas assertion below still fails if the studio never opens.
+  await page
+    .getByTitle('Đưa phôi vào Bàn Xoay 3D để tùy biến hoa văn & khắc chữ')
+    .first()
+    .click({ timeout: 60_000 });
 
   const canvas = page.locator('canvas');
-  await expect(canvas.first()).toBeVisible({ timeout: 15000 });
+  await expect(canvas.first()).toBeVisible({ timeout: 60_000 });
   // Give the scene a few frames to actually draw.
   await page.waitForTimeout(1200);
 }
