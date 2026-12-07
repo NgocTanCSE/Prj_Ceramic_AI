@@ -1,11 +1,6 @@
 import React from 'react';
+import { cn } from '../lib/utils';
 
-/**
- * Shared Input primitive - consistent form field with label, helper text,
- * and inline validation feedback.
- *
- * Icon prop removed for clean editorial interface.
- */
 export default function Input({
   label,
   type = 'text',
@@ -21,21 +16,20 @@ export default function Input({
   showCount = false,
   ...rest
 }) {
-  const inputClasses = `
-    w-full px-4 py-3 rounded-sm border transition-all duration-200
-    bg-ceramic-cream text-ceramic-charcoal placeholder-ceramic-slate
-    focus:outline-none focus:ring-1 focus:ring-ceramic-terracotta/30
-    disabled:bg-ceramic-cream/50 disabled:cursor-not-allowed
-    ${error ? 'border-state-error focus:ring-state-error/30' : 'border-ceramic-border'}
-  `;
+  const inputClasses = cn(
+    'w-full rounded-sm border bg-ceramic-cream px-4 py-3 text-ceramic-charcoal transition-colors duration-200 placeholder-ceramic-slate',
+    'focus:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta/40',
+    'disabled:cursor-not-allowed disabled:bg-ceramic-cream/50',
+    error ? 'border-state-error' : 'border-ceramic-border focus:border-ceramic-terracotta'
+  );
 
   return (
-    <div className={`space-y-1 ${className}`}>
+    <div className={cn('space-y-1', className)}>
       {label && (
         <label className="flex items-center justify-between text-xs font-semibold text-ceramic-slate">
           <span>
             {label}
-            {required && <span className="text-state-error ml-1">*</span>}
+            {required && <span className="ml-1 text-state-error">*</span>}
           </span>
         </label>
       )}

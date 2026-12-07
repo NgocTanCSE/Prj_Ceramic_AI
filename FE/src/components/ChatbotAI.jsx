@@ -1,10 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
 
-/* ──────────────────────────────────────────────────────────
-   Cố Vấn Làng Nghề • Cụ Thành (Làng gốm Biên Hòa - Tân Vạn)
-   Text-based artisan consultation window with extended UI.
-   ────────────────────────────────────────────────────────── */
-
 const CERAMIC_KNOWLEDGE = [
   'Trong nghệ thuật gốm Biên Hòa, dòng men xanh đồng trổ Vert de Biên Hòa là đỉnh cao danh tiếng thế giới từ triển lãm Paris 1925.',
   'Men xanh đồng pha từ oxit đồng, tro rơm nếp và quặng đá ong, nung lò rồng ở 1200°C - 1220°C cho sắc xanh ngọc ánh đồng rực rỡ.',
@@ -270,9 +265,6 @@ export default function ChatbotAI({
   );
 }
 
-/* ──────────────────────────────────────────────────────────
-   Message Bubble sub-component
-   ────────────────────────────────────────────────────────── */
 function MessageBubble({ message, onSelectPrompt }) {
   const isBot = message.sender === 'bot';
   const bubbleClasses = isBot
@@ -322,9 +314,6 @@ function MessageBubble({ message, onSelectPrompt }) {
   );
 }
 
-/* ──────────────────────────────────────────────────────────
-   Loading indicator sub-component
-   ────────────────────────────────────────────────────────── */
 function LoadingDots() {
   return (
     <div className="flex gap-2.5 items-center text-ceramic-slate text-xs">

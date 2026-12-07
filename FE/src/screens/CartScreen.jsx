@@ -1,24 +1,15 @@
-import React, { useRef, useState } from 'react';
+import React from 'react';
 import { useCart } from '../contexts/CartContext';
 import { useDesign } from '../contexts/DesignContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
-import { useScrollReveal } from '../hooks/useScrollReveal';
 import Button from '../ui/Button';
-import Badge from '../ui/Badge';
 import { MODEL_LABELS } from '../data/products';
-
-/* ──────────────────────────────────────────────────────────
-   CartScreen - Giỏ Phôi & Thiết Kế Gốm Độc Bản
-   ── Quản lý danh sách sản phẩm/phôi đã lưu
-   ── Cho phép chọn/bỏ chọn từng sản phẩm để thanh toán
-   ── Tăng/giảm số lượng, xóa từng món hoặc xóa hàng loạt
-   ── Chuyển tiếp sang CheckoutScreen với các sản phẩm được chọn
-   ────────────────────────────────────────────────────────── */
+import PageShell, { PageHeader } from '../components/PageShell';
+import { useReveal, useCountUp } from '../motion';
 
 export default function CartScreen() {
-  const containerRef = useRef(null);
-  useScrollReveal(containerRef);
+  const revealRef = useReveal({ stagger: 60 });
 
   const {
     items,
@@ -37,10 +28,11 @@ export default function CartScreen() {
     clearCart,
   } = useCart();
 
-  const { selectProductForDesign, setModelType, setGlazeColor, setGlazeName, setPattern, setCustomText } = useDesign();
+  const { setModelType, setGlazeColor, setGlazeName, setPattern, setCustomText } = useDesign();
   const { setActiveTab } = useNavigation();
   const { showToast } = useToast();
 
+  const animatedTotal = useCountUp(selectedTotalPrice);
   const isAllSelected = items.length > 0 && selectedIds.length === items.length;
 
   const handleProceedToCheckout = () => {
@@ -62,31 +54,26 @@ export default function CartScreen() {
   };
 
   return (
-    <div ref={containerRef} className="min-h-full bg-ceramic-paper py-8 md:py-12 px-4 sm:px-6 lg:px-12">
-      <div className="max-w-6xl mx-auto space-y-8">
+    <div ref={revealRef} className="min-h-full bg-ceramic-paper">
+      <PageShell className="py-14 lg:py-20">
+        <PageHeader
+          level={1}
+          eyebrow="Phiếu chọn phôi"
+          title="Giỏ Phôi & Thiết Kế Gốm"
+          dek="Tích chọn từng món để gửi xưởng chế tác, hoặc mở lại bản vẽ 3D để chỉnh sửa trước khi đặt."
+        />
 
-        {/* ── Header: Tiêu đề giỏ hàng ── */}
-        <div className="border-b border-ceramic-border/80 pb-6 flex flex-col md:flex-row md:items-end justify-between gap-4">
-          <div className="space-y-2">
-            <h1 className="font-editorial text-3xl sm:text-4xl font-bold text-ceramic-charcoal tracking-tight">
-              Giỏ Phôi & Thiết Kế Gốm
-            </h1>
-          </div>
-        </div>
-
-        {/* ── Main Content: Empty State hoặc Cart Layout ── */}
         {items.length === 0 ? (
-          /* Empty State */
-          <div className="py-20 text-center space-y-6 bg-ceramic-cream/40 border border-dashed border-ceramic-border/80 rounded-2xl p-8 max-w-xl mx-auto">
+          <div className="mx-auto mt-10 max-w-xl space-y-6 rounded-2xl border border-dashed border-ceramic-border/80 bg-ceramic-cream/40 p-8 py-20 text-center">
             <div className="space-y-2">
               <h3 className="font-editorial text-2xl font-bold text-ceramic-charcoal">
                 Giỏ phôi hiện đang trống
               </h3>
-              <p className="text-xs text-ceramic-slate max-w-sm mx-auto font-body">
+              <p className="mx-auto max-w-sm font-body text-xs text-ceramic-slate">
                 Bạn chưa thêm mẫu gốm nào vào giỏ. Hãy chọn một tác phẩm từ Thư viện mẫu hoặc tự tay phối men trên Bàn Xoay 3D.
               </p>
             </div>
-            <div className="flex flex-wrap gap-3 justify-center pt-2">
+            <div className="flex flex-wrap justify-center gap-3 pt-2">
               <Button variant="primary" size="sm" onClick={() => setActiveTab('gallery')}>
                 Khám phá Thư viện mẫu
               </Button>
@@ -96,15 +83,10 @@ export default function CartScreen() {
             </div>
           </div>
         ) : (
-          /* Cart Grid: Danh sách bên trái (8 cols), Tổng kết bên phải (4 cols) */
-          <div className="grid grid-cols-1 gap-8 items-start">
-
-            {/* Cột trái (8 cols): Danh sách sản phẩm */}
-            <div className="lg:col-span-8 space-y-4">
-
-              {/* Toolbar điều khiển chọn tất cả */}
-              <div className="bg-ceramic-paper border border-ceramic-border px-4 py-3 rounded-xl flex items-center justify-between text-xs font-mono shadow-paper">
-                <label className="flex items-center gap-2.5 cursor-pointer select-none">
+          <div className="mt-10 grid grid-cols-1 items-start gap-6 lg:grid-cols-12 lg:gap-8">
+            <div className="space-y-4 lg:col-span-8">
+              <div className="flex items-center justify-between rounded-xl border border-ceramic-border bg-ceramic-paper px-4 py-3 font-mono text-xs shadow-paper">
+                <label className="flex cursor-pointer select-none items-center gap-2.5">
                   <input
                     type="checkbox"
                     checked={isAllSelected}
@@ -112,7 +94,7 @@ export default function CartScreen() {
                       if (e.target.checked) selectAll();
                       else deselectAll();
                     }}
-                    className="w-4 h-4 rounded accent-ceramic-terracotta cursor-pointer"
+                    className="h-4 w-4 cursor-pointer rounded accent-ceramic-terracotta"
                   />
                   <span className="font-semibold text-ceramic-charcoal">
                     Chọn tất cả ({items.length} sản phẩm)
@@ -124,7 +106,7 @@ export default function CartScreen() {
                     <button
                       type="button"
                       onClick={removeSelectedItems}
-                      className="text-state-error hover:underline cursor-pointer text-[11px]"
+                      className="cursor-pointer text-[11px] text-state-error hover:underline"
                     >
                       Xóa {selectedIds.length} mục đã chọn
                     </button>
@@ -137,174 +119,165 @@ export default function CartScreen() {
                         showToast('Đã làm trống giỏ hàng!');
                       }
                     }}
-                    className="text-ceramic-slate hover:text-ceramic-charcoal cursor-pointer text-[11px]"
+                    className="cursor-pointer text-[11px] text-ceramic-slate hover:text-ceramic-charcoal"
                   >
                     Xóa tất cả
                   </button>
                 </div>
               </div>
 
-              {/* Header tiêu đề các cột chuẩn 12 cột trên Desktop */}
-              <div className="hidden md:grid md:grid-cols-12 gap-4 px-5 py-2 text-[11px] font-mono uppercase tracking-wider text-ceramic-slate border-b border-ceramic-border/60">
+              <div className="hidden gap-4 border-b border-ceramic-border/60 px-5 py-2 font-mono text-[11px] uppercase tracking-wider text-ceramic-slate md:grid md:grid-cols-12">
                 <div className="col-span-6">Sản phẩm & Chi tiết</div>
                 <div className="col-span-2 text-center">Đơn giá</div>
                 <div className="col-span-2 text-center">Số lượng</div>
                 <div className="col-span-2 text-right">Thành tiền</div>
               </div>
 
-              {/* Danh sách từng Item trong giỏ (Chia theo Grid 12 cột) */}
               <div className="space-y-3">
-                {items.map((item) => {
+                {items.map((item, index) => {
                   const isChecked = isItemSelected(item.id);
                   const modelName = MODEL_LABELS[item.modelType] || (item.modelType ? `Dáng ${item.modelType}` : 'Gốm Thủ Công');
 
                   return (
-                    <div
-                      key={item.id}
-                      className={`
-                        bg-ceramic-paper border transition-all rounded-2xl p-4 sm:p-5 shadow-paper
-                        ${isChecked
-                          ? 'border-ceramic-terracotta/60 ring-1 ring-ceramic-terracotta/20 bg-ceramic-paper'
-                          : 'border-ceramic-border hover:border-ceramic-slate/40 opacity-80'
-                        }
-                      `}
-                    >
-                      <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-center">
+                    <div key={item.id} className="reveal" data-reveal-step={index % 8}>
+                      <div
+                        className={`
+                          hover-lift rounded-2xl border p-4 shadow-paper transition-colors sm:p-5
+                          ${isChecked
+                            ? 'border-ceramic-terracotta/60 bg-ceramic-paper ring-1 ring-ceramic-terracotta/20'
+                            : 'border-ceramic-border opacity-80 hover:border-ceramic-slate/40'
+                          }
+                        `}
+                      >
+                        <div className="grid grid-cols-1 items-center gap-4 md:grid-cols-12">
+                          <div className="flex min-w-0 items-center gap-3 sm:gap-4 md:col-span-6">
+                            <input
+                              type="checkbox"
+                              checked={isChecked}
+                              onChange={() => toggleSelectItem(item.id)}
+                              className="h-4 w-4 flex-shrink-0 cursor-pointer rounded accent-ceramic-terracotta"
+                              aria-label={`Chọn ${item.name}`}
+                            />
 
-                        {/* Cột 1 -> 6 (6/12): Checkbox + Ảnh + Tên & Chi tiết */}
-                        <div className="md:col-span-6 flex items-center gap-3 sm:gap-4 min-w-0">
-                          <input
-                            type="checkbox"
-                            checked={isChecked}
-                            onChange={() => toggleSelectItem(item.id)}
-                            className="w-4 h-4 rounded accent-ceramic-terracotta cursor-pointer flex-shrink-0"
-                            aria-label={`Chọn ${item.name}`}
-                          />
+                            <div className="group relative h-16 w-16 flex-shrink-0 overflow-hidden rounded-xl border border-ceramic-border bg-ceramic-cream sm:h-20 sm:w-20">
+                              {item.image ? (
+                                <img
+                                  src={item.image}
+                                  alt={item.name}
+                                  className="h-full w-full object-cover object-center transition-transform duration-300 group-hover:scale-105"
+                                />
+                              ) : (
+                                <div className="flex h-full w-full flex-col items-center justify-center font-mono text-[10px] text-ceramic-slate/60">
+                                  <span>PHÔI 3D</span>
+                                </div>
+                              )}
 
-                          {/* Thumbnail ảnh 3D snapshot */}
-                          <div className="w-16 h-16 sm:w-20 sm:h-20 rounded-xl border border-ceramic-border overflow-hidden bg-ceramic-cream flex-shrink-0 relative group">
-                            {item.image ? (
-                              <img
-                                src={item.image}
-                                alt={item.name}
-                                className="w-full h-full object-cover object-center group-hover:scale-105 transition-transform duration-300"
-                              />
-                            ) : (
-                              <div className="w-full h-full flex flex-col items-center justify-center text-[10px] font-mono text-ceramic-slate/60">
-                                <span>PHÔI 3D</span>
+                              {item.glazeColor && (
+                                <span
+                                  className="absolute left-1.5 top-1.5 h-3 w-3 rounded-full border border-ceramic-paper"
+                                  style={{ backgroundColor: item.glazeColor }}
+                                  title={`Men: ${item.glazeName || item.glazeColor}`}
+                                />
+                              )}
+                            </div>
+
+                            <div className="min-w-0 flex-1 space-y-1">
+                              <div className="flex items-center gap-2">
+                                <span className="rounded border border-ceramic-border/60 bg-ceramic-cream px-2 py-0.5 font-mono text-[10px] uppercase text-ceramic-slate">
+                                  {modelName}
+                                </span>
+                                {item.isPreMade && (
+                                  <span className="font-mono text-[10px] font-semibold text-ceramic-terracotta">
+                                    Mẫu có sẵn
+                                  </span>
+                                )}
                               </div>
-                            )}
 
-                            {item.glazeColor && (
-                              <span
-                                className="absolute top-1.5 left-1.5 w-3 h-3 rounded-full border border-ceramic-paper"
-                                style={{ backgroundColor: item.glazeColor }}
-                                title={`Men: ${item.glazeName || item.glazeColor}`}
-                              />
-                            )}
-                          </div>
+                              <h3 className="truncate font-editorial text-base font-bold leading-snug text-ceramic-charcoal sm:text-lg" title={item.name}>
+                                {item.name}
+                              </h3>
 
-                          {/* Thông tin chi tiết */}
-                          <div className="space-y-1 min-w-0 flex-1">
-                            <div className="flex items-center gap-2">
-                              <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-ceramic-cream text-ceramic-slate border border-ceramic-border/60">
-                                {modelName}
-                              </span>
-                              {item.isPreMade && (
-                                <span className="text-[10px] font-mono text-ceramic-terracotta font-semibold">
-                                  Mẫu có sẵn
-                                </span>
-                              )}
-                            </div>
-
-                            <h3 className="font-editorial text-base sm:text-lg font-bold text-ceramic-charcoal leading-snug truncate" title={item.name}>
-                              {item.name}
-                            </h3>
-
-                            <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs font-mono text-ceramic-slate">
-                              {item.glazeName && (
-                                <span>
-                                  Men: <strong className="text-ceramic-charcoal">{item.glazeName}</strong>
-                                </span>
-                              )}
-                              {item.customText && (
-                                <span className="text-ceramic-terracotta">
-                                  Dấu: <strong>"{item.customText}"</strong>
-                                </span>
-                              )}
+                              <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-ceramic-slate">
+                                {item.glazeName && (
+                                  <span>
+                                    Men: <strong className="text-ceramic-charcoal">{item.glazeName}</strong>
+                                  </span>
+                                )}
+                                {item.customText && (
+                                  <span className="text-ceramic-terracotta">
+                                    Dấu: <strong>"{item.customText}"</strong>
+                                  </span>
+                                )}
+                              </div>
                             </div>
                           </div>
-                        </div>
 
-                        {/* Cột 7 -> 8 (2/12): Đơn giá */}
-                        <div className="md:col-span-2 flex md:flex-col justify-between md:justify-center items-center md:items-center text-xs font-mono">
-                          <span className="text-ceramic-slate md:text-[10px] uppercase md:hidden">Đơn giá:</span>
-                          <span className="font-semibold text-ceramic-charcoal text-sm">
-                            {(item.price || 0).toLocaleString('vi-VN')}₫
-                          </span>
-                        </div>
-
-                        {/* Cột 9 -> 10 (2/12): Bộ điều khiển số lượng */}
-                        <div className="md:col-span-2 flex md:flex-col justify-between md:justify-center items-center md:items-center gap-1 text-xs font-mono">
-                          <span className="text-ceramic-slate md:text-[10px] uppercase md:hidden">Số lượng:</span>
-                          <div className="flex items-center border border-ceramic-border rounded-lg bg-ceramic-paper overflow-hidden">
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.id, item.quantity - 1)}
-                              disabled={item.quantity <= 1}
-                              className="w-7 h-7 flex items-center justify-center hover:bg-ceramic-cream disabled:opacity-30 disabled:hover:bg-transparent transition-colors cursor-pointer"
-                              title="Giảm số lượng"
-                            >
-                              -
-                            </button>
-                            <span className="w-8 text-center font-bold text-ceramic-charcoal select-none">
-                              {item.quantity}
+                          <div className="flex items-center justify-between font-mono text-xs md:col-span-2 md:flex-col md:justify-center md:items-center">
+                            <span className="uppercase text-ceramic-slate md:hidden md:text-[10px]">Đơn giá:</span>
+                            <span className="text-sm font-semibold text-ceramic-charcoal">
+                              {(item.price || 0).toLocaleString('vi-VN')}₫
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => updateQuantity(item.id, item.quantity + 1)}
-                              className="w-7 h-7 flex items-center justify-center hover:bg-ceramic-cream transition-colors cursor-pointer"
-                              title="Tăng số lượng"
-                            >
-                              +
-                            </button>
-                          </div>
-                        </div>
-
-                        {/* Cột 11 -> 12 (2/12): Thành tiền + Nút sửa/xóa */}
-                        <div className="md:col-span-2 flex md:flex-col justify-between md:justify-center items-center md:items-end gap-1.5 pt-2 md:pt-0 border-t md:border-t-0 border-ceramic-border/60">
-                          <div className="text-left md:text-right">
-                            <div className="text-[10px] font-mono text-ceramic-slate uppercase md:hidden">Thành tiền:</div>
-                            <div className="font-editorial text-lg sm:text-xl font-bold text-ceramic-charcoal">
-                              {((item.price || 0) * item.quantity).toLocaleString('vi-VN')}₫
-                            </div>
                           </div>
 
-                          <div className="flex items-center gap-2.5 pt-0.5">
-                            {!item.isPreMade && (
+                          <div className="flex items-center justify-between gap-1 font-mono text-xs md:col-span-2 md:flex-col md:justify-center md:items-center">
+                            <span className="uppercase text-ceramic-slate md:hidden md:text-[10px]">Số lượng:</span>
+                            <div className="flex items-center overflow-hidden rounded-lg border border-ceramic-border bg-ceramic-paper">
                               <button
                                 type="button"
-                                onClick={() => handleEditInStudio(item)}
-                                className="text-[11px] font-mono text-ceramic-slate hover:text-ceramic-terracotta transition-colors cursor-pointer"
-                                title="Tải lại vào Bàn Xoay 3D"
+                                onClick={() => updateQuantity(item.id, item.quantity - 1)}
+                                disabled={item.quantity <= 1}
+                                className="flex h-7 w-7 cursor-pointer items-center justify-center transition-colors hover:bg-ceramic-cream disabled:opacity-30 disabled:hover:bg-transparent"
+                                title="Giảm số lượng"
                               >
-                                Sửa 3D
+                                -
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => {
-                                removeItem(item.id);
-                                showToast(`Đã xóa "${item.name}" khỏi giỏ hàng!`);
-                              }}
-                              className="text-[11px] font-mono text-state-error/80 hover:text-state-error transition-colors cursor-pointer"
-                              title="Xóa khỏi giỏ hàng"
-                            >
-                              Xóa
-                            </button>
+                              <span className="w-8 select-none text-center font-bold text-ceramic-charcoal">
+                                {item.quantity}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => updateQuantity(item.id, item.quantity + 1)}
+                                className="flex h-7 w-7 cursor-pointer items-center justify-center transition-colors hover:bg-ceramic-cream"
+                                title="Tăng số lượng"
+                              >
+                                +
+                              </button>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1.5 border-t border-ceramic-border/60 pt-2 md:col-span-2 md:flex-col md:items-end md:justify-center md:border-t-0 md:pt-0">
+                            <div className="text-left md:text-right">
+                              <div className="font-mono text-[10px] uppercase text-ceramic-slate md:hidden">Thành tiền:</div>
+                              <div className="font-editorial text-lg font-bold text-ceramic-charcoal sm:text-xl">
+                                {((item.price || 0) * item.quantity).toLocaleString('vi-VN')}₫
+                              </div>
+                            </div>
+
+                            <div className="flex items-center gap-2.5 pt-0.5">
+                              {!item.isPreMade && (
+                                <button
+                                  type="button"
+                                  onClick={() => handleEditInStudio(item)}
+                                  className="link-sweep cursor-pointer font-mono text-[11px] text-ceramic-slate transition-colors hover:text-ceramic-terracotta"
+                                  title="Tải lại vào Bàn Xoay 3D"
+                                >
+                                  Sửa 3D
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  removeItem(item.id);
+                                  showToast(`Đã xóa "${item.name}" khỏi giỏ hàng!`);
+                                }}
+                                className="link-sweep cursor-pointer font-mono text-[11px] text-state-error/80 transition-colors hover:text-state-error"
+                                title="Xóa khỏi giỏ hàng"
+                              >
+                                Xóa
+                              </button>
+                            </div>
                           </div>
                         </div>
-
                       </div>
                     </div>
                   );
@@ -312,90 +285,85 @@ export default function CartScreen() {
               </div>
             </div>
 
+            <div className="z-10 lg:col-span-4 lg:sticky lg:top-6 lg:self-start">
+              <div className="reveal space-y-6 rounded-2xl border border-ceramic-border bg-ceramic-paper p-6 shadow-card">
+                <div className="border-b border-ceramic-border pb-4">
+                  <h3 className="font-editorial text-2xl font-bold text-ceramic-charcoal">
+                    Tổng Kết Đơn Hàng
+                  </h3>
+                  <p className="pt-1 font-mono text-[11px] text-ceramic-slate">
+                    Giao kết chế tác tại lò gốm Biên Hòa
+                  </p>
+                </div>
 
+                <div className="space-y-3 font-mono text-xs">
+                  <div className="flex justify-between text-ceramic-slate">
+                    <span>Tổng số sản phẩm trong giỏ:</span>
+                    <span className="font-semibold text-ceramic-charcoal">{totalItems}</span>
+                  </div>
 
+                  <div className="flex justify-between text-ceramic-slate">
+                    <span>Sản phẩm được chọn:</span>
+                    <span className="font-semibold text-ceramic-terracotta">
+                      {selectedTotalItems} món ({selectedItems.length} loại)
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between text-ceramic-slate">
+                    <span>Tạm tính các món đã chọn:</span>
+                    <span className="font-semibold text-ceramic-charcoal">
+                      {animatedTotal.toLocaleString('vi-VN')}₫
+                    </span>
+                  </div>
+
+                  <div className="flex justify-between text-ceramic-slate">
+                    <span>Phí vận chuyển dự kiến:</span>
+                    <span className="text-ceramic-slate/80">Tính ở bước thanh toán</span>
+                  </div>
+
+                  <div className="flex flex-col gap-1 border-t border-ceramic-border pt-4">
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-ceramic-terracotta">
+                      TỔNG TIỀN THANH TOÁN
+                    </span>
+                    <span className="font-editorial text-2xl font-bold tabular-nums text-ceramic-charcoal sm:text-3xl">
+                      {animatedTotal.toLocaleString('vi-VN')}₫
+                    </span>
+                  </div>
+                </div>
+
+                <div className="space-y-3 pt-2">
+                  <Button
+                    variant="primary"
+                    size="lg"
+                    className="sheen w-full justify-center text-sm font-bold tracking-wide shadow-card"
+                    disabled={selectedItems.length === 0}
+                    onClick={handleProceedToCheckout}
+                  >
+                    {selectedItems.length === 0
+                      ? 'Chọn sản phẩm để thanh toán'
+                      : `Tiến hành thanh toán (${selectedTotalItems} món) →`}
+                  </Button>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-6 border-t border-ceramic-border/60 pt-4 font-mono text-[11px] text-ceramic-slate">
+                  <div className="flex items-center gap-2">
+                    <span className="text-state-success">✓</span>
+                    <span>100% Gốm vuốt tay nung lò rồng truyền thống</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-state-success">✓</span>
+                    <span>Hoàn tiền nếu sản phẩm không giống cam kết</span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-state-success">✓</span>
+                    <span>Hỗ trợ nghệ nhân hướng dẫn chỉnh sửa bản vẽ</span>
+                  </div>
+                </div>
+              </div>
+            </div>
           </div>
         )}
-        {/* Cột phải (4 cols): Bảng tóm tắt thanh toán */}
-        <div className="lg:col-span-4 lg:sticky lg:top-6 lg:self-start z-10">
-          <div className="bg-ceramic-paper border border-ceramic-border rounded-2xl p-6 space-y-6 shadow-card">
-            <div className="border-b border-ceramic-border pb-4">
-              <h3 className="font-editorial text-2xl font-bold text-ceramic-charcoal">
-                Tổng Kết Đơn Hàng
-              </h3>
-              <p className="text-xs font-mono text-ceramic-slate pt-1">
-                Giao kết chế tác tại lò gốm Biên Hòa
-              </p>
-            </div>
-
-            <div className="space-y-3 text-xs font-mono">
-              <div className="flex justify-between text-ceramic-slate">
-                <span>Tổng số sản phẩm trong giỏ:</span>
-                <span className="font-semibold text-ceramic-charcoal">{totalItems}</span>
-              </div>
-
-              <div className="flex justify-between text-ceramic-slate">
-                <span>Sản phẩm được chọn:</span>
-                <span className="font-semibold text-ceramic-terracotta">
-                  {selectedTotalItems} món ({selectedItems.length} loại)
-                </span>
-              </div>
-
-              <div className="flex justify-between text-ceramic-slate">
-                <span>Tạm tính các món đã chọn:</span>
-                <span className="font-semibold text-ceramic-charcoal">
-                  {selectedTotalPrice.toLocaleString('vi-VN')}₫
-                </span>
-              </div>
-
-              <div className="flex justify-between text-ceramic-slate">
-                <span>Phí vận chuyển dự kiến:</span>
-                <span className="text-ceramic-slate/80">Tính ở bước thanh toán</span>
-              </div>
-
-              <div className="border-t border-ceramic-border pt-4 flex justify-between items-baseline">
-                <span className="text-xs font-bold uppercase tracking-wider text-ceramic-terracotta">
-                  TỔNG TIỀN THANH TOÁN:
-                </span>
-                <span className="font-editorial text-2xl sm:text-3xl font-bold text-ceramic-charcoal">
-                  {selectedTotalPrice.toLocaleString('vi-VN')}₫
-                </span>
-              </div>
-            </div>
-
-            {/* Nút Chuyển Sang Thanh Toán */}
-            <div className="space-y-3 pt-2">
-              <Button
-                variant="primary"
-                size="lg"
-                className="w-full justify-center shadow-card font-bold text-sm tracking-wide"
-                disabled={selectedItems.length === 0}
-                onClick={handleProceedToCheckout}
-              >
-                {selectedItems.length === 0
-                  ? 'Chọn sản phẩm để thanh toán'
-                  : `Tiến hành thanh toán (${selectedTotalItems} món) →`}
-              </Button>
-            </div>
-
-            {/* Cam kết xưởng gốm */}
-            <div className="border-t border-ceramic-border/60 pt-4 flex flex-wrap items-center gap-6 text-[11px] font-mono text-ceramic-slate">
-              <div className="flex items-center gap-2">
-                <span className="text-state-success">✓</span>
-                <span>100% Gốm vuốt tay nung lò rồng truyền thống</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-state-success">✓</span>
-                <span>Hoàn tiền nếu sản phẩm không giống cam kết</span>
-              </div>
-              <div className="flex items-center gap-2">
-                <span className="text-state-success">✓</span>
-                <span>Hỗ trợ nghệ nhân hướng dẫn chỉnh sửa bản vẽ</span>
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
+      </PageShell>
     </div>
   );
 }

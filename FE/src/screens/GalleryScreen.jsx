@@ -1,17 +1,12 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import ecommerceData from '../data/ecommerce_pottery_products.json';
-import { PRODUCTS, CATEGORY_LABELS, MODEL_LABELS } from '../data/products';
+import { PRODUCTS, CATEGORY_LABELS } from '../data/products';
 import { ProductCard } from '../ui/Card';
+import PageShell, { PageHeader } from '../components/PageShell';
 import { useDesign } from '../contexts/DesignContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
-
-/* ──────────────────────────────────────────────────────────
-   GalleryScreen - Danh mục Phôi Gốm Thực Tế & Tác Phẩm Tuyển
-   Dữ liệu kết nối động 100% từ ecommerce_pottery_products.json:
-   - Tự động sinh Tabs lọc theo thẻ "categories" & "category" của JSON
-   - Bạn có thể chỉnh sửa category tùy thích trong file JSON, web tự thích ứng
-   ────────────────────────────────────────────────────────── */
+import { useReveal } from '../motion';
 
 export default function GalleryScreen() {
   const [categoryFilter, setCategoryFilter] = useState('all');
@@ -21,11 +16,12 @@ export default function GalleryScreen() {
   const { setActiveTab } = useNavigation();
   const { showToast } = useToast();
 
-  // Mô phỏng loading mượt mà trên mount
   useEffect(() => {
     const timer = setTimeout(() => setIsLoading(false), 200);
     return () => clearTimeout(timer);
   }, []);
+
+  const gridRef = useReveal({ stagger: 55 }, [categoryFilter, isLoading]);
 
   const handleSelect = (product) => {
     if (selectProductForDesign) {
@@ -37,7 +33,6 @@ export default function GalleryScreen() {
     setActiveTab('studio-3d');
   };
 
-  // ── Sinh danh mục ĐỘNG từ thẻ "categories" & "category" của file JSON ──
   const categoryTabs = useMemo(() => {
     const rawCategories = ecommerceData.categories || [];
     const uniqueCategories = Array.from(
@@ -62,116 +57,112 @@ export default function GalleryScreen() {
     return tabs;
   }, []);
 
-  // Lọc sản phẩm trực tiếp theo thẻ category của JSON
   const displayItems =
     categoryFilter === 'all'
       ? PRODUCTS
       : PRODUCTS.filter((item) => item.category === categoryFilter);
 
   return (
-    <div className="w-full h-full overflow-y-auto p-6 md:p-10 lg:p-12 space-y-8 bg-ceramic-paper">
-      {/* ── Filter Atelier Tabs ── */}
-      <div className="space-y-4">
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-ceramic-border pb-3">
-          <div
-            className="flex flex-wrap items-center gap-2"
-            role="tablist"
-            aria-label="Lọc danh mục"
-          >
-            {categoryTabs.map((tab) => {
-              const isActive = categoryFilter === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  aria-controls="gallery-grid"
-                  onClick={() => setCategoryFilter(tab.id)}
-                  className={`
-                    px-3.5 py-1.5 rounded-xl text-xs transition-all font-mono flex items-center gap-2 border
-                    ${isActive
-                      ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-medium shadow-paper'
-                      : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-terracotta hover:text-ceramic-charcoal'
-                    }
-                  `}
-                >
-                  <span>{tab.label}</span>
-                  <span className={`text-[10px] ${isActive ? 'text-ceramic-cream/80' : 'text-ceramic-slate/60'}`}>
-                    [{String(tab.count).padStart(2, '0')}]
-                  </span>
-                </button>
-              );
-            })}
-          </div>
+    <div ref={gridRef} className="w-full bg-ceramic-paper">
+      <PageShell className="py-14 lg:py-20">
+        <PageHeader
+          level={1}
+          eyebrow="Thư viện phôi gốm"
+          title="Phôi gốm thực tế & tác phẩm tuyển"
+          dek="Danh mục sinh trực tiếp từ dữ liệu xưởng: bình hoa, ly cốc, bát chén, đĩa mỹ nghệ và tượng đắp tay."
+          actions={
+            <span className="font-mono text-[11px] uppercase tracking-wider text-ceramic-slate">
+              Hiện có {displayItems.length} mẫu gốm
+            </span>
+          }
+        />
 
-          <div className="text-[11px] font-mono text-ceramic-slate uppercase tracking-wider">
-            Hiện có {displayItems.length} mẫu gốm
-          </div>
-        </div>
-      </div>
-
-      {/* ── Gallery Grid ── */}
-      {isLoading ? (
-        <ProductGridSkeleton count={8} />
-      ) : (
         <div
-          id="gallery-grid"
-          className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6"
+          className="mt-8 flex flex-wrap items-center gap-2"
+          role="tablist"
+          aria-label="Lọc danh mục"
         >
-          {displayItems.map((p, index) => (
-            <ProductCard
-              key={p.id || p.slug}
-              product={p}
-              index={index}
-              onSelect={() => handleSelect(p)}
-            />
-          ))}
+          {categoryTabs.map((tab) => {
+            const isActive = categoryFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                role="tab"
+                aria-selected={isActive}
+                aria-controls="gallery-grid"
+                onClick={() => setCategoryFilter(tab.id)}
+                className={`
+                  link-sweep flex items-center gap-2 rounded-xl border px-3.5 py-1.5 font-mono text-xs transition-colors
+                  focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
+                  ${isActive
+                    ? 'border-ceramic-terracotta bg-ceramic-terracotta font-medium text-ceramic-paper shadow-paper'
+                    : 'border-ceramic-border bg-ceramic-paper text-ceramic-slate hover:border-ceramic-terracotta hover:text-ceramic-charcoal'
+                  }
+                `}
+              >
+                <span>{tab.label}</span>
+                <span className={`text-[10px] ${isActive ? 'text-ceramic-paper/80' : 'text-ceramic-slate/60'}`}>
+                  [{String(tab.count).padStart(2, '0')}]
+                </span>
+              </button>
+            );
+          })}
         </div>
-      )}
 
-      {/* ── Empty state ── */}
-      {!isLoading && displayItems.length === 0 && (
-        <div className="text-center py-24 border border-dashed border-ceramic-border bg-ceramic-paper p-8">
-          <div className="w-8 h-8 mx-auto mb-3 text-ceramic-slate/40 text-xl">○</div>
-          <h3 className="font-editorial text-lg font-bold text-ceramic-charcoal">Không tìm thấy tiêu bản</h3>
-          <p className="text-xs text-ceramic-slate mt-1">Không có mẫu nào tương ứng trong bộ lọc đã chọn.</p>
-          <button
-            type="button"
-            onClick={() => {
-              setMainFilter('all');
-              setTypeFilter('all');
-            }}
-            className="mt-4 px-4 py-2 rounded-xl border-ceramic-terracotta text-ceramic-terracotta text-xs font-mono hover:bg-ceramic-terracotta hover:text-ceramic-paper transition-colors"
-          >
-          </button>
+        <div className="mt-8">
+          {isLoading ? (
+            <ProductGridSkeleton count={8} />
+          ) : (
+            <div
+              id="gallery-grid"
+              className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 lg:gap-8 2xl:grid-cols-4"
+            >
+              {displayItems.map((p, index) => (
+                <div key={p.id || p.slug} className="reveal" data-reveal-step={index % 8}>
+                  <ProductCard
+                    product={p}
+                    index={index}
+                    onSelect={() => handleSelect(p)}
+                  />
+                </div>
+              ))}
+            </div>
+          )}
+
+          {!isLoading && displayItems.length === 0 && (
+            <div className="border border-dashed border-ceramic-border bg-ceramic-paper p-8 py-24 text-center">
+              <div className="mx-auto mb-3 text-xl text-ceramic-slate/40">○</div>
+              <h3 className="font-editorial text-lg font-bold text-ceramic-charcoal">Không tìm thấy tiêu bản</h3>
+              <p className="mt-1 text-xs text-ceramic-slate">Không có mẫu nào tương ứng trong bộ lọc đã chọn.</p>
+              <button
+                type="button"
+                onClick={() => setCategoryFilter('all')}
+                className="mt-4 rounded-xl border border-ceramic-terracotta px-4 py-2 font-mono text-xs text-ceramic-terracotta transition-colors hover:bg-ceramic-terracotta hover:text-ceramic-paper"
+              >
+                Xem toàn bộ phôi
+              </button>
+            </div>
+          )}
         </div>
-      )}
+      </PageShell>
     </div>
   );
 }
 
-
-/**
- * Editorial Skeleton Loader
- */
 function ProductGridSkeleton({ count = 8 }) {
   const placeholders = Array.from({ length: Math.min(count, 8) });
 
   return (
-    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-6">
+    <div className="grid grid-cols-1 gap-6 sm:grid-cols-2 lg:grid-cols-3 lg:gap-8 2xl:grid-cols-4">
       {placeholders.map((_, i) => (
-        <div
-          key={i}
-          className="bg-ceramic-paper border border-ceramic-border animate-pulse"
-        >
-          <div className="h-7 bg-ceramic-cream border-b border-ceramic-border" />
-          <div className="aspect-[4/3] bg-ceramic-cream border-b border-ceramic-border" />
-          <div className="p-5 space-y-3">
-            <div className="h-5 bg-ceramic-cream w-3/4" />
-            <div className="h-3 bg-ceramic-cream w-full" />
-            <div className="h-3 bg-ceramic-cream w-2/3" />
-            <div className="h-10 bg-ceramic-cream w-full mt-4" />
+        <div key={i} className="animate-pulse border border-ceramic-border bg-ceramic-paper">
+          <div className="aspect-[4/3] border-b border-ceramic-border bg-ceramic-cream" />
+          <div className="space-y-3 p-5">
+            <div className="h-5 w-3/4 bg-ceramic-cream" />
+            <div className="h-3 w-full bg-ceramic-cream" />
+            <div className="h-3 w-2/3 bg-ceramic-cream" />
+            <div className="mt-4 h-10 w-full bg-ceramic-cream" />
           </div>
         </div>
       ))}

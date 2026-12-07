@@ -1,14 +1,7 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import Badge from '../ui/Badge';
-
-/* ──────────────────────────────────────────────────────────
-   Left Sidebar Navigation
-   Text-based editorial navigation, no icon library.
-   ── Replaces icon-driven sidebar with numbered, label-only
-      architecture appropriate for a craft atelier.
-   ────────────────────────────────────────────────────────── */
 
 const USER = {
   name: 'Visionary Team',
@@ -21,6 +14,7 @@ const menuItems = [
   { id: 'gallery', label: 'Thư viện mẫu', desc: null, badge: null },
   { id: 'ai-creator', label: 'Phác thảo mẫu', desc: null, badge: null },
   { id: 'studio-3d', label: 'Xưởng tạo hình', desc: null, badge: null },
+  { id: 'newsroom', label: 'Bảng tin', desc: null, badge: null },
 ];
 
 export default function LeftSidebar({
@@ -34,6 +28,15 @@ export default function LeftSidebar({
   const { totalItems } = useCart();
   const { activeTab, setActiveTab } = useNavigation();
   const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [newsroomSeen, setNewsroomSeen] = useState(true);
+
+  useEffect(() => {
+    try {
+      setNewsroomSeen(window.localStorage.getItem('gomviet_newsroom_seen') === '1');
+    } catch (_) {
+      setNewsroomSeen(true);
+    }
+  }, []);
 
   const items = menuItems;
 
@@ -56,7 +59,6 @@ export default function LeftSidebar({
       )}
 
       <div className="flex flex-col h-full">
-        {/* ── Brand Block ── */}
         <div
           className="mb-8 cursor-pointer group"
           onClick={() => setActiveTab('home')}
@@ -65,15 +67,18 @@ export default function LeftSidebar({
           onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveTab('home')}
           aria-label="Trang chủ Gốm Việt"
         >
-          <h1 className="font-editorial text-2xl font-bold tracking-wide text-ceramic-charcoal uppercase leading-none group-hover:text-ceramic-terracotta transition-colors">
+          <p
+            role="heading"
+            aria-level="2"
+            className="font-editorial text-2xl font-bold tracking-wide text-ceramic-charcoal uppercase leading-none group-hover:text-ceramic-terracotta transition-colors"
+          >
             LÀNG GỐM BIÊN HÒA
-          </h1>
+          </p>
           <p className="text-[10px] tracking-[0.2em] uppercase text-ceramic-terracotta font-semibold mt-1.5">
             Bảo tồn và Phát triển Nghề Gốm Truyền Thống Việt Nam
           </p>
         </div>
 
-        {/* ── Navigation Section ── */}
         <nav aria-label="Điều hướng chính" className="flex-1">
           <div className="space-y-1">
             <div className="text-[11px] font-semibold text-ceramic-slate/80 px-3.5 mb-2.5">
@@ -82,12 +87,21 @@ export default function LeftSidebar({
 
             {items.map((item, index) => {
               const isActive = activeTab === item.id;
+              const showNewBadge = item.id === 'newsroom' && !newsroomSeen;
 
               return (
                 <button
                   key={item.id}
                   type="button"
                   onClick={() => {
+                    if (item.id === 'newsroom') {
+                      try {
+                        window.localStorage.setItem('gomviet_newsroom_seen', '1');
+                      } catch (_) {
+                        /* bỏ qua khi localStorage bị chặn */
+                      }
+                      setNewsroomSeen(true);
+                    }
                     setActiveTab(item.id);
                     setMobileOpen?.(false);
                   }}
@@ -136,6 +150,15 @@ export default function LeftSidebar({
                           <path d="M7 21h10" />
                         </svg>
                       )}
+                      {item.id === 'newsroom' && (
+                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
+                          <path d="M4 4h13a2 2 0 0 1 2 2v13a2 2 0 0 0 2-2V7" />
+                          <path d="M4 4a2 2 0 0 0-2 2v11a3 3 0 0 0 3 3h11a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4z" />
+                          <line x1="6" y1="9" x2="13" y2="9" />
+                          <line x1="6" y1="13" x2="13" y2="13" />
+                          <line x1="6" y1="17" x2="10" y2="17" />
+                        </svg>
+                      )}
                     </span>
                     <div className="flex-1 min-w-0">
                       <div className="text-[15px] font-medium leading-snug">{item.label}</div>
@@ -154,15 +177,18 @@ export default function LeftSidebar({
                       {item.badge}
                     </Badge>
                   )}
+                  {showNewBadge && (
+                    <Badge variant="primary" size="xs" className="ml-auto">
+                      MỚI
+                    </Badge>
+                  )}
                 </button>
               );
             })}
           </div>
         </nav>
 
-        {/* ── Bottom Section ── */}
         <div className="pt-4 border-t border-ceramic-border space-y-2.5">
-          {/* Nút Tư Vấn (Vector icon chat bubble - Thu nhỏ gọn gàng) */}
           <button
             type="button"
             onClick={() => setIsChatOpen && setIsChatOpen((prev) => !prev)}
@@ -173,7 +199,6 @@ export default function LeftSidebar({
             title="Tư vấn nghệ nhân gốm Biên Hòa"
             aria-label="Tư vấn nghệ nhân"
           >
-            {/* Vector chat icon */}
             <svg
               className={`w-4 h-4 transition-colors ${isChatOpen ? 'text-ceramic-paper' : 'text-ceramic-charcoal'
                 }`}

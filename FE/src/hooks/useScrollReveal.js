@@ -1,51 +1,61 @@
 import { useEffect } from 'react';
 
+// Shared observers: one per scroll root keeps many revealed nodes cheap.
+const observers = new Map();
+const handlers = new WeakMap();
+
+function getObserver(root) {
+  const cached = observers.get(root);
+  if (cached) return cached;
+
+  const observer = new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        if (!entry.isIntersecting) continue;
+        const handler = handlers.get(entry.target);
+        handlers.delete(entry.target);
+        observer.unobserve(entry.target);
+        if (handler) handler();
+      }
+    },
+    { root, rootMargin: '0px 0px -8% 0px', threshold: 0.08 }
+  );
+
+  observers.set(root, observer);
+  return observer;
+}
+
 /**
- * useScrollReveal Hook
- * Tự động gắn IntersectionObserver vào các phần tử .scroll-reveal
- * Khi người dùng kéo cuộn trang đến đâu, các phần tử mềm mại trồi lên (fade-in + translateY).
+ * Adds `is-visible` to every `.scroll-reveal` node inside `containerRef`
+ * once it enters the viewport.
  */
 export function useScrollReveal(containerRef, deps = []) {
   useEffect(() => {
-    // Delay 50ms để DOM render đầy đủ
-    const timer = setTimeout(() => {
-      const root = containerRef?.current || null;
-      const elements = root
-        ? root.querySelectorAll('.scroll-reveal')
-        : document.querySelectorAll('.scroll-reveal');
+    const root = containerRef?.current || null;
+    const elements = root
+      ? root.querySelectorAll('.scroll-reveal')
+      : document.querySelectorAll('.scroll-reveal');
 
-      if (!elements || elements.length === 0) return;
+    if (!elements || elements.length === 0) return undefined;
 
-      const observer = new IntersectionObserver(
-        (entries) => {
-          entries.forEach((entry) => {
-            if (entry.isIntersecting) {
-              entry.target.classList.add('is-visible');
-              observer.unobserve(entry.target);
-            }
-          });
-        },
-        {
-          root: root,
-          rootMargin: '0px 0px -40px 0px',
-          threshold: 0.1,
-        }
-      );
+    const observer = getObserver(root);
+    const pending = [];
 
-      elements.forEach((el) => {
-        const rect = el.getBoundingClientRect();
-        if (rect.top < window.innerHeight && rect.bottom > 0) {
-          el.classList.add('is-visible');
-        } else {
-          observer.observe(el);
-        }
+    elements.forEach((el) => {
+      if (el.classList.contains('is-visible')) return;
+      handlers.set(el, () => el.classList.add('is-visible'));
+      observer.observe(el);
+      pending.push(el);
+    });
+
+    return () => {
+      pending.forEach((el) => {
+        observer.unobserve(el);
+        handlers.delete(el);
       });
-
-      return () => {
-        observer.disconnect();
-      };
-    }, 50);
-
-    return () => clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [containerRef, ...deps]);
 }
+
+export default useScrollReveal;

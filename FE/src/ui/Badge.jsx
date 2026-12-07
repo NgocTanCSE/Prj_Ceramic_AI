@@ -1,16 +1,10 @@
 import React from 'react';
+import { cn } from '../lib/utils';
 
 /**
- * Shared Badge primitive - status indicator, numeric count, or tag.
- *
- * Variants:
- *  - primary:   cobalt filled, white text    → active states / counts
- *  - secondary: celadon filled, white text   → highlights / new
- *  - outline:   transparent, bordered        → subtle tags
- *  - soft:      bg-tint, muted text          → informational
- *  - success:   emerald filled               → confirmations
- *
- * Icon prop removed for clean editorial interface.
+ * Status / count / tag badge.
+ * Variants: primary | secondary | outline | soft | success
+ * Sizes: xs | sm | md  ·  Shapes: rounded | pill | square
  */
 export default function Badge({
   children,
@@ -22,7 +16,7 @@ export default function Badge({
   const variantClasses = {
     primary: 'bg-ceramic-terracotta text-ceramic-paper',
     secondary: 'bg-ceramic-terracotta text-ceramic-paper',
-    outline: 'bg-transparent border border-ceramic-border text-ceramic-slate',
+    outline: 'border border-ceramic-border bg-transparent text-ceramic-slate',
     soft: 'bg-ceramic-cream text-ceramic-slate',
     success: 'bg-ceramic-terracotta text-ceramic-paper',
   };
@@ -41,13 +35,13 @@ export default function Badge({
 
   return (
     <span
-      className={`
-        inline-flex items-center gap-1 font-semibold
-        ${variantClasses[variant]}
-        ${sizeClasses[size]}
-        ${shapeClasses[shape]}
-        ${className}
-      `}
+      className={cn(
+        'inline-flex items-center gap-1 font-semibold',
+        variantClasses[variant],
+        sizeClasses[size],
+        shapeClasses[shape],
+        className
+      )}
     >
       {children}
     </span>

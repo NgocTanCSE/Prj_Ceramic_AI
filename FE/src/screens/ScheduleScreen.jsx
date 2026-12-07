@@ -1,45 +1,41 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useEffect } from 'react';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
 import { useDesign } from '../contexts/DesignContext';
 import { usePersistentForm } from '../hooks/usePersistentForm';
-import { WORKSHOP_SLOTS, WORKSHOP_VENUE } from '../data/workshopSlots';
+import { WORKSHOP_VENUE } from '../data/workshopSlots';
 import Button from '../ui/Button';
+import PageShell, { PageHeader } from '../components/PageShell';
+import { useReveal, useMagnetic } from '../motion';
 
-// Lazy-load PRODUCTS JSON — only needed for the mini-picker (PRODUCTS.slice(0, 8))
-// Dynamic import prevents the 28-item product blob from blocking initial route render
-let _productsCache = null;
+let productsCache = null;
 function useLazyProducts() {
-  const [products, setProducts] = useState(null);
+  const [products, setProducts] = useState(() => productsCache);
   useEffect(() => {
-    if (!_productsCache) {
-      import('../data/products').then((mod) => {
-        _productsCache = mod.PRODUCTS;
-        setProducts(_productsCache);
-      }).catch(() => setProducts([]));
-    } else {
-      setProducts(_productsCache);
-    }
+    if (productsCache) return undefined;
+    let active = true;
+    import('../data/products')
+      .then((mod) => {
+        productsCache = mod.PRODUCTS;
+        if (active) setProducts(productsCache);
+      })
+      .catch(() => {
+        if (active) setProducts([]);
+      });
+    return () => {
+      active = false;
+    };
   }, []);
   return products;
 }
 
-// Lazy-load canvas-confetti — only used once on successful form submit
-let _confettiModule = null;
+let confettiModule = null;
 async function loadConfetti() {
-  if (!_confettiModule) {
-    _confettiModule = await import('canvas-confetti');
+  if (!confettiModule) {
+    confettiModule = await import('canvas-confetti');
   }
-  return _confettiModule;
+  return confettiModule;
 }
-
-/* ──────────────────────────────────────────────────────────
-   ScheduleScreen - Đặt Lịch Đến Ngắm Mẫu Tại Xưởng Gốm
-   ── Màn hình độc lập cho phép khách hàng đặt lịch hẹn
-      đến tham quan xưởng gốm Tân Vạn (Biên Hòa, Đồng Nai)
-      để ngắm thử mẫu gốm thực tế, chọn màu men và họa tiết.
-   ── Follows the same editorial ceramic aesthetic as Checkout.
-   ────────────────────────────────────────────────────────── */
 
 const VISIT_SLOTS = [
   '08:30 - 10:30 (Sáng)',
@@ -49,17 +45,12 @@ const VISIT_SLOTS = [
 ];
 
 export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000' }) {
-  // Ghi chú: không dùng useScrollReveal ở màn hình này.
-  // Lưới chọn mẫu ↔ form đặt lịch là chuyển đổi do user bấm (không phải cuộn trang),
-  // nên nội dung phải hiển thị NGAY — scroll-reveal (opacity:0 đến khi observer chạy)
-  // từng gây màn hình trắng vì section mới không nằm trong observer set khi mount.
-  const containerRef = useRef(null);
+  const revealRef = useReveal({ stagger: 70 });
   const { setActiveTab } = useNavigation();
   const { showToast } = useToast();
   const { selectedProduct, modelType, setModelType, setSelectedProduct, setPattern } = useDesign();
   const hasSelectedProduct = !!selectedProduct;
 
-  // Lazy-load products only when needed (mini-picker path)
   const lazyProducts = useLazyProducts();
 
   const [form, setForm, formActions] = usePersistentForm('ceramic_schedule_form', {
@@ -91,6 +82,21 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
     return !isNaN(Date.parse(val));
   };
 
+  const triggerConfetti = async () => {
+    try {
+      const { default: confetti } = await loadConfetti();
+      confetti({
+        particleCount: 40,
+        spread: 70,
+        origin: { y: 0.6 },
+        scalar: 1.6,
+        zIndex: 9999,
+      });
+    } catch {
+      /* confetti is decorative */
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setFormErrors({});
@@ -108,7 +114,6 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
       return;
     }
 
-    // Payment confirmation gate — Momo QR requires explicit confirmation
     if (paymentMethod === 'momo' && !paymentConfirmed) {
       setFormErrors({ submit: 'Vui lòng quét QR và xác nhận đã thanh toán trước khi gửi đơn' });
       return;
@@ -158,517 +163,578 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
     }
   };
 
-  const triggerConfetti = async () => {
-    try {
-      const { default: confetti } = await loadConfetti();
-      confetti({
-        particleCount: 40,
-        spread: 70,
-        origin: { y: 0.6 },
-        scalar: 1.6,
-        zIndex: 9999,
-      });
-    } catch {
-      /* optional */
-    }
-  };
-
-  const handleBack = () => {
-    if (confirmed) {
-      setConfirmed(null);
-      setActiveTab('home');
-    } else {
-      setActiveTab('home');
-    }
-  };
-
-  // Nếu đã xác nhận thành công → hiển thị chứng nhận đặt lịch
   if (confirmed) {
     return (
-      <div className="w-full h-full overflow-y-auto p-6 md:p-10 lg:p-12 bg-ceramic-paper text-ceramic-charcoal">
-        <div className="max-w-3xl mx-auto space-y-10">
+      <div className="h-full w-full bg-ceramic-paper text-ceramic-charcoal">
+        <PageShell width="narrow" className="py-14 lg:py-20">
           <ConfirmationView data={confirmed} onBackHome={() => setActiveTab('home')} />
-        </div>
+        </PageShell>
       </div>
     );
   }
 
   return (
-    <div ref={containerRef} className="w-full h-full overflow-y-auto bg-ceramic-paper text-ceramic-charcoal font-body">
-      <div className="max-w-4xl mx-auto px-4 py-10 md:py-14 space-y-10">
+    <div ref={revealRef} className="h-full w-full bg-ceramic-paper font-body text-ceramic-charcoal">
+      <PageShell className="py-14 lg:py-20">
+        <PageHeader
+          level={1}
+          eyebrow="ĐẶT LỊCH NGẮM MẪU TẠI XƯỞNG GỐM TÂN VẠN"
+          title="Chọn buổi, chọn mẫu, gặp nghệ nhân"
+          dek="Đến ngắm phôi thực tế, chọn sắc men truyền thống (Vert de Biên Hòa, đá đỏ Bửu Long...) và thảo luận cùng nghệ nhân."
+          actions={
+            <span className="font-mono text-[11px] uppercase tracking-wider text-ceramic-slate">
+              {WORKSHOP_VENUE.address}
+            </span>
+          }
+        />
 
-        {/* ── Editorial Header ── */}
-        <section className="space-y-2">
-          <div className="flex items-center gap-3 text-xs font-mono text-ceramic-terracotta">
-            <span className="uppercase tracking-wider">ĐẶT LỊCH NGẮM MẪU TẠI XƯỞNG GỐM TÂN VẠN</span>
-          </div>
-          <p className="text-xs text-ceramic-slate">
-            Đến ngắm phôi thực tế, chọn sắc men truyền thống (Vert de Biên Hòa, đá đỏ Bửu Long...) và thảo luận cùng nghệ nhân.
-          </p>
-        </section>
+        <div className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
+          <div className="reveal space-y-6 lg:col-span-7" data-reveal-step="0">
+            {hasSelectedProduct ? (
+              <SelectedSampleCard
+                product={selectedProduct}
+                modelType={modelType}
+                onClear={() => {
+                  setSelectedProduct(null);
+                  setModelType('mug');
+                  setPattern('none');
+                }}
+              />
+            ) : (
+              <SamplePicker
+                products={lazyProducts}
+                onPick={(p) => {
+                  setSelectedProduct(p);
+                  setModelType(p.modelType || p.type || 'vase');
+                  setPattern('none');
+                  showToast(`Đã chọn mẫu "${p.name}"`);
+                }}
+                onOpenGallery={() => setActiveTab('gallery')}
+              />
+            )}
 
-        {/* ── Selected Product Preview OR Quick Sample Picker ── */}
-        {hasSelectedProduct ? (
-          <section>
-            <div className="flex items-start gap-4 p-5 border border-ceramic-border bg-ceramic-cream rounded-xl">
-              <div className="w-20 h-20 border-2 border-ceramic-border flex-shrink-0 overflow-hidden bg-ceramic-paper rounded-lg">
-                {selectedProduct.image || selectedProduct.thumbnail ? (
-                  <img
-                    src={selectedProduct.image || selectedProduct.thumbnail}
-                    alt={selectedProduct.name}
-                    className="w-full h-full object-cover object-center"
-                    onError={(e) => { e.target.style.display = 'none'; }}
-                  />
-                ) : (
-                  <span className="text-[9px] font-mono uppercase tracking-widest text-ceramic-slate/50 flex items-center justify-center h-full">
-                    NO IMAGE
-                  </span>
-                )}
-              </div>
-              <div className="flex-1 space-y-1">
-                <div className="flex items-center justify-between">
-                  <div className="text-[10px] font-mono uppercase tracking-wider text-ceramic-terracotta">
-                    MẪU GỐM MUỐN NGẮM THỰC TẾ
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => { setSelectedProduct(null); setModelType('mug'); setPattern('none'); }}
-                    className="text-[10px] font-mono text-ceramic-slate hover:text-ceramic-terracotta underline cursor-pointer"
-                  >
-                    Bỏ chọn / Đổi mẫu khác
-                  </button>
+            <form onSubmit={handleSubmit} className="space-y-6">
+              <div className="border-t border-ceramic-border pt-4">
+                <div className="mb-3 font-mono text-[11px] uppercase tracking-wider text-ceramic-slate">
+                  Thông Tin Đặt Lịch
                 </div>
-                <h4 className="font-editorial text-lg font-bold text-ceramic-charcoal">
-                  {selectedProduct.name}
-                </h4>
-                <div className="flex flex-wrap gap-x-3 gap-y-1 text-xs font-mono text-ceramic-slate">
-                  <span>Dáng: <strong className="text-ceramic-charcoal">{modelType}</strong></span>
-                  {selectedProduct.price && (
-                    <span>Giá mẫu: <strong className="text-ceramic-terracotta">{selectedProduct.price.toLocaleString('vi-VN')}₫</strong></span>
+              </div>
+
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <FormInput
+                  label="Họ và tên"
+                  required
+                  value={form.name}
+                  onChange={(v) => setForm({ ...form, name: v })}
+                  error={formErrors.name}
+                  type="text"
+                  symbol="N"
+                />
+                <FormInput
+                  label="Số điện thoại"
+                  required
+                  value={form.phone}
+                  onChange={(v) => setForm({ ...form, phone: v })}
+                  error={formErrors.phone}
+                  type="tel"
+                  symbol="S"
+                />
+              </div>
+
+              <FormInput
+                label="Email"
+                value={form.email}
+                onChange={(v) => setForm({ ...form, email: v })}
+                error={formErrors.email}
+                type="email"
+                placeholder="ten@email.com"
+                symbol="M"
+              />
+
+              <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-3">
+                <FormInput
+                  label="Ngày hẹn"
+                  required
+                  value={form.date}
+                  onChange={(v) => setForm({ ...form, date: v })}
+                  error={formErrors.date}
+                  type="date"
+                />
+
+                <div className="md:col-span-2">
+                  <label className="mb-1 block font-mono text-[11px] uppercase tracking-wider text-ceramic-slate">
+                    Ca giờ *
+                  </label>
+                  <select
+                    value={form.timeSlot}
+                    onChange={(e) => setForm({ ...form, timeSlot: e.target.value })}
+                    className="w-full border border-ceramic-border bg-ceramic-cream px-3 py-2.5 font-mono text-xs text-ceramic-charcoal transition-colors focus:border-ceramic-terracotta focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta"
+                    aria-label="Chọn ca giờ"
+                  >
+                    {VISIT_SLOTS.map((slot) => (
+                      <option key={slot} value={slot}>{slot}</option>
+                    ))}
+                  </select>
+                  {formErrors.timeSlot && (
+                    <p className="mt-1 font-mono text-[10px] text-ceramic-charcoal">{formErrors.timeSlot}</p>
                   )}
                 </div>
               </div>
-            </div>
-          </section>
-        ) : (
-          <section className="space-y-4 p-5 border border-ceramic-border/80 bg-ceramic-cream/40 rounded-xl">
-            <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-2">
+
               <div>
-                <h3 className="font-editorial text-base font-bold text-ceramic-charcoal">
-                  Mẫu gốm muốn ngắm (Tùy chọn)
-                </h3>
-                <p className="text-xs text-ceramic-slate">
-                  Bạn có thể chọn nhanh một mẫu để xưởng chuẩn bị trước, hoặc để trống để ngắm tự do toàn bộ xưởng:
+                <label className="mb-1 block font-mono text-[11px] uppercase tracking-wider text-ceramic-slate">
+                  Số lượng người tham quan
+                </label>
+                <input
+                  type="number"
+                  min="1"
+                  max="8"
+                  value={form.attendees}
+                  onChange={(e) => setForm({ ...form, attendees: Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)) })}
+                  className="w-24 border border-ceramic-border bg-ceramic-cream px-3 py-2.5 font-mono text-xs text-ceramic-charcoal transition-colors focus:border-ceramic-terracotta focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta"
+                  aria-label="Số lượng khách tham quan"
+                />
+                {formErrors.attendees && (
+                  <p className="mt-1 font-mono text-[10px] text-ceramic-charcoal">{formErrors.attendees}</p>
+                )}
+              </div>
+
+              <FormTextarea
+                label="Yêu cầu ngắm mẫu (nếu có)"
+                value={form.notes}
+                onChange={(v) => setForm({ ...form, notes: v })}
+                rows={2}
+                placeholder="Ví dụ: Muốn ngắm men xanh đồng Vert de Biên Hòa, họa tiết hoa sen khắc chìm..."
+              />
+
+              <div className="border border-ceramic-border bg-ceramic-cream p-4 text-xs text-ceramic-slate">
+                <div className="flex items-center gap-1.5 font-mono text-[11px] font-bold uppercase text-ceramic-charcoal">
+                  <span className="text-ceramic-terracotta">!</span>
+                  <span>Lưu ý khi đến ngắm:</span>
+                </div>
+                <p className="mt-1 leading-relaxed">
+                  Lịch hẹn ngắm mẫu miễn phí, nhưng bắt buộc đặt cọc {DEPOSIT_PER_PERSON.toLocaleString('vi-VN')}₫/người
+                  để khóa chỗ. Số tiền cọc sẽ được hoàn trả hoặc khấu trừ khi bạn đặt hàng thực tế tại xưởng.
                 </p>
               </div>
-              <Button variant="secondary" size="sm" onClick={() => setActiveTab('gallery')}>
-                Mở Thư viện mẫu
-              </Button>
-            </div>
 
-            {/* Quick mini sample picker — click to choose without AI */}
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              {lazyProducts ? lazyProducts.slice(0, 4).map((p) => (
-                <button
-                  key={p.id || p.slug}
-                  type="button"
-                  onClick={() => {
-                    setSelectedProduct(p);
-                    setModelType(p.modelType || p.type || 'vase');
-                    setPattern('none');
-                    showToast(`Đã chọn mẫu "${p.name}"`);
-                  }}
-                  className="flex flex-col gap-1.5 p-2.5 border border-ceramic-border bg-ceramic-paper rounded-lg hover:border-ceramic-terracotta hover:bg-ceramic-cream transition-all cursor-pointer text-center group"
-                >
-                  <div className="aspect-square border border-ceramic-border/60 overflow-hidden bg-ceramic-cream rounded mx-auto w-full">
-                    {p.image || p.thumbnail ? (
-                      <img
-                        src={p.image || p.thumbnail}
-                        alt={p.name}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform"
-                        onError={(e) => { e.target.style.display = 'none'; }}
-                      />
-                    ) : (
-                      <span className="text-[9px] font-mono text-ceramic-slate/50 flex items-center justify-center h-full">NO IMG</span>
-                    )}
-                  </div>
-                  <span className="text-[11px] font-medium text-ceramic-charcoal truncate w-full">
-                    {p.name}
+              <div className="border-t border-ceramic-border pt-6">
+                <DepositLedger
+                  depositAmount={depositAmount}
+                  attendees={form.attendees}
+                  depositPerPerson={DEPOSIT_PER_PERSON}
+                  paymentMethod={paymentMethod}
+                  setPaymentMethod={setPaymentMethod}
+                  paymentConfirmed={paymentConfirmed}
+                  setPaymentConfirmed={setPaymentConfirmed}
+                  isSubmitting={isSubmitting}
+                  formErrors={formErrors}
+                />
+              </div>
+
+              <div className="flex flex-col items-center justify-between gap-3 border-t border-ceramic-border pt-4 font-mono text-xs text-ceramic-slate sm:flex-row">
+                <div className="flex flex-wrap items-center gap-4">
+                  <span className="flex items-center gap-2">
+                    <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-state-success" />
+                    Dữ liệu form tự động lưu trình duyệt
                   </span>
-                  <span className="text-[10px] font-mono text-ceramic-terracotta">
-                    {(p.price || 0).toLocaleString('vi-VN')}₫
-                  </span>
-                </button>
-              )) : (
-                Array.from({ length: 4 }).map((_, i) => (
-                  <div key={i} className="animate-pulse border border-ceramic-border bg-ceramic-cream/50 rounded-lg aspect-[4/3]"></div>
-                ))
-              )}
-            </div>
-          </section>
-        )}
-
-        {/* ── Appointment Form */}
-        <section>
-          <form onSubmit={handleSubmit} className="space-y-6">
-            <div className="border-t border-ceramic-border pt-4">
-              <div className="text-xs font-mono uppercase tracking-wider text-ceramic-slate mb-3">
-                Thông Tin Đặt Lịch
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <FormInput
-                label="Họ và tên"
-                required
-                value={form.name}
-                onChange={(v) => setForm({ ...form, name: v })}
-                error={formErrors.name}
-                type="text"
-                symbol="N"
-              />
-              <FormInput
-                label="Số điện thoại"
-                required
-                value={form.phone}
-                onChange={(v) => setForm({ ...form, phone: v })}
-                error={formErrors.phone}
-                type="tel"
-                symbol="S"
-              />
-            </div>
-
-            <FormInput
-              label="Email"
-              value={form.email}
-              onChange={(v) => setForm({ ...form, email: v })}
-              error={formErrors.email}
-              type="email"
-              placeholder="ten@email.com"
-              symbol="M"
-            />
-
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
-              <FormInput
-                label="Ngày hẹn"
-                required
-                value={form.date}
-                onChange={(v) => setForm({ ...form, date: v })}
-                error={formErrors.date}
-                type="date"
-              />
-
-              <div className="md:col-span-2">
-                <label className="block text-xs font-mono uppercase text-ceramic-slate mb-1">
-                  Ca giờ *
-                </label>
-                <select
-                  value={form.timeSlot}
-                  onChange={(e) => setForm({ ...form, timeSlot: e.target.value })}
-                  className="
-                    w-full px-3 py-2.5 border text-xs
-                    bg-ceramic-cream text-ceramic-charcoal font-mono
-                    border-ceramic-border focus:outline-none focus:border-ceramic-terracotta
-                  "
-                  aria-label="Chọn ca giờ"
-                >
-                  {VISIT_SLOTS.map((slot) => (
-                    <option key={slot} value={slot}>{slot}</option>
-                  ))}
-                </select>
-                {formErrors.timeSlot && (
-                  <p className="text-[10px] font-mono text-ceramic-charcoal mt-1">{formErrors.timeSlot}</p>
-                )}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-mono uppercase text-ceramic-slate mb-1">
-                Số lượng người tham quan
-              </label>
-              <input
-                type="number"
-                min="1"
-                max="8"
-                value={form.attendees}
-                onChange={(e) => setForm({ ...form, attendees: Math.max(1, Math.min(8, parseInt(e.target.value, 10) || 1)) })}
-                className="
-                  w-full px-3 py-2.5 border text-xs w-20
-                  bg-ceramic-cream text-ceramic-charcoal font-mono
-                  border-ceramic-border focus:outline-none focus:border-ceramic-terracotta
-                "
-                aria-label="Số lượng khách tham quan"
-              />
-              {formErrors.attendees && (
-                <p className="text-[10px] font-mono text-ceramic-charcoal mt-1">{formErrors.attendees}</p>
-              )}
-            </div>
-
-            <FormTextarea
-              label="Yêu cầu ngắm mẫu (nếu có)"
-              value={form.notes}
-              onChange={(v) => setForm({ ...form, notes: v })}
-              rows={2}
-              placeholder="Ví dụ: Muốn ngắm men xanh đồng Vert de Biên Hòa, họa tiết hoa sen khắc chìm..."
-            />
-
-            {/* Visit Notes */}
-            <div className="p-4 bg-ceramic-cream border border-ceramic-border text-xs text-ceramic-slate">
-              <div className="font-mono text-[11px] font-bold text-ceramic-charcoal uppercase flex items-center gap-1.5">
-                <span className="text-ceramic-terracotta">!</span>
-                <span>Lưu ý khi đến ngắm:</span>
-              </div>
-              <p className="mt-1 leading-relaxed">
-                Lịch hẹn ngắm mẫu miễn phí, nhưng bắt buộc đặt cọc {DEPOSIT_PER_PERSON.toLocaleString('vi-VN')}₫/người
-                để khóa chỗ. Số tiền cọc sẽ được hoàn trả hoặc khấu trừ khi bạn đặt hàng thực tế tại xưởng.
-              </p>
-            </div>
-
-            {/* Deposit & Payment Section */}
-            <div className="border-t border-ceramic-border pt-6 space-y-6">
-              {/* Cost Breakdown */}
-              <div className="border border-ceramic-border bg-ceramic-cream p-4 space-y-2 text-xs font-mono">
-                <div className="flex justify-between text-ceramic-slate">
-                  <span>Cọc đặt chỗ ({form.attendees} người × {DEPOSIT_PER_PERSON.toLocaleString('vi-VN')}₫):</span>
-                  <span className="text-ceramic-charcoal font-medium">
-                    {depositAmount.toLocaleString('vi-VN')}₫
-                  </span>
-                </div>
-                <div className="flex justify-between text-ceramic-slate">
-                  <span>Phí dịch vụ ngắm mẫu:</span>
-                  <span className="text-ceramic-charcoal font-medium">0₫ (miễn phí)</span>
-                </div>
-                <div className="flex justify-between items-baseline border-t border-ceramic-border pt-3 text-ceramic-charcoal">
-                  <span className="font-bold uppercase tracking-wider text-xs text-ceramic-terracotta">
-                    TỔNG CỘNG PHẢI TRẢ:
-                  </span>
-                  <span className="font-editorial text-2xl font-bold">
-                    {depositAmount.toLocaleString('vi-VN')}₫
-                  </span>
-                </div>
-              </div>
-
-              {/* Payment Methods */}
-              <div className="text-xs font-mono uppercase tracking-wider text-ceramic-slate mb-2">
-                PHƯƠNG THỨC THANH TOÁN CỌC
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                {[
-                  { value: 'cod', label: 'Thanh Toán Khi Đến Xưởng', code: 'COD' },
-                  { value: 'momo', label: 'Momo QR', code: 'MOMO' },
-                ].map((opt) => {
-                  const isSelected = paymentMethod === opt.value;
-                  return (
-                    <label
-                      key={opt.value}
-                      className={`
-                        p-3 border flex items-center justify-between cursor-pointer transition-all
-                        ${isSelected
-                          ? 'border-ceramic-charcoal bg-ceramic-cream ring-1 ring-ceramic-charcoal/30'
-                          : 'border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta'}
-                      `}
-                    >
-                      <div className="flex items-center gap-2 text-xs font-mono">
-                        <input
-                          type="radio"
-                          name="payment"
-                          value={opt.value}
-                          checked={isSelected}
-                          onChange={() => setPaymentMethod(opt.value)}
-                          className="accent-ceramic-terracotta cursor-pointer"
-                        />
-                        <span className={`font-bold ${isSelected ? 'text-ceramic-charcoal' : 'text-ceramic-slate'}`}>
-                          {opt.label}
-                        </span>
-                      </div>
-                      <span className="text-[10px] font-mono text-ceramic-slate">{opt.code}</span>
-                    </label>
-                  );
-                })}
-              </div>
-
-              {/* Momo QR */}
-              {paymentMethod === 'momo' && (
-                <div className="border-t border-ceramic-border pt-6 space-y-4">
-                  <div className="flex items-center justify-between text-ceramic-charcoal">
-                    <span className="text-xs font-mono uppercase tracking-wider text-ceramic-terracotta">
-                      PHƯƠNG THỨC: Ví Momo
+                  {formActions.lastSaved && (
+                    <span className="text-[10px] text-ceramic-slate/60">
+                      Lưu lúc: {formActions.lastSaved.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
                     </span>
-                    <span className="text-xs font-mono text-ceramic-slate">
-                      Số tiền cọc đặt chỗ
-                    </span>
-                  </div>
-
-                  {/* Step-by-step instructions */}
-                  <div className="flex items-center justify-center gap-2 text-[10px] font-mono text-ceramic-slate">
-                    <span className="flex items-center gap-1">
-                      <span className="w-3 h-3 rounded-full bg-ceramic-terracotta/20 flex items-center justify-center text-[7px] text-ceramic-terracotta">1</span>
-                      Mở app Momo
-                    </span>
-                    <span className="w-4 h-0.5 bg-ceramic-border" />
-                    <span className="flex items-center gap-1">
-                      <span className="w-3 h-3 rounded-full bg-ceramic-terracotta/20 flex items-center justify-center text-[7px] text-ceramic-terracotta">2</span>
-                      Quét QR
-                    </span>
-                    <span className="w-4 h-0.5 bg-ceramic-border" />
-                    <span className="flex items-center gap-1">
-                      <span className="w-3 h-3 rounded-full bg-ceramic-terracotta/20 flex items-center justify-center text-[7px] text-ceramic-terracotta">3</span>
-                      Xác nhận trả cọc
-                    </span>
-                  </div>
-
-                  {/* QR Code Display */}
-                  <div className="flex flex-col items-center gap-3">
-                    <div className="relative">
-                      <img
-                        src="/assets/payments/qr-momo.jpg"
-                        alt="Mã QR thanh toán cọc"
-                        className="w-48 h-48 object-cover rounded-lg border border-ceramic-border bg-ceramic-paper"
-                      />
-                      <div className="absolute -bottom-1 -right-1 w-4 h-4 bg-ceramic-terracotta rounded-full flex items-center justify-center border-2 border-ceramic-paper">
-                        <span className="text-[6px] font-mono text-ceramic-paper">MOMO</span>
-                      </div>
-                    </div>
-                    <div className="text-center space-y-1">
-                      <div className="font-editorial font-bold text-ceramic-terracotta text-xl">
-                        {depositAmount.toLocaleString('vi-VN')}₫
-                      </div>
-                      <div className="text-[10px] font-mono text-ceramic-slate">
-                        Nhập số tiền cọc: {depositAmount.toLocaleString('vi-VN')}₫
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Payment confirmation checkbox */}
-                  <div className="flex items-center gap-2 p-3 bg-ceramic-cream border border-ceramic-border rounded-lg">
-                    <input
-                      type="checkbox"
-                      id="payment-confirmed-schedule"
-                      checked={paymentConfirmed}
-                      onChange={(e) => setPaymentConfirmed(e.target.checked)}
-                      className="w-4 h-4 rounded border-ceramic-border text-ceramic-terracotta focus:ring-ceramic-terracotta"
-                    />
-                    <label
-                      htmlFor="payment-confirmed-schedule"
-                      className={`text-xs font-mono ${paymentConfirmed ? 'text-ceramic-charcoal font-medium' : 'text-ceramic-slate'}`}
-                    >
-                      Tôi đã hoàn thành thanh toán cọc qua Momo
-                    </label>
-                  </div>
+                  )}
                 </div>
-              )}
-
-              {/* COD */}
-              {paymentMethod === 'cod' && (
-                <div className="p-4 bg-ceramic-cream border border-ceramic-border rounded-xl shadow-paper text-center">
-                  <div className="text-xs font-mono uppercase tracking-wider text-ceramic-terracotta mb-1">
-                    THANH TOÁN KHI ĐẾN XƯỢNG
-                  </div>
-                  <div className="font-editorial text-xl font-bold text-ceramic-terracotta">
-                    {depositAmount.toLocaleString('vi-VN')}₫
-                  </div>
-                  <div className="text-[10px] font-mono text-ceramic-slate mt-1">
-                    Bạn sẽ thanh toán cọc khi đến xưởng gốm để nhận chỗ.
-                  </div>
-                </div>
-              )}
-            </div>
-
-            {/* Submit-level error */}
-            {formErrors.submit && (
-              <div className="p-3 text-[11px] font-mono text-ceramic-charcoal bg-ceramic-cream/30 border border-ceramic-border rounded">
-                ⚠ {formErrors.submit}
-              </div>
-            )}
-
-            <Button
-              variant="primary"
-              size="lg"
-              fullWidth
-              disabled={isSubmitting || (paymentMethod === 'momo' && !paymentConfirmed)}
-              type="submit"
-              className="py-4 text-xs font-mono uppercase tracking-widest"
-            >
-              <span className="flex items-center justify-center gap-1.5">
-                <span>✓</span>
-                <span>
-                  {isSubmitting ? 'Đang ghi nhận lịch hẹn...' : 'Xác nhận đặt lịch ngắm mẫu'}
-                </span>
-              </span>
-            </Button>
-
-            {/* Form persistence help */}
-            <div className="flex flex-col sm:flex-row items-center justify-between gap-3 pt-4 border-t border-ceramic-border text-xs font-mono text-ceramic-slate">
-              <div className="flex items-center gap-4 flex-wrap">
-                <span className="flex items-center gap-2">
-                  <span className="w-1.5 h-1.5 bg-state-success rounded-full animate-pulse" />
-                  Dữ liệu form tự động lưu trình duyệt
-                </span>
-                {formActions.lastSaved && (
-                  <span className="text-[10px] text-ceramic-slate/60">
-                    Lưu lúc: {formActions.lastSaved.toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap gap-2">
-                <Button variant="secondary" size="sm" onClick={() => {
-                  navigator.clipboard.writeText(JSON.stringify(form, null, 2)).then(() => {
-                    showToast('Đã sao chép JSON form! Dán ở máy khác để khôi phục.', 'success');
-                  });
-                }}>
-                  Sao chép JSON
-                </Button>
-                <Button variant="secondary" size="sm" onClick={async () => {
-                  const pasted = await navigator.clipboard.readText();
-                  try {
-                    const parsed = JSON.parse(pasted);
-                    setForm((prev) => ({ ...prev, ...parsed }));
-                    showToast('Đã khôi phục form từ clipboard!', 'success');
-                  } catch {
-                    const json = prompt('Dán JSON form vào đây để khôi phục:');
-                    if (json) {
-                      try {
-                        const parsed = JSON.parse(json);
-                        setForm((prev) => ({ ...prev, ...parsed }));
-                        showToast('Đã khôi phục form thành công!', 'success');
-                      } catch {
-                        showToast('JSON không hợp lệ!', 'error');
+                <div className="flex flex-wrap gap-2">
+                  <Button variant="secondary" size="sm" onClick={() => {
+                    navigator.clipboard.writeText(JSON.stringify(form, null, 2)).then(() => {
+                      showToast('Đã sao chép JSON form! Dán ở máy khác để khôi phục.', 'success');
+                    });
+                  }}>
+                    Sao chép JSON
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={async () => {
+                    const pasted = await navigator.clipboard.readText();
+                    try {
+                      const parsed = JSON.parse(pasted);
+                      setForm((prev) => ({ ...prev, ...parsed }));
+                      showToast('Đã khôi phục form từ clipboard!', 'success');
+                    } catch {
+                      const json = window.prompt('Dán JSON form vào đây để khôi phục:');
+                      if (json) {
+                        try {
+                          const parsed = JSON.parse(json);
+                          setForm((prev) => ({ ...prev, ...parsed }));
+                          showToast('Đã khôi phục form thành công!', 'success');
+                        } catch {
+                          showToast('JSON không hợp lệ!', 'error');
+                        }
                       }
                     }
-                  }
-                }}>
-                  Nhập form
-                </Button>
-                <Button variant="secondary" size="sm" onClick={() => {
-                  formActions.clear();
-                  showToast('Đã xóa dữ liệu form đã lưu!', 'success');
-                }}>
-                  Xóa form
-                </Button>
+                  }}>
+                    Nhập form
+                  </Button>
+                  <Button variant="secondary" size="sm" onClick={() => {
+                    formActions.clear();
+                    showToast('Đã xóa dữ liệu form đã lưu!', 'success');
+                  }}>
+                    Xóa form
+                  </Button>
+                </div>
               </div>
+            </form>
+          </div>
+
+          <aside className="reveal space-y-6 lg:col-span-5 lg:sticky lg:top-6 lg:self-start" data-reveal-step="1">
+            <VisitTimeline />
+          </aside>
+        </div>
+      </PageShell>
+    </div>
+  );
+}
+
+function SelectedSampleCard({ product, modelType, onClear }) {
+  return (
+    <div className="hover-lift rounded-xl border border-ceramic-border bg-ceramic-cream p-5">
+      <div className="flex items-start gap-4">
+        <div className="h-20 w-20 flex-shrink-0 overflow-hidden rounded-lg border-2 border-ceramic-border bg-ceramic-paper">
+          {product.image || product.thumbnail ? (
+            <img
+              src={product.image || product.thumbnail}
+              alt={product.name}
+              className="h-full w-full object-cover object-center"
+              onError={(e) => { e.target.style.display = 'none'; }}
+            />
+          ) : (
+            <span className="flex h-full items-center justify-center font-mono text-[9px] uppercase tracking-widest text-ceramic-slate/50">
+              NO IMAGE
+            </span>
+          )}
+        </div>
+        <div className="flex-1 space-y-1">
+          <div className="flex items-center justify-between gap-3">
+            <div className="font-mono text-[11px] uppercase tracking-wider text-ceramic-terracotta">
+              MẪU GỐM MUỐN NGẮM THỰC TẾ
             </div>
-          </form>
-        </section>
+            <button
+              type="button"
+              onClick={onClear}
+              className="link-sweep cursor-pointer whitespace-nowrap font-mono text-[10px] text-ceramic-slate hover:text-ceramic-terracotta"
+            >
+              Bỏ chọn / Đổi mẫu khác
+            </button>
+          </div>
+          <h4 className="font-editorial text-lg font-bold text-ceramic-charcoal">
+            {product.name}
+          </h4>
+          <div className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-xs text-ceramic-slate">
+            <span>Dáng: <strong className="text-ceramic-charcoal">{modelType}</strong></span>
+            {product.price && (
+              <span>Giá mẫu: <strong className="text-ceramic-terracotta">{product.price.toLocaleString('vi-VN')}₫</strong></span>
+            )}
+          </div>
+        </div>
       </div>
     </div>
   );
 }
 
-/**
- * Confirmation Certificate View
- */
+function SamplePicker({ products, onPick, onOpenGallery }) {
+  return (
+    <section className="space-y-4 rounded-xl border border-ceramic-border/80 bg-ceramic-cream/40 p-5">
+      <div className="flex flex-col items-start justify-between gap-2 sm:flex-row sm:items-center">
+        <div>
+          <h3 className="font-editorial text-base font-bold text-ceramic-charcoal">
+            Mẫu gốm muốn ngắm (Tùy chọn)
+          </h3>
+          <p className="text-xs text-ceramic-slate">
+            Bạn có thể chọn nhanh một mẫu để xưởng chuẩn bị trước, hoặc để trống để ngắm tự do toàn bộ xưởng:
+          </p>
+        </div>
+        <Button variant="secondary" size="sm" onClick={onOpenGallery}>
+          Mở Thư viện mẫu
+        </Button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+        {products ? products.slice(0, 4).map((p) => (
+          <button
+            key={p.id || p.slug}
+            type="button"
+            onClick={() => onPick(p)}
+            className="hover-lift group flex cursor-pointer flex-col gap-1.5 rounded-lg border border-ceramic-border bg-ceramic-paper p-2.5 text-center transition-colors hover:border-ceramic-terracotta hover:bg-ceramic-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
+          >
+            <div className="mx-auto aspect-square w-full overflow-hidden rounded border border-ceramic-border/60 bg-ceramic-cream">
+              {p.image || p.thumbnail ? (
+                <img
+                  src={p.image || p.thumbnail}
+                  alt={p.name}
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
+                  onError={(e) => { e.target.style.display = 'none'; }}
+                />
+              ) : (
+                <span className="flex h-full items-center justify-center font-mono text-[9px] text-ceramic-slate/50">NO IMG</span>
+              )}
+            </div>
+            <span className="w-full truncate text-[11px] font-medium text-ceramic-charcoal">
+              {p.name}
+            </span>
+            <span className="font-mono text-[10px] text-ceramic-terracotta">
+              {(p.price || 0).toLocaleString('vi-VN')}₫
+            </span>
+          </button>
+        )) : (
+          Array.from({ length: 4 }).map((_, i) => (
+            <div key={i} className="aspect-[4/3] animate-pulse rounded-lg border border-ceramic-border bg-ceramic-cream/50" />
+          ))
+        )}
+      </div>
+    </section>
+  );
+}
+
+function DepositLedger({
+  depositAmount,
+  attendees,
+  depositPerPerson,
+  paymentMethod,
+  setPaymentMethod,
+  paymentConfirmed,
+  setPaymentConfirmed,
+  isSubmitting,
+  formErrors,
+}) {
+  const options = [
+    { value: 'cod', label: 'Thanh Toán Khi Đến Xưởng', code: 'COD' },
+    { value: 'momo', label: 'Momo QR', code: 'MOMO' },
+  ];
+
+  return (
+    <div className="space-y-6">
+      <div className="space-y-2 border border-ceramic-border bg-ceramic-cream p-4 font-mono text-xs">
+        <div className="flex justify-between text-ceramic-slate">
+          <span>Cọc đặt chỗ ({attendees} người × {depositPerPerson.toLocaleString('vi-VN')}₫):</span>
+          <span className="font-medium tabular-nums text-ceramic-charcoal">
+            {depositAmount.toLocaleString('vi-VN')}₫
+          </span>
+        </div>
+        <div className="flex justify-between text-ceramic-slate">
+          <span>Phí dịch vụ ngắm mẫu:</span>
+          <span className="font-medium text-ceramic-charcoal">0₫ (miễn phí)</span>
+        </div>
+        <div className="flex items-baseline justify-between border-t border-ceramic-border pt-3 text-ceramic-charcoal">
+          <span className="text-xs font-bold uppercase tracking-wider text-ceramic-terracotta">
+            TỔNG CỘNG PHẢI TRẢ:
+          </span>
+          <span className="font-editorial text-2xl font-bold tabular-nums">
+            {depositAmount.toLocaleString('vi-VN')}₫
+          </span>
+        </div>
+      </div>
+
+      <div className="mb-2 font-mono text-[11px] uppercase tracking-wider text-ceramic-slate">
+        PHƯƠNG THỨC THANH TOÁN CỌC
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        {options.map((opt) => {
+          const isSelected = paymentMethod === opt.value;
+          return (
+            <label
+              key={opt.value}
+              className={`
+                flex cursor-pointer items-center justify-between border p-3 transition-all duration-200
+                ${isSelected
+                  ? 'border-ceramic-charcoal bg-ceramic-cream ring-1 ring-ceramic-charcoal/30'
+                  : 'border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta'}
+              `}
+            >
+              <div className="flex items-center gap-2 font-mono text-xs">
+                <input
+                  type="radio"
+                  name="payment"
+                  value={opt.value}
+                  checked={isSelected}
+                  onChange={() => setPaymentMethod(opt.value)}
+                  className="cursor-pointer accent-ceramic-terracotta"
+                />
+                <span className={`font-bold ${isSelected ? 'text-ceramic-charcoal' : 'text-ceramic-slate'}`}>
+                  {opt.label}
+                </span>
+              </div>
+              <span className="font-mono text-[10px] text-ceramic-slate">{opt.code}</span>
+            </label>
+          );
+        })}
+      </div>
+
+      <div key={paymentMethod} className="swap-enter">
+        {paymentMethod === 'momo' && (
+          <div className="space-y-4 border-t border-ceramic-border pt-6">
+            <div className="flex items-center justify-between text-ceramic-charcoal">
+              <span className="font-mono text-xs uppercase tracking-wider text-ceramic-terracotta">
+                PHƯƠNG THỨC: Ví Momo
+              </span>
+              <span className="font-mono text-xs text-ceramic-slate">
+                Số tiền cọc đặt chỗ
+              </span>
+            </div>
+
+            <div className="flex items-center justify-center gap-2 font-mono text-[10px] text-ceramic-slate">
+              <span className="flex items-center gap-1">
+                <span className="flex h-3 w-3 items-center justify-center rounded-full bg-ceramic-terracotta/20 text-[7px] text-ceramic-terracotta">1</span>
+                Mở app Momo
+              </span>
+              <span className="h-0.5 w-4 bg-ceramic-border" />
+              <span className="flex items-center gap-1">
+                <span className="flex h-3 w-3 items-center justify-center rounded-full bg-ceramic-terracotta/20 text-[7px] text-ceramic-terracotta">2</span>
+                Quét QR
+              </span>
+              <span className="h-0.5 w-4 bg-ceramic-border" />
+              <span className="flex items-center gap-1">
+                <span className="flex h-3 w-3 items-center justify-center rounded-full bg-ceramic-terracotta/20 text-[7px] text-ceramic-terracotta">3</span>
+                Xác nhận trả cọc
+              </span>
+            </div>
+
+            <div className="flex flex-col items-center gap-3">
+              <div className="relative">
+                <img
+                  src="/assets/payments/qr-momo.jpg"
+                  alt="Mã QR thanh toán cọc"
+                  className="h-48 w-48 rounded-lg border border-ceramic-border bg-ceramic-paper object-cover"
+                />
+                <div className="absolute -bottom-1 -right-1 flex h-4 w-4 items-center justify-center rounded-full border-2 border-ceramic-paper bg-ceramic-terracotta">
+                  <span className="font-mono text-[6px] text-ceramic-paper">MOMO</span>
+                </div>
+              </div>
+              <div className="space-y-1 text-center">
+                <div className="font-editorial text-xl font-bold tabular-nums text-ceramic-terracotta">
+                  {depositAmount.toLocaleString('vi-VN')}₫
+                </div>
+                <div className="font-mono text-[10px] text-ceramic-slate">
+                  Nhập số tiền cọc: {depositAmount.toLocaleString('vi-VN')}₫
+                </div>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 rounded-lg border border-ceramic-border bg-ceramic-cream p-3">
+              <input
+                type="checkbox"
+                id="payment-confirmed-schedule"
+                checked={paymentConfirmed}
+                onChange={(e) => setPaymentConfirmed(e.target.checked)}
+                className="h-4 w-4 rounded border-ceramic-border text-ceramic-terracotta focus:ring-ceramic-terracotta"
+              />
+              <label
+                htmlFor="payment-confirmed-schedule"
+                className={`font-mono text-xs ${paymentConfirmed ? 'font-medium text-ceramic-charcoal' : 'text-ceramic-slate'}`}
+              >
+                Tôi đã hoàn thành thanh toán cọc qua Momo
+              </label>
+            </div>
+          </div>
+        )}
+
+        {paymentMethod === 'cod' && (
+          <div className="rounded-xl border border-ceramic-border bg-ceramic-cream p-4 text-center shadow-paper">
+            <div className="mb-1 font-mono text-xs uppercase tracking-wider text-ceramic-terracotta">
+              THANH TOÁN KHI ĐẾN XƯỢNG
+            </div>
+            <div className="font-editorial text-xl font-bold tabular-nums text-ceramic-terracotta">
+              {depositAmount.toLocaleString('vi-VN')}₫
+            </div>
+            <div className="mt-1 font-mono text-[10px] text-ceramic-slate">
+              Bạn sẽ thanh toán cọc khi đến xưởng gốm để nhận chỗ.
+            </div>
+          </div>
+        )}
+      </div>
+
+      {formErrors.submit && (
+        <div className="rounded border border-ceramic-border bg-ceramic-cream/30 p-3 font-mono text-[11px] text-ceramic-charcoal">
+          ⚠ {formErrors.submit}
+        </div>
+      )}
+
+      <Button
+        variant="primary"
+        size="lg"
+        fullWidth
+        disabled={isSubmitting || (paymentMethod === 'momo' && !paymentConfirmed)}
+        type="submit"
+        className="sheen py-4 font-mono text-xs uppercase tracking-widest"
+      >
+        <span className="flex items-center justify-center gap-1.5">
+          <span>✓</span>
+          <span>
+            {isSubmitting ? 'Đang ghi nhận lịch hẹn...' : 'Xác nhận đặt lịch ngắm mẫu'}
+          </span>
+        </span>
+      </Button>
+    </div>
+  );
+}
+
+function VisitTimeline() {
+  const steps = [
+    { title: 'Đón khách bên bờ sông', body: 'Nghệ nhân dẫn qua sân phơi đất và khu bể lắng phù sa.' },
+    { title: 'Ngắm phôi thực tế', body: 'Xem từng dáng bình, ly, bát trên kệ mộc trước khi chọn men.' },
+    { title: 'Chọn sắc men & họa tiết', body: 'Đối chiếu men Vert de Biên Hòa, đá đỏ Bửu Long ngay trên phôi.' },
+    { title: 'Chốt đơn chế tác', body: 'Xưởng ghi kích thước, khắc chữ và hẹn ngày nung lò rồng.' },
+  ];
+
+  return (
+    <div className="rounded-2xl border border-ceramic-border bg-ceramic-paper p-6 shadow-paper">
+      <div className="mb-4 border-b border-ceramic-border/60 pb-3">
+        <div className="font-mono text-[11px] uppercase tracking-wider text-ceramic-terracotta">
+          Lộ trình buổi ngắm mẫu
+        </div>
+        <h3 className="mt-1 font-editorial text-2xl font-bold text-ceramic-charcoal">
+          {WORKSHOP_VENUE.name}
+        </h3>
+      </div>
+
+      <ol className="relative space-y-4 border-l border-ceramic-border/70 pl-5">
+        {steps.map((step, index) => (
+          <TimelineStep key={step.title} index={index} {...step} />
+        ))}
+      </ol>
+
+      <p className="mt-5 border-t border-ceramic-border/60 pt-4 font-mono text-[11px] leading-relaxed text-ceramic-slate">
+        {WORKSHOP_VENUE.address}
+      </p>
+    </div>
+  );
+}
+
+function TimelineStep({ index, title, body }) {
+  const magneticRef = useMagnetic({ max: 4, scale: 1.005 });
+
+  return (
+    <li ref={magneticRef} className="reveal relative" data-reveal-step={index}>
+      <span className="absolute -left-[26px] top-1 flex h-3 w-3 items-center justify-center rounded-full border border-ceramic-terracotta bg-ceramic-paper">
+        <span className="h-1 w-1 rounded-full bg-ceramic-terracotta" />
+      </span>
+      <div className="font-mono text-[10px] uppercase tracking-wider text-ceramic-slate">
+        Bước {index + 1}
+      </div>
+      <div className="font-editorial text-base font-bold text-ceramic-charcoal">{title}</div>
+      <p className="mt-0.5 text-xs leading-relaxed text-ceramic-slate">{body}</p>
+    </li>
+  );
+}
+
 function ConfirmationView({ data, onBackHome }) {
   const refCode = data.appointmentId || data.bookingId || 'GV-VST-447012';
 
   return (
-    <div className="bg-ceramic-paper border border-ceramic-border p-8 md:p-12 text-center space-y-8">
-      {/* Ceramic Seal Emblem */}
-      <div className="w-16 h-16 border-2 border-ceramic-terracotta text-ceramic-terracotta mx-auto flex items-center justify-center font-editorial text-2xl font-bold select-none">
+    <div className="page-enter space-y-8 border border-ceramic-border bg-ceramic-paper p-8 text-center md:p-12">
+      <div className="mx-auto flex h-16 w-16 select-none items-center justify-center border-2 border-ceramic-terracotta font-editorial text-2xl font-bold text-ceramic-terracotta">
         ấn
       </div>
 
-      <div className="space-y-2 max-w-lg mx-auto">
-        <div className="text-[11px] font-mono uppercase tracking-widest text-ceramic-terracotta">
+      <div className="mx-auto max-w-lg space-y-2">
+        <div className="font-mono text-[11px] uppercase tracking-widest text-ceramic-terracotta">
           ĐÃ GHI NHẬN LỊCH NGỮ DÒNG NGẮM MẪU TẠI XƯỢNG GỐM
         </div>
 
@@ -676,7 +742,7 @@ function ConfirmationView({ data, onBackHome }) {
           Mã số: {refCode}
         </h2>
 
-        <p className="text-xs text-ceramic-slate leading-relaxed font-body pt-1">
+        <p className="pt-1 font-body text-xs leading-relaxed text-ceramic-slate">
           Kính gửi <strong>{data.customerName}</strong>. Xưởng Tân Vạn đã ghi nhận lịch
           đến ngắm mẫu của bạn vào ngày {data.date || 'theo hẹn'} ({data.timeSlot || 'theo ca'})
           với {data.attendees || 1} khách hàng. Đã đặt cọc {data.depositAmount || 0}₫
@@ -685,8 +751,7 @@ function ConfirmationView({ data, onBackHome }) {
         </p>
       </div>
 
-      {/* Visit Docket Details */}
-      <div className="p-5 bg-ceramic-cream border border-ceramic-border max-w-md mx-auto text-left text-xs font-mono space-y-2">
+      <div className="mx-auto max-w-md space-y-2 border border-ceramic-border bg-ceramic-cream p-5 text-left font-mono text-xs">
         <div className="flex justify-between">
           <span className="text-ceramic-slate">TÊN:</span>
           <span className="font-bold text-ceramic-charcoal">{data.customerName}</span>
@@ -715,7 +780,7 @@ function ConfirmationView({ data, onBackHome }) {
         </div>
         <div className="flex justify-between border-t border-ceramic-border pt-2 text-ceramic-charcoal">
           <span className="text-ceramic-slate">SỐ TIỀN CỌC:</span>
-          <span className="font-bold text-ceramic-terracotta">
+          <span className="font-bold tabular-nums text-ceramic-terracotta">
             {(data.depositAmount || 0).toLocaleString('vi-VN')}₫
           </span>
         </div>
@@ -727,8 +792,7 @@ function ConfirmationView({ data, onBackHome }) {
         </div>
       </div>
 
-      {/* Actions */}
-      <div className="flex flex-col sm:flex-row items-center justify-center gap-3 pt-2">
+      <div className="flex flex-col items-center justify-center gap-3 pt-2 sm:flex-row">
         <Button variant="primary" size="md" onClick={onBackHome}>
           Về Trang Chủ Làng Gốm
         </Button>
@@ -740,19 +804,16 @@ function ConfirmationView({ data, onBackHome }) {
   );
 }
 
-/**
- * Reusable input with label + error.
- */
 function FormInput({ label, type, value, onChange, error, required, symbol, placeholder }) {
   return (
-    <div className="text-xs space-y-1">
-      <label className="block font-mono uppercase text-ceramic-slate flex items-center gap-1 text-[11px] font-semibold">
+    <div className="space-y-1 text-xs">
+      <label className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate">
         {label}
         {required && <span className="text-ceramic-terracotta">*</span>}
       </label>
       <div className="relative">
         <div
-          className="absolute left-3 top-1/2 -translate-y-1/2 w-4 h-4 rounded-full bg-ceramic-terracotta/10 text-ceramic-terracotta flex-shrink-0 flex items-center justify-center text-[9px] font-bold pointer-events-none"
+          className="pointer-events-none absolute left-3 top-1/2 flex h-4 w-4 -translate-y-1/2 flex-shrink-0 items-center justify-center rounded-full bg-ceramic-terracotta/10 text-[9px] font-bold text-ceramic-terracotta"
           aria-hidden="true"
         >
           {symbol || '•'}
@@ -763,28 +824,24 @@ function FormInput({ label, type, value, onChange, error, required, symbol, plac
           onChange={(e) => onChange(e.target.value)}
           placeholder={placeholder}
           className={`
-            w-full px-3 py-2.5 pl-10 border text-xs rounded
-            bg-ceramic-cream text-ceramic-charcoal font-mono
-            border-ceramic-border focus:outline-none focus:border-ceramic-terracotta
+            w-full rounded border border-ceramic-border bg-ceramic-cream py-2.5 pl-10 pr-3 font-mono text-xs
+            text-ceramic-charcoal transition-colors focus:border-ceramic-terracotta focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta
             ${error ? 'border-ceramic-terracotta' : ''}
           `}
           aria-invalid={error ? 'true' : 'false'}
         />
         {error && (
-          <p className="text-[10px] font-mono text-ceramic-terracotta mt-0.5">{error}</p>
+          <p className="mt-0.5 font-mono text-[10px] text-ceramic-terracotta">{error}</p>
         )}
       </div>
     </div>
   );
 }
 
-/**
- * Reusable textarea with label.
- */
 function FormTextarea({ label, value, onChange, error, rows = 3, placeholder }) {
   return (
-    <div className="text-xs space-y-1">
-      <label className="block font-mono uppercase text-ceramic-slate flex items-center gap-1 text-[11px] font-semibold">
+    <div className="space-y-1 text-xs">
+      <label className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate">
         {label}
       </label>
       <textarea
@@ -793,15 +850,13 @@ function FormTextarea({ label, value, onChange, error, rows = 3, placeholder }) 
         placeholder={placeholder}
         rows={rows}
         className={`
-          w-full px-3 py-2.5 border text-xs rounded
-          bg-ceramic-cream text-ceramic-charcoal font-mono
-          border-ceramic-border focus:outline-none focus:border-ceramic-terracotta
-          resize-y
+          w-full resize-y rounded border border-ceramic-border bg-ceramic-cream px-3 py-2.5 font-mono text-xs
+          text-ceramic-charcoal transition-colors focus:border-ceramic-terracotta focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta
           ${error ? 'border-ceramic-terracotta' : ''}
         `}
       />
       {error && (
-        <p className="text-[10px] font-mono text-ceramic-terracotta mt-0.5">{error}</p>
+        <p className="mt-0.5 font-mono text-[10px] text-ceramic-terracotta">{error}</p>
       )}
     </div>
   );
