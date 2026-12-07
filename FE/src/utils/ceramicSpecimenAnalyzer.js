@@ -8,6 +8,8 @@
  * 4. Tự động chuyển giao các thông số này để đắp lên mô hình 3D và đồng bộ 6 góc chiếu 2D trực giao.
  */
 
+import { decideDecalMotif } from './decalMotifDecision.js';
+
 // Helper: Tải ảnh bất đồng bộ vào HTMLImageElement
 function loadImage(source) {
   return new Promise((resolve, reject) => {
@@ -76,6 +78,7 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     // lên khối 3D thành một vệt đen lớn.
     const objectMask = new Uint8Array(width * height);
     let minX = width, maxX = 0, minY = height, maxY = 0;
+    let bodyPixelCount = 0;
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
         const idx = (y * width + x) * 4;
@@ -90,6 +93,7 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
 
         if (!isTransparent && !isNearBg) {
           objectMask[y * width + x] = 1;
+          bodyPixelCount += 1;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -114,24 +118,50 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     const objW = maxX - minX;
     const objH = maxY - minY;
 
-    // 2. Tự động nhận diện Viền Miệng (Rim Banding)
+    // Mask ăn mòn 2px: mép silhouette trong ảnh chụp là dải anti-alias giữa gốm và
+    // nền trắng. Dải đó "lệch màu men" rất mạnh nên bị nhận là nét vẽ, và decal
+    // hiện thành đường viền mảnh chạy quanh thân. Nét vẽ thật luôn nằm sâu bên
+    // trong thân, nên ăn mòn 2px không mất nét nào.
+    //
+    // Lưu ý: mask này CHỈ dùng ở bước raster decal. Bước phát hiện nét và quyết
+    // định `decideDecalMotif` vẫn dùng `objectMask` gốc, vì các ngưỡng 0.55/0.62
+    // được đo trên mask gốc — đổi mask ở đó sẽ đổi kết luận của các ảnh sát ngưỡng.
+    const interiorMask = new Uint8Array(width * height);
+    const erode = 2;
+    for (let y = erode; y < height - erode; y++) {
+      for (let x = erode; x < width - erode; x++) {
+        const i = y * width + x;
+        if (objectMask[i] !== 1) continue;
+        let allInside = true;
+        for (let dy = -erode; dy <= erode && allInside; dy++) {
+          for (let dx = -erode; dx <= erode; dx++) {
+            if (objectMask[(y + dy) * width + (x + dx)] !== 1) { allInside = false; break; }
+          }
+        }
+        if (allInside) interiorMask[i] = 1;
+      }
+    }
+
+    // 2. Tự động nhận diện Viền Miệng (Rim Banding).
     // Quét vùng vòng cung vành miệng (vùng 18% trên cùng của phôi)
     const rimYEnd = minY + Math.round(objH * 0.18);
     const rimPixels = [];
+
+    // Sắc men da lươn / nâu hổ phách / chỉ vàng hoàng kim. Dùng chung cho cả bước
+    // nhận diện viền và bước loại viền khỏi decal (xem 4b).
+    const isRimTone = (r, g, b) => {
+      const isCaramel = r > 130 && g > 65 && g < 155 && b < 95 && (r - b) > 45;
+      const isGold = r > 170 && g > 135 && b < 80 && (r - b) > 80;
+      return { isCaramel, isGold, rim: isCaramel || isGold };
+    };
 
     for (let y = minY; y < rimYEnd; y++) {
       for (let x = minX; x <= maxX; x++) {
         const idx = (y * width + x) * 4;
         const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
         if (a > 100) {
-          // Tiêu chí nhận diện men da lươn / nâu hổ phách / caramel:
-          // Sắc đỏ cam trội, r > 130, g vừa phải (70 - 150), b thấp (< 90), r - b > 45
-          const isCaramel = r > 130 && g > 65 && g < 155 && b < 95 && (r - b) > 45;
-          // Tiêu chí nhận diện chỉ vàng hoàng kim:
-          // r > 170, g > 140, b < 70
-          const isGold = r > 170 && g > 135 && b < 80 && (r - b) > 80;
-
-          if (isCaramel || isGold) {
+          const { rim, isGold } = isRimTone(r, g, b);
+          if (rim) {
             rimPixels.push({ r, g, b, isGold });
           }
         }
@@ -183,6 +213,130 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     }
 
     const detectedGlazeHex = '#' + [avgBodyR, avgBodyG, avgBodyB].map((v) => v.toString(16).padStart(2, '0')).join('');
+
+    // 3a. Men tham chiếu CỤC BỘ.
+    //
+    // Trước đây mỗi pixel được so với MỘT màu men trung bình của cả phôi. Cách đó
+    // sai với ảnh chụp thật: nửa thân khuất sáng tối hơn hẳn nửa kia, nên toàn bộ
+    // vùng đổ bóng "lệch màu men" và bị nhận là hoa văn. Decal sinh ra là cả mảng
+    // thân bát (kèm cả viền miệng vàng) dán lên chính nó, hiện thành một ô chữ nhật.
+    //
+    // Thay vào đó, làm mờ mạnh ảnh (bán kính lớn hơn nhiều bề rộng nét vẽ, nhỏ hơn
+    // nhiều thang gradient ánh sáng) để được "màu men ngay quanh đây". Gradient mượt
+    // và gân sọc dọc thân bị triệt; chỉ nét vẽ tần số cao còn lệch tham chiếu.
+    const refRadius = Math.max(10, Math.round(Math.min(objW, objH) * 0.05));
+    const refCanvas = document.createElement('canvas');
+    refCanvas.width = width;
+    refCanvas.height = height;
+    const refCtx = refCanvas.getContext('2d', { willReadFrequently: true });
+    const refImage = refCtx.createImageData(width, height);
+    const refPixels = refImage.data;
+    for (let i = 0, p = 0; i < width * height; i++, p += 4) {
+      refPixels[p + 3] = 255;
+      if (objectMask[i] === 1) {
+        refPixels[p] = data[p];
+        refPixels[p + 1] = data[p + 1];
+        refPixels[p + 2] = data[p + 2];
+      } else {
+        // Ngoài thân: tô bằng màu men để blur không kéo màu nền trắng vào, nếu
+        // không mép silhouette sẽ bị coi là hoa văn.
+        refPixels[p] = avgBodyR;
+        refPixels[p + 1] = avgBodyG;
+        refPixels[p + 2] = avgBodyB;
+      }
+    }
+    refCtx.putImageData(refImage, 0, 0);
+
+    // Blur một lượt qua canvas (nhanh, có sẵn). Kết quả này còn bị chính nét vẽ
+    // làm nhiễm: vệt cành nâu rộng vài chục pixel vẫn kéo màu tham chiếu về phía
+    // nó, nên hai bên nét vẫn "khớp" tham chiếu và bị cắt vào decal thành mảng
+    // men be. Vì vậy làm thêm một lượt robust (xem dưới).
+    const blurredCanvas = document.createElement('canvas');
+    blurredCanvas.width = width;
+    blurredCanvas.height = height;
+    const blurredCtx = blurredCanvas.getContext('2d', { willReadFrequently: true });
+    blurredCtx.filter = `blur(${refRadius}px)`;
+    blurredCtx.drawImage(refCanvas, 0, 0);
+    const firstPassRef = blurredCtx.getImageData(0, 0, width, height).data;
+
+    // Lượt 2: pixel nào lệch lượt-1 quá nhiều thì coi là NÉT VẼ và thay bằng giá
+    // trị tham chiếu trước khi blur lại. Nhờ vậy nét vẽ không còn tự kéo tham
+    // chiếu về phía mình, và vùng men quanh nét giữ đúng màu men.
+    const ROBUST_OUTLIER = 34;
+    const robustCanvas = document.createElement('canvas');
+    robustCanvas.width = width;
+    robustCanvas.height = height;
+    const robustCtx = robustCanvas.getContext('2d', { willReadFrequently: true });
+    const robustImage = robustCtx.createImageData(width, height);
+    const robustPixels = robustImage.data;
+    for (let i = 0, p = 0; i < width * height; i++, p += 4) {
+      const refR = firstPassRef[p], refG = firstPassRef[p + 1], refB = firstPassRef[p + 2];
+      const dev = Math.sqrt(
+        Math.pow(data[p] - refR, 2) + Math.pow(data[p + 1] - refG, 2) + Math.pow(data[p + 2] - refB, 2)
+      );
+      const insideBody = objectMask[i] === 1;
+      robustPixels[p + 3] = 255;
+      if (!insideBody) {
+        // Ngoài thân phải là MÀU MEN, không phải màu nền trắng: nếu chép nền vào,
+        // blur kéo trắng ra sát mép và chính đường silhouette bị nhận là nét vẽ —
+        // decal hiện thành đường viền mảnh chạy quanh thân.
+        robustPixels[p] = avgBodyR;
+        robustPixels[p + 1] = avgBodyG;
+        robustPixels[p + 2] = avgBodyB;
+      } else if (dev > ROBUST_OUTLIER) {
+        robustPixels[p] = refR;
+        robustPixels[p + 1] = refG;
+        robustPixels[p + 2] = refB;
+      } else {
+        robustPixels[p] = data[p];
+        robustPixels[p + 1] = data[p + 1];
+        robustPixels[p + 2] = data[p + 2];
+      }
+    }
+    robustCtx.putImageData(robustImage, 0, 0);
+
+    const robustBlurred = document.createElement('canvas');
+    robustBlurred.width = width;
+    robustBlurred.height = height;
+    const robustBlurredCtx = robustBlurred.getContext('2d', { willReadFrequently: true });
+    robustBlurredCtx.filter = `blur(${refRadius}px)`;
+    robustBlurredCtx.drawImage(robustCanvas, 0, 0);
+    const localRef = robustBlurredCtx.getImageData(0, 0, width, height).data;
+
+    // 3a-2. "Độ lệch nét vẽ" so với men quanh pixel.
+    //
+    // Vì tham chiếu đã là men LÀM MỜ cục bộ, một gradient đổ bóng mượt được tham
+    // chiếu bám theo nên lệch rất ít; nét vẽ mảnh thì lệch lại rõ. Đo cả khoảng
+    // cách màu tuyệt đối lẫn độ lệch sáng tương đối (để bắt nét chỉ khác độ sáng
+    // như chữ vàng trên men đen, viền mực trên men trắng).
+    // Ngưỡng chọn trên thang "khoảng cách tới men quanh pixel":
+    //   bát men trắng có vẽ hoa đào : p50 ≈ 14, p90 ≈ 51
+    //   bình phủ kín hoa cẩm tú cầu: p50 ≈ 49, p90 ≈ 113
+    //   bát men trắng trơn          : p50 ≈ 11, p90 ≈ 35 (chỉ mép/miệng)
+    // Ảnh men trơn có hoa văn rời nằm dưới 30% pixel; ảnh phủ kín trên 75%.
+    // Một ngưỡng duy nhất cho cả phát hiện lẫn raster. Từng thử nâng riêng ngưỡng
+    // raster để bỏ mảng men be lọt vào decal, nhưng làm vậy cắt luôn nét nhạt thật
+    // (hoa đào hồng phấn trên bát men trắng, chữ "Legend" vàng trên men đen). Mảng
+    // be đó có nguyên nhân khác — tham chiếu men bị chính nét vẽ làm nhiễm và mép
+    // silhouette anti-alias bị nhận là nét — nên nay xử lý ở đúng chỗ đó (blur
+    // robust + mask ăn mòn), không hạ chất lượng nét.
+    const STROKE_MIN = 26;
+
+    // Nét vẽ không nhất thiết phải khác màu: chữ vàng trên men đen, viền mực trên
+    // men trắng chỉ khác độ sáng. Nhưng vì tham chiếu đã là men LÀM MỜ cục bộ, một
+    // gradient đổ bóng mượt sẽ được tham chiếu bám theo, còn nét mảnh thì lệch lại.
+    // Nên độ lệch sáng TƯƠNG ĐỐI so với tham chiếu cũng là dấu hiệu nét vẽ.
+    const strokeScore = (r, g, b, refR, refG, refB) => {
+      const lum = r * 0.299 + g * 0.587 + b * 0.114;
+      const refLum = refR * 0.299 + refG * 0.587 + refB * 0.114;
+      const relLum = Math.abs(lum - refLum) / Math.max(1, refLum);
+      const colorDist = Math.sqrt(
+        Math.pow(r - refR, 2) +
+        Math.pow(g - refG, 2) +
+        Math.pow(b - refB, 2)
+      );
+      return Math.max(colorDist, relLum * 90);
+    };
     
     // Đặt tên men thích ứng với sắc độ nhận diện được
     let detectedGlazeName = 'Men Sứ Trắng Ngà Bát Tràng';
@@ -213,6 +367,12 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     let mMinX = width, mMaxX = 0, mMinY = height, mMaxY = 0;
     let motifPixelCount = 0;
     const motifMask = new Uint8Array(width * height);
+    // Viền miệng đã được lớp men vẽ sẵn theo `rimStyle`. Trong ảnh chụp, vành
+    // miệng là một elip nên dải màu da lươn/chỉ vàng nằm VẮT NGANG giữa thân ảnh
+    // (bát-002: 12% số pixel decal là màu viền). Bóc nó ra rồi dán lên thân tròn
+    // xoay sẽ thành một vệt vàng ngang vô nghĩa. Chỉ loại khi ảnh THẬT SỰ có viền
+    // — nếu `rimStyle` là 'none' thì tông nâu/vàng đó là hoa văn, phải giữ.
+    const excludeRimTone = detectedRimStyle !== 'none';
 
     for (let y = mStartY; y < mEndY; y++) {
       for (let x = mStartX; x < mEndX; x++) {
@@ -225,15 +385,29 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
         if (a > 100) {
           // Bỏ qua pixel lóa sáng (đèn studio / hạt lóa) — R>245, G>245, B>240
           if (r > 245 && g > 245 && b > 240) continue;
-          // Tính khoảng cách màu sắc Euclidean so với men nền
-          const colorDist = Math.sqrt(
-            Math.pow(r - avgBodyR, 2) +
-            Math.pow(g - avgBodyG, 2) +
-            Math.pow(b - avgBodyB, 2)
-          );
+          // So với men NGAY QUANH pixel này, không phải men trung bình cả phôi.
+          const refR = localRef[idx];
+          const refG = localRef[idx + 1];
+          const refB = localRef[idx + 2];
 
-          // Nếu lệch màu đáng kể so với men nền (các nét vẽ cành, nụ hoa đào, lá xanh)
-          if (colorDist > 26) {
+          // Bóng đổ và lòng miệng tối cũng "lệch màu men" rất nhiều. Nét vẽ thì
+          // khác ở chỗ vẫn sáng như men; chỉ chỗ tối hơn hẳn mới là bóng.
+          const lum = r * 0.299 + g * 0.587 + b * 0.114;
+          const refLum = refR * 0.299 + refG * 0.587 + refB * 0.114;
+          const isShadow = lum < refLum * 0.55;
+          // Lòng miệng nhìn thấy qua vành (cốc/bát chụp hơi cao) là vùng SÁNG và
+          // gần như KHÔNG màu — men trắng của mặt trong. Nó nằm trong silhouette
+          // nên lọt vào decal và dán lên thân thành mảng trắng lơ lửng. Nét vẽ thật
+          // khác ở chỗ có màu (hoa hồng, cành nâu, chữ vàng) hoặc TỐI hơn men.
+          // Nên loại pixel vừa sáng hơn hẳn tham chiếu vừa gần như vô sắc.
+          const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+          const isInteriorHighlight = chroma < 14 && lum > refLum * 1.15;
+          const stroke = strokeScore(r, g, b, refR, refG, refB);
+
+          // Nét vẽ: lệch sắc độ rõ rệt (hoa hồng, lá xanh, cành nâu) hoặc lệch
+          // sáng tương đối (chữ vàng trên men đen, viền mực trên men trắng). Men
+          // chỉ sáng/tối theo ánh sáng thì tham chiếu bám theo, lệch rất ít.
+          if (!isShadow && stroke > STROKE_MIN) {
             motifMask[y * width + x] = 1;
             motifPixelCount++;
             if (x < mMinX) mMinX = x;
@@ -304,11 +478,18 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     }
 
     let isolatedDecalDataUrl = null;
-    let hasDetectedMotif = false;
+    // Quyết định đo trên mask NÉT VẼ THÔ (chưa trừ viền miệng). Các con số đã đo
+    // trên 24 ảnh mẫu — 0.55 motif rời / 0.62 phủ kín — đều tính theo mask này.
+    // Viền miệng chỉ bị bỏ ở bước RASTER decal bên dưới, không tham gia quyết định.
+    const motif = decideDecalMotif({
+      motifPixelCount,
+      spanW: mMinX < mMaxX ? mMaxX - mMinX + 1 : 0,
+      spanH: mMinY < mMaxY ? mMaxY - mMinY + 1 : 0,
+    });
+    const { decalFill, isWholeSurfaceMotif } = motif;
+    const hasDetectedMotif = motif.hasMotif;
 
-    // Nếu tìm thấy cụm hoa văn vẽ tay thực sự (số pixel đủ lớn)
-    if (motifPixelCount >= 45 && mMinX < mMaxX && mMinY < mMaxY) {
-      hasDetectedMotif = true;
+    if (hasDetectedMotif) {
       // Safe padding 20px mỗi cạnh (theo chuẩn đầu ra)
       const pad = 20;
       const cropX = Math.max(0, mMinX - pad);
@@ -335,22 +516,37 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
           const b = data[srcIdx + 2];
           const a = data[srcIdx + 3];
 
-          const colorDist = Math.sqrt(
-            Math.pow(r - avgBodyR, 2) +
-            Math.pow(g - avgBodyG, 2) +
-            Math.pow(b - avgBodyB, 2)
-          );
+          // Vẫn so với men cục bộ: vùng đổ bóng mượt không bị coi là hoa văn.
+          const refR = localRef[srcIdx];
+          const refG = localRef[srcIdx + 1];
+          const refB = localRef[srcIdx + 2];
+          const stroke = strokeScore(r, g, b, refR, refG, refB);
 
           // Ngoài thân gốm ⇒ luôn trong suốt, kể cả khi lọt vào crop box.
-          const insideBody = objectMask[srcY * width + srcX] === 1;
-          if (insideBody && (motifMask[srcY * width + srcX] === 1 || colorDist > 24)) {
-            // Giữ nguyên pixel nét vẽ của hoa văn
+          const insideBody = interiorMask[srcY * width + srcX] === 1;
+          const srcLum = r * 0.299 + g * 0.587 + b * 0.114;
+          const refLum = refR * 0.299 + refG * 0.587 + refB * 0.114;
+          // Nét vẽ là ẢNH THẬT: luôn giữ nguyên RGB, chỉ quyết định giữ hay bỏ bằng
+          // alpha. Trước đây alpha tăng dần theo độ lệch màu, nên nét nhạt (hoa đào
+          // hồng phấn) chỉ được alpha ~40-60 và hòa lẫn vào men thành vệt mờ.
+          // Viền miệng đã được lớp men vẽ sẵn theo `rimStyle`, nên không đưa vào
+          // decal: trong ảnh chụp vành miệng là elip nên dải viền nằm vắt ngang
+          // thân ảnh, dán lên thân tròn xoay sẽ thành một vệt ngang vô nghĩa.
+          // Quyết định `decideDecalMotif` vẫn đo trên mask thô (số đo 24 ảnh mẫu
+          // tính theo mask thô), chỉ bước raster này mới bỏ viền.
+          const isRimPixel = excludeRimTone && isRimTone(r, g, b).rim;
+          // Lòng miệng nhìn qua vành là vùng SÁNG, gần như vô sắc (men trắng mặt
+          // trong). Nó nằm trong silhouette nên nằm trong crop box, và sẽ dán lên
+          // thân thành mảng trắng. Nét vẽ thật có màu, hoặc tối hơn men.
+          const chroma = Math.max(r, g, b) - Math.min(r, g, b);
+          const isInteriorHighlight = chroma < 14 && srcLum > refLum * 1.15;
+          if (insideBody && !isRimPixel && !isInteriorHighlight && srcLum >= refLum * 0.55
+              && motifMask[srcY * width + srcX] === 1) {
             mData[dstIdx] = r;
             mData[dstIdx + 1] = g;
             mData[dstIdx + 2] = b;
-            // Làm mịn biên viền (Anti-aliasing feathering)
-            const edgeAlpha = Math.min(255, Math.round(((colorDist - 20) / 18) * 255));
-            mData[dstIdx + 3] = Math.min(a, edgeAlpha);
+            // Đục hoàn toàn; phần làm mềm biên do blur alpha ở bước sau đảm nhận.
+            mData[dstIdx + 3] = 255;
           } else {
             // Edge bleed: nếu pixel này là biên (alpha > 0) nhưng không phải motif,
             // lan truyền RGB từ pixel motif gần nhất để tránh viền đen (0,0,0)
@@ -388,44 +584,67 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
 
       mCtx.putImageData(mImgData, 0, 0);
 
-      // Gaussian Feathering 2px ở rìa ngoài cùng của motif canvas
+      // Làm mềm rìa decal đúng cách: blur trên RGB ĐÃ NHÂN ALPHA (premultiplied)
+      // rồi chia lại cho alpha.
+      //
+      // Bản cũ chỉ blur kênh alpha và giữ nguyên RGB, nên pixel rìa có alpha mờ
+      // nhưng RGB vẫn là (0,0,0) của vùng trong suốt ⇒ decal hiện viền/đốm ĐEN.
+      // Premultiply khiến pixel trong suốt không góp màu vào rìa, chia lại thì
+      // rìa mờ mang đúng màu nét vẽ.
       const imgData = mCtx.getImageData(0, 0, cropW, cropH);
       const d = imgData.data;
-      const tmp = new Uint8ClampedArray(d.length);
+      const gauss = [0.25, 0.5, 0.25];
 
-      // Kernel Gaussian 5-tap (sigma≈1.0): [0.227, 0.194, 0.194, 0.194, 0.194] x [0.227, 0.194] x [0.227, 0.194]
-      // Simplified 1D separable pass: blur alpha channel only (preserve RGB)
-      const kernel3 = [0.227027, 0.194456, 0.194456]; // outer taps truncated for 3-tap
-      const gauss3 = [0.333, 0.333, 0.333]; // simpler approximation for 2px radius
-
-      // Horizontal blur (alpha only)
-      for (let row = 0; row < cropH; row++) {
-        for (let col = 0; col < cropW; col++) {
-          const i = (row * cropW + col) * 4;
-          let a = 0;
-          for (let tap = -1; tap <= 1; tap++) {
-            const tc = Math.max(0, Math.min(cropW - 1, col + tap));
-            a += d[(row * cropW + tc) * 4 + 3] * gauss3[tap + 1];
-          }
-          tmp[i + 3] = a;
-        }
-      }
-      // Vertical blur (alpha only)
-      const tmp2 = new Uint8ClampedArray(d.length);
-      for (let row = 0; row < cropH; row++) {
-        for (let col = 0; col < cropW; col++) {
-          const i = (row * cropW + col) * 4;
-          let a = 0;
-          for (let tap = -1; tap <= 1; tap++) {
-            const tr = Math.max(0, Math.min(cropH - 1, row + tap));
-            a += tmp[(tr * cropW + col) * 4 + 3] * gauss3[tap + 1];
-          }
-          tmp2[i + 3] = a;
-        }
-      }
-      // Merge blurred alpha back
+      // Premultiply
       for (let i = 0; i < d.length; i += 4) {
-        d[i + 3] = tmp2[i + 3];
+        const alpha = d[i + 3] / 255;
+        d[i] *= alpha;
+        d[i + 1] *= alpha;
+        d[i + 2] *= alpha;
+      }
+
+      // Horizontal pass (RGBA)
+      const tmp = new Float32Array(d.length);
+      for (let row = 0; row < cropH; row++) {
+        for (let col = 0; col < cropW; col++) {
+          const i = (row * cropW + col) * 4;
+          for (let ch = 0; ch < 4; ch++) {
+            let sum = 0;
+            for (let tap = -1; tap <= 1; tap++) {
+              const tc = Math.max(0, Math.min(cropW - 1, col + tap));
+              sum += d[(row * cropW + tc) * 4 + ch] * gauss[tap + 1];
+            }
+            tmp[i + ch] = sum;
+          }
+        }
+      }
+      // Vertical pass (RGBA)
+      const tmp2 = new Float32Array(d.length);
+      for (let row = 0; row < cropH; row++) {
+        for (let col = 0; col < cropW; col++) {
+          const i = (row * cropW + col) * 4;
+          for (let ch = 0; ch < 4; ch++) {
+            let sum = 0;
+            for (let tap = -1; tap <= 1; tap++) {
+              const tr = Math.max(0, Math.min(cropH - 1, row + tap));
+              sum += tmp[(tr * cropW + col) * 4 + ch] * gauss[tap + 1];
+            }
+            tmp2[i + ch] = sum;
+          }
+        }
+      }
+      // Unpremultiply
+      for (let i = 0; i < d.length; i += 4) {
+        const a = tmp2[i + 3];
+        if (a <= 0.5) {
+          d[i] = 0; d[i + 1] = 0; d[i + 2] = 0; d[i + 3] = 0;
+          continue;
+        }
+        const inv = 255 / a;
+        d[i] = Math.min(255, Math.round(tmp2[i] * inv));
+        d[i + 1] = Math.min(255, Math.round(tmp2[i + 1] * inv));
+        d[i + 2] = Math.min(255, Math.round(tmp2[i + 2] * inv));
+        d[i + 3] = Math.min(255, Math.round(a));
       }
       mCtx.putImageData(imgData, 0, 0);
 
@@ -445,12 +664,18 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
       patternImage: isolatedDecalDataUrl,
       specimenStats: {
         motifPixelCount,
+        bodyPixelCount,
+        motifCoverageOfBody: Number((motifPixelCount / Math.max(1, bodyPixelCount)).toFixed(3)),
+        decalFill: Number(decalFill.toFixed(3)),
+        isWholeSurfaceMotif,
         rimPixelCount: rimPixels.length,
         boundingBox: { minX, maxX, minY, maxY, w: objW, h: objH },
       },
       summary: hasDetectedMotif
         ? `Đã tự động đọc ảnh mẫu: Nhận diện ${detectedGlazeName}, bóc tách hoa văn vẽ tay trong suốt và áp dụng viền miệng ${detectedRimStyle === 'gold' ? 'chỉ vàng' : 'nâu da lươn'}.`
-        : `Đã tự động đọc ảnh mẫu: Nhận diện ${detectedGlazeName} với viền miệng ${detectedRimStyle === 'none' ? 'mộc' : 'caramel da lươn'}.`,
+        : (isWholeSurfaceMotif
+          ? `Đã tự động đọc ảnh mẫu: Nhận diện ${detectedGlazeName} phủ kín hoa văn trên toàn thân. Hoa văn phủ kín không tách thành đề can rời được, nên mô hình giữ đúng dáng và màu men — bạn thêm hoa văn ở bảng bên phải nếu muốn.`
+          : `Đã tự động đọc ảnh mẫu: Nhận diện ${detectedGlazeName} với viền miệng ${detectedRimStyle === 'none' ? 'mộc' : 'caramel da lươn'}.`),
     };
   } catch (err) {
     console.error('Lỗi khi phân tích tiêu bản gốm:', err);
