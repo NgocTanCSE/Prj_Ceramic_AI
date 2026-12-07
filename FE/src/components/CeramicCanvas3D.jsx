@@ -10,6 +10,7 @@ import {
 import { createCeramicGeometry, createMugHandleGeometry } from '../utils/orthographicRenderer';
 import { renderFidelityScore } from '../utils/renderFidelity';
 import { createRadialShadowCanvas, createContactShadowCanvas } from '../utils/shadowCanvas';
+import { attachCeramicDecals } from '../utils/ceramicDecals';
 import { useDesign } from '../contexts/DesignContext';
 
 const STUDIO_BG = { r: 0xf4, g: 0xf1, b: 0xea };
@@ -707,77 +708,32 @@ export default function CeramicCanvas3D({
 
     const profile = buildProfile();
     const surface = computeGlazeSurface(glazeRoughness);
-    const decals = createDecalCanvases({
-      glazeColor,
-      glazeName,
-      pattern: patternRef.current,
-      patternImage: patternImageRef.current,
-      patternTransform: patternTransformRef.current,
-      rimStyle,
-      customText: customTextRef.current,
-      textTransform: textTransformRef.current,
-      modelType,
-      width: 1024,
-      height: 1024,
-      latheProfile: profile,
-      onImageLoaded: (img) => {
-        if (patternImageRef.current) imageCache.set(patternImageRef.current, img);
-        rebuildDecals();
+    // Dùng chung một cơ chế dán decal với đường dựng 6 góc trực giao, để cả hai
+    // không lệch nhau (trước đây ảnh 6 góc cuộn nguyên tấm ảnh quanh thân).
+    const meshes = attachCeramicDecals(
+      body,
+      {
+        glazeColor,
+        glazeName,
+        pattern: patternRef.current,
+        patternImage: patternImageRef.current,
+        patternTransform: patternTransformRef.current,
+        rimStyle,
+        customText: customTextRef.current,
+        textTransform: textTransformRef.current,
+        modelType,
+        width: 1024,
+        height: 1024,
+        latheProfile: profile,
+        surface,
+        onImageLoaded: (img) => {
+          if (patternImageRef.current) imageCache.set(patternImageRef.current, img);
+          rebuildDecals();
+        },
       },
-    });
-
-    for (const decal of decals) {
-      const placement = computeDecalPlacement(
-        modelType, profile, decal.cx, decal.cy, 1024, 1024, decal.footprintW, decal.footprintH
-      );
-      const position = new THREE.Vector3(
-        placement.position[0],
-        placement.position[1] + shiftYRef.current,
-        placement.position[2]
-      );
-      position.addScaledVector(
-        new THREE.Vector3(placement.normal[0], placement.normal[1], placement.normal[2]),
-        DECAL_NUDGE
-      );
-      const orientation = new THREE.Quaternion().setFromUnitVectors(
-        new THREE.Vector3(0, 0, 1),
-        new THREE.Vector3(placement.normal[0], placement.normal[1], placement.normal[2])
-      );
-      const size = new THREE.Vector3(placement.size[0], placement.size[1], placement.size[2]);
-
-      let geometry;
-      try {
-        geometry = new DecalGeometry(body, position, orientation, size);
-      } catch (err) {
-        continue;
-      }
-      if (!geometry.attributes.position || geometry.attributes.position.count === 0) continue;
-
-      const texture = new THREE.CanvasTexture(decal.canvas);
-      texture.wrapS = THREE.ClampToEdgeWrapping;
-      texture.wrapT = THREE.ClampToEdgeWrapping;
-
-      const material = new THREE.MeshPhysicalMaterial({
-        color: new THREE.Color(0xffffff),
-        map: texture,
-        transparent: true,
-        depthWrite: false,
-        depthTest: true,
-        polygonOffset: true,
-        polygonOffsetFactor: -1,
-        polygonOffsetUnits: -1,
-        side: THREE.DoubleSide,
-        roughness: surface.roughness,
-        metalness: 0.05,
-        clearcoat: surface.clearcoat,
-        clearcoatRoughness: surface.clearcoatRoughness,
-        envMapIntensity: surface.envMapIntensity,
-      });
-
-      const mesh = new THREE.Mesh(geometry, material);
-      body.add(mesh);
-      decalMeshesRef.current.push(mesh);
-    }
+      { shiftY: shiftYRef.current }
+    );
+    decalMeshesRef.current.push(...meshes);
   }, [clearDecals, currentDecalSignature, glazeColor, glazeRoughness, glazeName, rimStyle, modelType, customLathePoints]);
 
   const rebuildDecalsRef = useRef(rebuildDecals);

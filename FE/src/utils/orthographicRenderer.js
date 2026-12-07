@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { createCeramicTexture, createCeramicTextureCanvas } from './ceramicTextureGenerator.js';
+import { attachCeramicDecals } from './ceramicDecals.js';
 import {
   PROFILE_SPEC,
   buildLatheProfile,
@@ -269,13 +270,15 @@ export function generateOrthographicViews(
 
   const scene = new THREE.Scene();
 
-  // Texture men gốm và hoa văn dùng chung chuẩn 1:1 với Bàn Xoay 3D
+  // Lớp men TRƠN: họa tiết và chữ được dán riêng bằng decal bên dưới, giống hệt
+  // Bàn Xoay 3D. Trước đây họa tiết được vẽ vào texture rồi cuộn quanh trục, nên
+  // nguyên tấm ảnh (cả nền và bóng đổ) bị dán quanh miệng và hiện thành mảng đen.
   const glazeTexture = createCeramicTexture({
     glazeColor,
     glazeName,
-    pattern,
-    patternImage,
-    customText,
+    pattern: 'none',
+    patternImage: null,
+    customText: '',
     modelType,
     rimStyle,
     width: 1024,
@@ -297,6 +300,26 @@ export function generateOrthographicViews(
   const geometry = createCeramicGeometry(modelType, lathePoints);
   const mesh = new THREE.Mesh(geometry, material);
   scene.add(mesh);
+
+  // Họa tiết + chữ: cùng cơ chế decal với Bàn Xoay 3D.
+  const decalMeshes = attachCeramicDecals(mesh, {
+    glazeColor,
+    glazeName,
+    pattern,
+    patternImage,
+    customText,
+    rimStyle,
+    modelType,
+    width: 1024,
+    height: 1024,
+    latheProfile: lathePoints,
+    surface: {
+      roughness: glazeRoughness,
+      clearcoat: 0.2,
+      clearcoatRoughness: 0.2,
+      envMapIntensity: 0.1,
+    },
+  });
 
   // Đối với cốc (mug): thêm quai cầm 3D dáng chữ C chuẩn tỷ lệ 1:1 theo tiêu bản
   let handleMesh = null;
@@ -430,6 +453,16 @@ export function generateOrthographicViews(
       previewImg: renderer.domElement.toDataURL('image/png'),
     };
   });
+
+  for (const decalMesh of decalMeshes) {
+    if (!decalMesh.parent) continue;
+    decalMesh.parent.remove(decalMesh);
+    if (decalMesh.geometry) decalMesh.geometry.dispose();
+    if (decalMesh.material) {
+      if (decalMesh.material.map) decalMesh.material.map.dispose();
+      decalMesh.material.dispose();
+    }
+  }
 
   geometry.dispose();
   if (handleMesh) {
