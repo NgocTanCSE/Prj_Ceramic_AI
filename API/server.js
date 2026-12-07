@@ -120,6 +120,15 @@ const ceramicKnowledge = {
   ]
 };
 
+const AI_ENDPOINTS = [
+  'POST /api/ai/chat',
+  'POST /api/ai/prompt-to-3d',
+  'POST /api/ai/image-to-3d',
+  'POST /api/ai/concept-6views',
+  'POST /api/ai/clean-and-deconstruct',
+  'POST /api/ai/feasibility',
+];
+
 // Health Check
 app.get('/api/health', (req, res) => {
   const backend = getAiBackendStatus();
@@ -129,12 +138,12 @@ app.get('/api/health', (req, res) => {
     version: '1.0.0',
     capabilities: ['chat-advisor', 'concept-6views', 'feasibility-check', 'texture-generator'],
     aiBackend: backend,
+    aiEndpoints: AI_ENDPOINTS,
     timestamp: new Date().toISOString()
   });
 });
 
-// 1. AI Chatbot Advisor (Trợ lý Nghệ Nhân Làng Gốm)
-//    Cloudflare LLaMA (primary) → rule engine fallback
+// 1. AI Chatbot Advisor — Cloudflare → rule engine
 app.post('/api/ai/chat', async (req, res) => {
   try {
     const { message, history } = req.body;
@@ -174,7 +183,7 @@ app.post('/api/ai/chat', async (req, res) => {
   }
 });
 
-// 1b. AI Co-Creator: Prompt to 3D Concept (Cloudflare LLaMA → rule-engine fallback)
+// 1b. Prompt → 3D concept (Cloudflare → rule engine)
 app.post('/api/ai/prompt-to-3d', async (req, res) => {
   try {
     const { prompt } = req.body;
@@ -188,7 +197,7 @@ app.post('/api/ai/prompt-to-3d', async (req, res) => {
   }
 });
 
-// 1c. AI Co-Creator: Image to 3D Concept (Cloudflare LLaMA Vision → rule-engine fallback)
+// 1c. Image → 3D concept (Cloudflare vision → rule engine)
 app.post('/api/ai/image-to-3d', async (req, res) => {
   try {
     const { imageBase64, prompt } = req.body;
@@ -425,10 +434,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
     } catch (_) {}
     const hexColor = '#' + [dominantColor.r, dominantColor.g, dominantColor.b].map((x) => x.toString(16).padStart(2, '0')).join('');
 
-    // 2. TẠO 6 MẶT TRỰC GIAO THỰC THỰ THỰC TẾ (DISTINCT 6-VIEWS)
-    // 2. TẠO 6 MẶT TRỰC GIAO CHUẨN XÁC ĐỒNG NHẤT NỀN STUDIO #F8F7F4
-    // Thuật toán: Tách biệt hoàn toàn vùng vật thể và vùng nền Studio.
-    // Tất cả 6 góc nhìn BẮT BUỘC có cùng nền Studio #F8F7F4 sạch sẽ, tuyệt đối không bị lem cột xám hay quầng đen.
+    // 2. Render 6 orthographic views on a uniform #F8F7F4 studio background
     const bgR = 248, bgG = 247, bgB = 244;
     const NORM = 750;
 
@@ -502,8 +508,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
       ({ mask: isObject, minX, maxX, minY, maxY, cx, objW, objH } = b2);
     }
 
-    // 2.1 TRÍCH XUẤT ĐƯỜNG BIÊN 3D TRÒN XOAY TỪ ẢNH 2D (2D Silhouette to 3D Lathe Geometry)
-    // Phase 2: tăng mẫu 24→60 + làm mượt Douglas-Peucker để giảm "đường tiết diện vỡ"
+    // 2.1 Extract the 2D silhouette → 3D lathe profile
     const numSamples = 60;
     const outerCurveRaw = [];
     for (let i = 0; i <= numSamples; i++) {
@@ -529,10 +534,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
       const normR = Number(((halfWidth / objH) * 1.5).toFixed(3));
       outerCurveRaw.push({ r: Math.max(0.08, normR), y: normY });
     }
-    // Douglas-Peucker 1D simplification trên đường cong bán kính theo chiều cao Y
-    // FIX (bug 3 — lồi lõm răng cưa): Áp dụng Median Filter + Moving Average (Gaussian) 
-    // trước Douglas-Peucker để loại bỏ nhiễu từ bóng đổ và họa tiết hoa văn/xương cá
-    // gây ra các điểm bán kính nhọn đột ngột → khi quay 360° thành các vòng lồi lõm.
+    // Smooth the radius curve (median + gaussian) before Douglas-Peucker
 
     // 1. Median filter (kernel=5) — loại bỏ outlier pixel do bóng/họa tiết
     const medianFilter5 = (arr) => {
@@ -593,8 +595,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
     };
     const outerCurve = douglasPeucker(outerCurveFiltered, 0.012);
 
-    // FIX (bug 3): Catmull-Rom re-interpolation — resample đều theo Y để đảm bảo
-    // C² continuity (biên độ thay đổi bán kính liên tục, không giật cục bộ).
+    // Catmull-Rom re-interpolation for a C²-continuous profile
     const catmullRomInterp = (pts, targetCount = 16) => {
       if (pts.length < 3) return pts.slice();
       // Sắp xếp theo Y tăng dần (từ foot → rim)
@@ -642,9 +643,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
       }
     }
 
-    // Đối với dáng bát (bowl) hoặc đĩa (plate):
-    // Miệng bát luôn là điểm rộng nhất. Mọi điểm phía trên maxRIdx trong ảnh 2D là viền sau elip,
-    // do đó chỉ lấy thân ngoài từ chân (i=0) lên đến miệng (i=maxRIdx)
+    // Bowl/plate: keep only foot → widest point (above it is the far rim ellipse)
     const activeCurve = (modelType === 'bowl' || modelType === 'plate') && maxRIdx >= 4
       ? outerCurve.slice(0, maxRIdx + 1)
       : outerCurve;
@@ -741,7 +740,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
       lathePoints.push({ x: 0, y: Number((scaledCurve[0].y + 0.15).toFixed(3)) });
     }
 
-    // Hàm tạo nền Studio sạch phẳng #F8F7F4 (248, 247, 244)
+    // Flat studio background #F8F7F4
     const createCleanStudioBuf = () => {
       const buf = Buffer.alloc(totalPx * 4);
       for (let i = 0; i < totalPx; i++) {
@@ -753,9 +752,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
       return buf;
     };
 
-    // Render VIEW-03/04 (Left/Right Profile) as TRUE side silhouettes dựng từ đường tiết diện lathe.
-    // Vì đây là góc nhìn phía bên của khối trục (không phải copy ảnh chính diện), nên thậm chí vật thể
-    // đối xứng cũng cho left profile != front photo → back != right luôn đúng.
+    // VIEW-03/04: true side silhouettes built from the lathe profile
     const PROF_N = NORM;
     const profBg = Buffer.alloc(PROF_N * PROF_N * 4);
     for (let i = 0; i < PROF_N * PROF_N; i++) {
@@ -791,12 +788,10 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
     const leftProfileBuf = await sharp(profBg, { raw: { width: PROF_N, height: PROF_N, channels: 4 } }).png().toBuffer();
     const rightProfileBuf = await sharp(leftProfileBuf).flop().png().toBuffer();
 
-    // ── VIEW 01: Chính diện vật thể (Front - Yaw 0°) ──
-    // Giữ nguyên vẹn 100% hình ảnh thực tế chất lượng cao, tuyệt đối không cắt xén vành miệng
+    // VIEW 01: front (Yaw 0°) — unchanged source photo
     const frontBase64 = cleanedBase64;
 
-    // ── VIEW 02: Mặt sau vật thể (Back - Yaw 180°) ──
-    // Đối xứng qua trục thẳng đứng trung tâm:
+    // VIEW 02: back (Yaw 180°) — mirrored around the vertical axis
     const v2Buf = createCleanStudioBuf();
     for (let y = minY; y <= maxY; y++) {
       for (let x = minX; x <= maxX; x++) {
@@ -816,17 +811,13 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
     const backBuffer = await sharp(v2Buf, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
     const backBase64 = `data:image/png;base64,${backBuffer.toString('base64')}`;
 
-    // ── VIEW 03: Sườn trái vật thể (Left Profile - Yaw -90°) ──
-    // Side PROFILE silhouette dựng từ đường tiết diện lathe — khác ảnh chính diện/front,
-    // làm cho left/right luôn khác biệt so với front/back dù vật thể đối xứng.
+    // VIEW 03: left profile (Yaw -90°)
     const leftBase64 = `data:image/png;base64,${leftProfileBuf.toString('base64')}`;
 
-    // ── VIEW 04: Sườn phải vật thể (Right Profile - Yaw +90°) ──
-    // Phase 2 FIX: Right = mirror ngang (flop) thật của Left profile.
-    // Trước đây v4Buf vô tình bỏ qua v3Buf/Back gây lệch; nay right là mirror thật của left.
+    // VIEW 04: right profile (Yaw +90°) — horizontal mirror of left
     const rightBase64 = `data:image/png;base64,${rightProfileBuf.toString('base64')}`;
 
-    // ── VIEW 05: Mặt trên (Top View - Chiếu thẳng đứng vào lòng, +90°) ──
+    // VIEW 05: top (looking down into the interior, +90°)
     const v5Buf = createCleanStudioBuf();
     const rOuter = Math.round(Math.min(w, h) * 0.36);
 
@@ -875,7 +866,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
     const topViewBuffer = await sharp(v5Buf, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
     const topBase64 = `data:image/png;base64,${topViewBuffer.toString('base64')}`;
 
-    // ── VIEW 06: Mặt đáy (Bottom View - Chiếu thẳng đứng từ chân đế, -90°) ──
+    // VIEW 06: bottom (looking up from the foot, -90°)
     const v6Buf = createCleanStudioBuf();
     const rFootOuter = Math.round(rOuter * 0.44);
     const rFootInner = Math.round(rFootOuter * 0.72);
@@ -923,8 +914,7 @@ app.post('/api/ai/clean-and-deconstruct', async (req, res) => {
     const bottomViewBuffer = await sharp(v6Buf, { raw: { width: w, height: h, channels: 4 } }).png().toBuffer();
     const bottomBase64 = `data:image/png;base64,${bottomViewBuffer.toString('base64')}`;
 
-    // 3. Hệ thống 6 góc nhìn trực giao hoàn chỉnh & khác biệt rõ rệt
-    // 3. Hệ thống 6 góc nhìn trực giao chuẩn xác hệ trục vật thể (X=0, Y=0, Z=0)
+    // 3. Assemble the 6 orthographic views (object coordinate system)
     const views = [
       {
         id: 'front',
@@ -1128,10 +1118,6 @@ app.post('/api/ai/feasibility', (req, res) => {
     warnings
   });
 });
-
-// Gradio Spaces proxies (Text→2D FLUX, 2D→3D SF3D/TRELLIS) — Phase 0
-import gradioRouter from './routes/gradio.js';
-app.use('/api/ai/gradio', gradioRouter);
 
 // 404 handler — catch-all for unknown routes
 app.use((req, res) => {

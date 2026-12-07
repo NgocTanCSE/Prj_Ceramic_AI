@@ -14,6 +14,7 @@ COPY API/package*.json API/
 # 2) Install server deps (express/cors/dotenv/sharp) + AI deps (@imgly/background-removal-node).
 #    NOTE: sharp is a *devDependency* of AI but a runtime import of the analyzer, so install
 #    happens BEFORE setting NODE_ENV=production (otherwise npm drops devDeps and sharp is missing).
+#    AI/.npmrc skips the CUDA onnxruntime download (the GPU binary 404s and we only need CPU).
 RUN cd AI && npm install --no-audit --no-fund \
  && cd ../API && npm install --no-audit --no-fund
 

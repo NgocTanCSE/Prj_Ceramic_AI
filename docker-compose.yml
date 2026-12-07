@@ -60,13 +60,7 @@ services:
       - CLOUDFLARE_API_TOKEN=${CLOUDFLARE_API_TOKEN:-}
       - CLOUDFLARE_MODEL=${CLOUDFLARE_MODEL:-@cf/meta/llama-3.1-8b-instruct-fp8}
       - CLOUDFLARE_VISION_MODEL=${CLOUDFLARE_VISION_MODEL:-@cf/meta/llama-3.2-11b-vision-instruct}
-      # No external LLM backend — Cloudflare LLaMA (see CLOUDFLARE_* vars above)
-      - HF_TOKEN=${HF_TOKEN:-}
-      - HF_FLUX_SPACE=${HF_FLUX_SPACE:-black-forest-labs/FLUX.1-schnell}
-      - HF_FLUX_FN=${HF_FLUX_FN:-/infer}
-      - HF_3D_SPACE=${HF_3D_SPACE:-TencentARC/InstantMesh}
-      - HF_SF3D_SPACE=${HF_SF3D_SPACE:-stabilityai/stable-fast-3d}
-      - HF_SF3D_FN=${HF_SF3D_FN:-/run_button}
+      - CLOUDFLARE_TIMEOUT_MS=${CLOUDFLARE_TIMEOUT_MS:-25000}
       - FE_ORIGIN=http://localhost:${PORT_FE:-3000}
     volumes:
       - ./FE:/FE:ro

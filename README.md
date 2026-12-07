@@ -33,14 +33,26 @@ Prj_Ecom_Design/
 │   ├── .dockerignore
 │   └── package.json
 └── API/                  # [3] AI & GENERATIVE ENGINE
-    ├── server.js          # Express, Cloudflare LLaMA primary / Gemini / rule-engine fallback
-    ├── geminiService.js   # Google Gemini backend (backup)
-    ├── cloudflareService.js # Cloudflare Workers AI LLaMA backend (primary)
-    ├── aiService.js       # Adapter: Cloudflare → Gemini → rule engine
+    ├── server.js          # Express: chat, prompt→3D, image→3D, 6-view, clean, feasibility
+    ├── cloudflareService.js # Cloudflare Workers AI (LLaMA + vision) + offline rule engine fallback
+    ├── aiService.js       # Thin adapter: delegates everything to cloudflareService
+    ├── auto_clean_pipeline.js # Background removal / text cleanup (sharp)
     ├── Dockerfile
     ├── .dockerignore
     └── package.json
 ```
+
+### AI backend: Cloudflare Workers AI (primary) + rule-engine offline fallback
+Toàn bộ AI chạy trên **một provider duy nhất là Cloudflare Workers AI**; Gradio Spaces / HuggingFace / Gemini đã bị gỡ bỏ hoàn toàn.
+
+| Thành phần | Vai trò |
+|---|---|
+| `cloudflareService.js` | Gọi Workers AI `/chat/completions` (LLaMA cho chat + prompt→3D, LLaMA vision cho ảnh→3D), timeout `AbortController`, retry 1 lần cho lỗi mạng/5xx, tự chuyển model phụ khi 410/429. Chứa luôn rule-engine gốm sứ để trả lời khi không có key. |
+| `aiService.js` | Adapter mỏng, chỉ export 4 hàm: `chatWithAdvisor`, `promptTo3DConcept`, `imageTo3DConcept`, `getAiBackendStatus`. |
+| `server.js` | Route HTTP + health check trả `aiBackend` và danh sách endpoint AI còn sống. |
+
+**Không có key Cloudflare → toàn bộ chat/3D vẫn chạy bằng rule-engine nội bộ (offline).**
+**Kiến trúc 3 service:** FE (React, cổng 3000) → BE (Express, cổng 5000: catalog/đơn hàng/workshop) + API (Express, cổng 8000: AI engine). FE gọi BE cho nghiệp vụ và gọi thẳng API cho AI.
 
 ### v1.1 — CPU-only no-LLM rule engine (đã triển khai)
 | Thành phần | Nơi | Chức năng |
@@ -52,18 +64,20 @@ Prj_Ecom_Design/
 
 **Lưu ý:** `PYTHON_AI_URL` / Colab GPU layer (Zero123++) đã bị xóa toàn bộ; 6-view + lathe + feasibility chạy **CPU-only**.
 
-### v1.2 — Cloudflare LLaMA AI Backend
+### v1.2 — Cloudflare Workers AI Backend (single AI provider)
 | Thành phần | Nơi | Chức năng |
 |---|---|---|
-| `API/cloudflareService.js` | API | **Cloudflare Workers AI LLaMA** — backend chính: chat, prompt→3D, vision |
-| `API/aiService.js` | API | Adapter: **Cloudflare → rule engine** (Gemini đã bị xóa hoàn toàn) |
-| `API/server.js` | API | Import từ `aiService.js`, health check trả về `aiBackend` |
+| `API/cloudflareService.js` | API | **Cloudflare Workers AI** — provider AI duy nhất: chat (LLaMA), prompt→3D (JSON), ảnh→3D (LLaMA vision), kèm rule-engine offline |
+| `API/aiService.js` | API | Adapter mỏng, chỉ delegate sang `cloudflareService.js` |
+| `API/server.js` | API | Import từ `aiService.js`; `/api/health` trả `aiBackend` + `aiEndpoints` |
 
-- **Model mặc định**: `@cf/meta/llama-3.1-8b-instruct-fp8` (đã thay thế `@cf/meta/llama-3.1-8b-instruct` bị deprecated từ 2026-05-30)
-- **Model dự phòng**: `@cf/meta/llama-3.2-3b-instruct`, `@cf/meta/llama-3.2-1b-instruct` (tự động thử khi primary 410)
+- **Model chính**: `@cf/meta/llama-3.1-8b-instruct-fp8` (thay `@cf/meta/llama-3.1-8b-instruct` đã deprecated từ 2026-05-30)
+- **Model dự phòng**: `@cf/meta/llama-3.2-3b-instruct` → `@cf/meta/llama-3.2-1b-instruct` (tự chuyển khi 410/429)
 - **Vision model**: `@cf/meta/llama-3.2-11b-vision-instruct`
+- **Timeout**: 25s mặc định, đổi qua `CLOUDFLARE_TIMEOUT_MS`; retry 1 lần cho lỗi mạng/5xx, không retry 4xx khác
+- **Endpoint AI đang sống**: `/api/ai/chat`, `/api/ai/prompt-to-3d`, `/api/ai/image-to-3d`, `/api/ai/concept-6views`, `/api/ai/clean-and-deconstruct`, `/api/ai/feasibility`
 
-**Cấu hình:** Thêm `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` vào `.env` rồi `docker compose up -d --build api`. Khi có key, hệ thống tự động dùng LLaMA. Khi không, tự động chuyển sang Gemini (nếu có key) hoặc rule engine dựng sẵn. Không cần khởi động lại nếu chưa có key.
+**Cấu hình:** Thêm `CLOUDFLARE_ACCOUNT_ID` + `CLOUDFLARE_API_TOKEN` vào `.env` rồi `docker compose up -d --build api`. Khi không có key, hệ thống tự động dùng rule-engine nội bộ (offline) — không cần khởi động lại, không cần GPU ngoài.
 
 ---
 
@@ -126,6 +140,9 @@ docker compose logs -f --tail 100
 > 6-view generation now runs **entirely on CPU** via the integrated Node.js rule engine
 > (`Sharp` + silhouette analysis) — no external GPU/Colab tunnel required. Legacy setup
 > preserved (archived) in `AI/README_COLAB_SETUP.md`.
+> The later Gradio / HuggingFace Spaces pipeline (FLUX text→2D, SF3D 2D→3D) has also been
+> **removed**: it was queue/quota-bound and depended on external GPUs. AI now runs only on
+> Cloudflare Workers AI. See `/tasks/plan.md` → "Đã huỷ".
 * Nhập mô tả ý tưởng bằng văn bản (hoặc chọn gợi ý mẫu).
 * Hệ thống phân tích và tạo **6 mặt Vector SVG** (Top, Bottom, Front, Back, Left, Right) với lưới đo đạc chuẩn tỷ lệ 1:1.
 * Phân tích **chỉ số khả thi tạo hình (%)**, cảnh báo độ co ngót đất sét (8-12%) và nguy cơ nứt lò.

@@ -1,38 +1,19 @@
 import dotenv from 'dotenv';
 import sharp from 'sharp';
 import { Buffer } from 'buffer';
+
 dotenv.config();
 
-/**
- * cloudflareService.js — Bộ kết nối Cloudflare Workers AI (LLaMA) cho nền tảng Gốm Sứ Biên Hòa
- *
- * Backend AI: Cloudflare Workers AI (LLaMA) + rule engine fallback.
- * Sử dụng Cloudflare Workers AI với mô hình LLaMA 3.1 để:
- *   1. Chat với Cụ Thành (text chat)
- *   2. Chuyển prompt tự nhiên sang concept 3D (JSON output)
- *   3. Phân tích ảnh chụp sang concept 3D (vision)
- *
- * Fallback: Curated Ceramic Intelligence (rule engine) khi chưa có key Cloudflare.
- *
- * Env vars được mong đợi:
- *   CLOUDFLARE_ACCOUNT_ID  — Account ID của Cloudflare Workers AI
- *   CLOUDFLARE_API_TOKEN   — API token với quyền Workers AI
- *   CLOUDFLARE_MODEL       — @cf/meta/llama-3.3-70b-instruct-fp8-fast (default)
- *   CLOUDFLARE_VISION_MODEL — @cf/meta/llama-3.2-11b-vision-instruct (default)
- */
-
+// Cloudflare Workers AI config (chat + vision). Missing keys → offline rule engine.
 const CF_ACCOUNT_ID = process.env.CLOUDFLARE_ACCOUNT_ID || '';
 const CF_API_TOKEN = process.env.CLOUDFLARE_API_TOKEN || '';
 const CF_MODEL = process.env.CLOUDFLARE_MODEL || '@cf/meta/llama-3.1-8b-instruct-fp8';
-// Fallback models if the primary is deprecated/unavailable (smaller = token-efficient)
-const CF_MODEL_FALLBACKS = [
-  '@cf/meta/llama-3.1-8b-instruct-fp8',
-  '@cf/meta/llama-3.2-3b-instruct',
-  '@cf/meta/llama-3.2-1b-instruct',
-];
-
-// Shared Cloudflare API endpoint (Workers AI /chat/completions)
+const CF_VISION_MODEL = process.env.CLOUDFLARE_VISION_MODEL || '@cf/meta/llama-3.2-11b-vision-instruct';
+const CF_MODEL_FALLBACKS = ['@cf/meta/llama-3.2-3b-instruct', '@cf/meta/llama-3.2-1b-instruct'];
+const CF_TIMEOUT_MS = Number(process.env.CLOUDFLARE_TIMEOUT_MS) || 25000;
 const CF_API_BASE = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/v1/chat/completions`;
+
+const isConfigured = () => Boolean(CF_ACCOUNT_ID && CF_API_TOKEN);
 
 const CERAMIC_CHAT_SYSTEM_PROMPT = `Bạn là Cụ Thành - Nghệ nhân làng gốm Tân Vạn, Biên Hòa (Đồng Nai).
 Bạn xưng hô 'tôi' và gọi khách là 'bạn' hoặc 'bác/cháu' thật thân thương, mộc mẫm, uyên bác mang phong vị miền Nam.
@@ -71,24 +52,87 @@ Trả về JSON với schema sau (đúng field, đúng kiểu, không thêm bớ
   "lathePoints": null
 }`;
 
-/**
- * Gọi Cloudflare Workers AI LLaMA
- * Tự động thử model dự phòng nếu model chính bị deprecated (HTTP 410)
- */
+/** POST /chat/completions with timeout + 1 retry on network error / 5xx. */
+async function postChat(payload) {
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), CF_TIMEOUT_MS);
+    try {
+      const res = await fetch(CF_API_BASE, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${CF_API_TOKEN}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(payload),
+        signal: controller.signal,
+      });
+      if (res.status >= 500 && attempt === 0) {
+        await res.text().catch(() => '');
+        continue;
+      }
+      return res;
+    } catch (err) {
+      if (attempt === 0) continue;
+      const reason = err.name === 'AbortError' ? `timeout ${CF_TIMEOUT_MS}ms` : err.message;
+      console.warn(`[cloudflare] request failed model=${payload.model}: ${reason}`);
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
 
-/**
- * Rút trích JSON từ text trả về bởi LLaMA (có thể có markdown fences, lời giải thích...)
- * Thử 3 cách: JSON.parse thẳng → bỏ ```json fences → regex tìm {…}
- */
+/** Try primary model then fallbacks (410 deprecated / 429 rate-limited → next model). */
+async function callCloudflareLLaMA(messages, options = {}) {
+  if (!isConfigured()) return null;
+
+  const models = [CF_MODEL, ...CF_MODEL_FALLBACKS].filter((m, i, all) => all.indexOf(m) === i);
+
+  for (const model of models) {
+    const payload = {
+      model,
+      messages,
+      temperature: options.temperature ?? 0.7,
+      max_tokens: options.maxTokens ?? 1024,
+    };
+    if (options.json) payload.response_format = { type: 'json_object' };
+
+    const res = await postChat(payload);
+    if (!res) continue;
+
+    if (res.status === 410 || res.status === 429) {
+      await res.text().catch(() => '');
+      console.warn(`[cloudflare] model=${model} unavailable (${res.status}), trying next`);
+      continue;
+    }
+
+    if (!res.ok) {
+      await res.text().catch(() => '');
+      console.warn(`[cloudflare] HTTP ${res.status} model=${model}`);
+      return null; // other 4xx: no retry, no model hopping
+    }
+
+    const data = await res.json().catch(() => null);
+    const content = data?.result?.response || data?.choices?.[0]?.message?.content;
+    if (content && content.trim()) {
+      return { success: true, text: content.trim(), source: `cloudflare-${model}` };
+    }
+    console.warn(`[cloudflare] empty response model=${model}`);
+  }
+
+  return null;
+}
+
+/** Pull JSON out of a model reply (plain JSON, ```json fence, or first {...} block). */
 function extractJSON(text) {
   if (!text || typeof text !== 'string') return null;
 
-  // 1. Try direct parse
   try {
     return JSON.parse(text.trim());
   } catch (_) {}
 
-  // 2. Strip markdown fences ```json ... ```
   const fenceMatch = text.match(/```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/);
   if (fenceMatch) {
     try {
@@ -96,181 +140,115 @@ function extractJSON(text) {
     } catch (_) {}
   }
 
-  // 3. Regex extract first {…} block (handles leading prose like "Tôi xin lỗi...")
   const firstBrace = text.indexOf('{');
   const lastBrace = text.lastIndexOf('}');
-  if (firstBrace !== -1 && lastBrace !== -1 && lastBrace > firstBrace) {
-    const jsonStr = text.slice(firstBrace, lastBrace + 1);
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
     try {
-      return JSON.parse(jsonStr);
+      return JSON.parse(text.slice(firstBrace, lastBrace + 1));
     } catch (_) {}
   }
 
   return null;
 }
 
-async function callCloudflareLLaMA(messages, options = {}) {
-  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
-    return null;
-  }
+// Offline rule engine — used when no Cloudflare key or when the API call fails.
+const RULE_CHAT_REPLIES = {
+  greeting: {
+    reply: `Kính chào bạn! Tôi là Cụ Thành — Nghệ nhân làng gốm Tân Vạn, Biên Hòa. Rất vui được đồng hành cùng bạn trên hành trình tạo tác tác phẩm gốm mang dấu ấn riêng. Bạn đang ấp ủ làm một chiếc cốc khắc chìm, bình hoa chạm lộng hay muốn ghé thăm workshop nặn gốm tại Tân Vạn bên bờ sông Đồng Nai?`,
+    suggestions: ['Tư vấn men xanh đồng Vert de Biên Hòa', 'Kỹ thuật khắc chìm champlevé', 'Đặt lịch tham gia workshop'],
+  },
+  glaze: {
+    reply: `Trong nghệ thuật gốm Biên Hòa, màu men là kiệt tác danh tiếng thế giới!
+• **Men Xanh Đồng Trổ (Vert de Biên Hòa):** Màu men trứ danh đạt Huy chương Vàng Paris 1925, pha từ oxit đồng, tro rơm nếp và quặng đá ong, nung lò rồng ở 1220°C tỏa sắc xanh ngọc ánh đồng lộng lẫy.
+• **Men Đá Đỏ Bazan:** Nâu đỏ trầm ấm phong phó bìa từ đá ong Bửu Long và đất đỏ Đông Nam Bộ.
+• **Men Vàng Hoàng Yến & Xanh Lục Dưa Cải:** Các sắc men màu khảm đa sắc độc nhất vô nhị.
+Bạn có thể vào tab **'Xưởng 3D'** bên tay trái để thử nghiệm trực tiếp các sắc men này lên mô hình 360 độ nhé!`,
+    suggestions: ['Thử phối màu trong Xưởng 3D', 'Họa tiết hoa cúc dây đôn voi', 'Đặc trưng đất sét Tân Vạn'],
+  },
+  flagLeaf: {
+    reply: `À, bạn muốn in hình lá cờ Việt Nam à! Đây là thiết kế rất ý nghĩa. Để biểu trưng lá cờ (màu đỏ + sao vàng) lên gốm, tôi gợi ý:
+• **Men đỏ thẫm (bazan):** Làm nền đỏ tươi như nền cờ. Cần nung ở lớp dưới (1200°C) để men cứng bám.
+• **Men vàng hoàng yến:** Dùng kỹ thuật champlevé (khắc chìm) để tạo sao vàng nổi bật trên nền đỏ.
+• **Sản phẩm đề xuất:** Cốc (mug) size 300ml hoặc bát nhỏ — diện tích miệng rộng phù hợp để khắc chi tiết sao. Cốc cũng tiện dùng hàng ngày!
+• **Lưu ý:** Lá cờ không phải lá cây thường (sen, đào) — thiết kế cần đường viền sao tròn và màu đỏ chủ đạo.`,
+    suggestions: ['Xưởng 3D thiết kế cốc lá cờ', 'Đặt lịch workshop khắc chìm', 'Xem mẫu cốc men đỏ + vàng'],
+  },
+  plantLeaf: {
+    reply: `Lá cây Việt Nam (sen, đào, mai...) rất đẹp khi khắc lên gốm. Với lá sen, tôi gợi ý men xanh đồng Vert de Biên Hòa — màu xanh tươi mát mẻ như lá. Với lá đào, men đỏ thẫm hoặc men đá đỏ bazan sẽ nổi bật. Bát hoặc đĩa trang trí là lựa chọn lý tưởng vì diện tích rộng dễ khắc chi tiết lá. Bạn thử Xưởng 3D để mockup trước khi nung nhé!`,
+    suggestions: ['Xưởng 3D ngay', 'Đặt lịch workshop', 'Xem mẫu lá sen'],
+  },
+  productRec: {
+    reply: `Dựa trên nhu cầu của bạn, tôi đề xuất: nếu dùng hàng ngày → **cốc (mug)** — nhẹ, tiện cầm, dễ vệ sinh; để trang trí bàn thờ → **đĩa (plate)**; để bán hàng → **bát (bowl)**; để trưng diễn lâu dài → **bình (vase)**. Đối với họa tiết lá cờ Việt Nam, **cốc 300ml** là lựa chọn "vàng" — vừa tiện dùng, vừa đủ không gian khắc chìm chi tiết sao.`,
+    suggestions: ['Xưởng 3D thiết kế cốc', 'Đặt lịch workshop', 'So sánh mẫu sản phẩm'],
+  },
+  workshop: {
+    reply: `Trải nghiệm Workshop tại Tân Vạn (Biên Hòa, Đồng Nai) là cách tuyệt vời nhất để chạm vào linh hồn gốm đất phương Nam!
+Khi bạn thiết kế trước sản phẩm trên **Xưởng 3D** của chúng tôi, xưởng sẽ chuẩn bị sẵn phôi đất sét xám Tân Vạn, bộ dao trổ và men màu đúng theo ý bạn. Đến nơi, bạn sẽ được nghệ nhân kèm 1-on-1 để vuốt phôi, khắc chìm hoa văn và chấm men màu. Sau đó xưởng sẽ nung lò rồng củi và gửi thành phẩm đóng hộp về tận nhà bạn!`,
+    suggestions: ['Xem các ca workshop có sẵn', 'Thời gian nung lò rồng mất bao lâu?', 'Chi phí workshop một buổi'],
+  },
+  firing: {
+    reply: `Câu hỏi rất nhà nghề! Gốm Biên Hòa là sự kết hợp giữa bàn tay tạo hình và ngọn lửa lò rồng (lò bầu dốc thoải dài theo triền sông). Đất sét xám Tân Vạn sau khi vuốt và khắc chìm sẽ co ngót khoảng 9% đến 11% khi nung lò rồng ở nhiệt độ 1200°C - 1220°C.
+Vì vậy, khi tạo hình, nghệ nhân luôn khuyên bạn giữ độ dày thành sản phẩm từ 5-7mm để các nét khắc chìm không làm mỏng vách gốm gây nứt vỡ.`,
+    suggestions: ['Kiểm tra độ khả thi ý tưởng', 'Vào Xưởng 3D để tạo mẫu', 'Kỹ thuật khắc chìm champlevé'],
+  },
+  price: {
+    reply: `Về chi phí, mô hình xưởng gốm Biên Hòa có 2 gói dịch vụ rất minh bạch:
+1. **Nghệ nhân Biên Hòa chế tác & Giao tận nhà:** Từ 180.000đ - 350.000đ/sản phẩm (tùy phôi cốc, bình hoa hay đĩa và độ phức tạp của hoa văn khắc chìm).
+2. **Đặt lịch Workshop tự tay làm:** 250.000đ/người (bao gồm trọn gói đất sét Tân Vạn, dao trổ khắc, màu men Vert de Biên Hòa, nghệ nhân kèm riêng và phí nung lò rồng củi).`,
+    suggestions: ['Thiết kế mẫu ngay', 'Xem giỏ hàng', 'Tư vấn ý tưởng độc lạ'],
+  },
+  default: {
+    reply: `Ý tưởng của bạn rất tuyệt vời! Để hiện thực hóa tốt nhất, bạn có thể nhập mô tả vào mục **'AI Tư vấn'** ở thanh menu trái để hệ thống phác họa 6 mặt vector, sau đó đưa thẳng vào **'Xưởng 3D'** để thử màu men Vert de Biên Hòa và hoa văn khắc chìm nhé. Nếu cần mẹo gì về kỹ thuật nặn đất hay phối men màu, cứ hỏi tôi bất kỳ lúc nào!`,
+    suggestions: ['Mở AI Tư vấn 6 mặt', 'Vào Xưởng 3D', 'Xem thư viện mẫu gốm'],
+  },
+};
 
-  // Build the list of models to try: primary first, then fallbacks
-  const modelsToTry = [CF_MODEL, ...CF_MODEL_FALLBACKS.filter(m => m !== CF_MODEL)];
-
-  for (const model of modelsToTry) {
-    try {
-      const payload = {
-        model,
-        messages,
-        temperature: options.temperature ?? 0.7,
-        max_tokens: options.maxTokens ?? 1024,
-      };
-
-      // For JSON-only output, use response_format
-      if (options.json) {
-        payload.response_format = { type: 'json_object' };
-      }
-
-      const response = await fetch(CF_API_BASE, {
-        method: 'POST',
-        headers: {
-          'Authorization': `Bearer ${CF_API_TOKEN}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify(payload),
-      });
-
-      if (response.status === 410) {
-        // Model deprecated — try next fallback model
-        const errText = (await response.text()).slice(0, 200);
-        console.warn(`[Cloudflare LLaMA] Model ${model} deprecated (410), trying fallback...`);
-        continue;
-      }
-
-      if (!response.ok) {
-        const errText = (await response.text()).slice(0, 200);
-        console.warn(`[Cloudflare LLaMA] HTTP ${response.status}: ${errText}`);
-        return null;
-      }
-
-      const data = await response.json();
-      const content = data?.result?.response || data?.choices?.[0]?.message?.content;
-
-      if (content && content.trim()) {
-        return {
-          success: true,
-          text: content.trim(),
-          source: `cloudflare-${model}`,
-        };
-      }
-
-      console.warn(`[Cloudflare LLaMA] Empty response from model ${model}`);
-    } catch (err) {
-      console.warn(`[Cloudflare LLaMA] Lỗi gọi API với model ${model}:`, err.message);
-    }
-  }
-
-  // All models exhausted
-  console.warn('[Cloudflare LLaMA] Tất cả model đều thất bại, chuyển sang rule engine');
+function pickRuleReply(message = '') {
+  const m = (message || '').trim().toLowerCase();
+  if (m.includes('lá cờ') || m.includes('cờ việt') || m.includes('quốc kỳ')) return RULE_CHAT_REPLIES.flagLeaf;
+  if (m.includes('lá cây') || m.includes('lá sen') || m.includes('lá đào') || m.includes('lá việt')) return RULE_CHAT_REPLIES.plantLeaf;
+  if (m.includes('chọn sản phẩm') || m.includes('nên chọn') || m.includes('sản phẩm nào') || m.includes('đề xuất') || m.includes('hàng ngày') || m.includes('dùng thường xuyên')) return RULE_CHAT_REPLIES.productRec;
+  if (m.includes('chào') || m.includes('hello') || m.includes('hi')) return RULE_CHAT_REPLIES.greeting;
+  if (m.includes('men') || m.includes('màu') || m.includes('đồng') || m.includes('đá đỏ') || m.includes('vert')) return RULE_CHAT_REPLIES.glaze;
+  if (m.includes('workshop') || m.includes('học') || m.includes('trải nghiệm') || m.includes('đến làng') || m.includes('tân vạn')) return RULE_CHAT_REPLIES.workshop;
+  if (m.includes('nung') || m.includes('nhiệt độ') || m.includes('co ngót') || m.includes('vỡ') || m.includes('lò rồng')) return RULE_CHAT_REPLIES.firing;
+  if (m.includes('giá') || m.includes('chi phí') || m.includes('tiền') || m.includes('đắt')) return RULE_CHAT_REPLIES.price;
   return null;
 }
 
-/**
- * Rule-based chat enhancement — provides targeted responses for common questions.
- * Used as a post-processor when LLaMA response is too generic, or as a fallback
- * when the Cloudflare API key is not configured.
- */
-const RULE_BASED_CHAT_KB = [
-  {
-    keywords: ['lá cờ', 'cờ việt', 'quốc kỳ', 'lá cờ việt'],
-    reply: 'À, bạn muốn in lá cờ Việt Nam à! Đối với thiết kế lá cờ, tôi gợi ý dùng men đỏ thẫm (đỏ cờ) kết hợp men vàng hoàng yến (sao vàng) để tạo nét rực rỡ. Cốc hoặc bát mini là lựa chọn lý tưởng để trưng diễn lá cờ — nhỏ gọn, dễ thể hiện chi tiết sao chép. Bạn thử ngay Xưởng 3D để mockup trước khi nung nhé!',
-    suggestions: ['Xưởng 3D ngay', 'Đặt lịch workshop', 'Xem mẫu cờ gốm'],
-  },
-  {
-    keywords: ['lá cây', 'lá việt', 'cây việt'],
-    reply: 'Lá cây Việt Nam đẹp lên nhất là sen (lá sen toon) hoặc lá đào. Với lá sen, tôi gợi ý men xanh đồng Vert de Biên Hòa mang lại màu xanh tươi mát mẻ. Với lá đào, men đỏ thẫm hoặc men đá đỏ bazan sẽ nổi bật đẹp. Để in lá cây, bạn nên chọn bát hoặc đĩa trang trí — diện tích rộng dễ khắc chìm chi tiết. Hãy thử Xưởng 3D để thiết kế trước nhé!',
-    suggestions: ['Xưởng 3D ngay', 'Đặt lịch workshop', 'Xem mẫu lá sen'],
-  },
-  {
-    keywords: ['hàng ngày', 'dùng hằng ngày', 'sử dụng thường xuyên', 'sử dụng nhiều', 'dùng nhiều'],
-    reply: 'Để dùng hàng ngày, cốc/gyver là lựa chọn đắc nhất — nhẹ, tiện cầm, dễ rửa. Với cốc in hình, tôi gợi ý men trắng rạn (Men Rạn Trắng Cổ) hoặc men xanh lục dưa cải — màu sắc tươi sáng, dễ vệ sinh, không bám bẩn. Đặc biệt với họa tiết lá cờ, dùng kỹ thuật champaeve (khắc chìm) để sao chép sao vàng và đường viền đỏ chính xác. Cảnh báo: men đỏ thẫm cần nung khe thấp nhiệt độ (~1050°C) nên nên gắn với men vàng ở lớp trên cùng!',
-    suggestions: ['Xưởng 3D thiết kế cốc', 'Đặt lịch workshop', 'Xem mẫu cốc men đỏ'],
-  },
-  {
-    keywords: ['sản phẩm nào', 'nên chọn', 'khuyên chọn', 'đề xuất', 'gợi ý sản phẩm'],
-    reply: 'Dựa trên nhu cầu của bạn, tôi đề xuất: nếu dùng hàng ngày → cốc (mug) ho ouc thích hợp nhất; để trang trí bàn thờ → đĩa (plate); để bán hàng → bát (bowl); để trưng diễn lâu dài → bình (vase). Đối với họa tiết lá cờ Việt Nam, cốc size 300ml là lựa chọn "vàng" — vừa tiện dùng, vừa đủ không gian khắc chìm chi tiết sao tròn.',
-    suggestions: ['Xưởng 3D ngay', 'Đặt lịch workshop', 'So sánh mẫu sản phẩm'],
-  },
-];
+function ruleEngineChat(message = '') {
+  const hit = pickRuleReply(message) || RULE_CHAT_REPLIES.default;
+  return { success: true, reply: hit.reply, suggestions: hit.suggestions, source: 'ceramic-rule-engine' };
+}
 
-/**
- * Check if LLaMA reply is generic (doesn't address the question).
- * Returns true if the reply lacks specific content relevant to the query.
- */
+/** True when the model answer ignores the topic the user actually asked about. */
 function isGenericReply(message, reply) {
   if (!reply) return true;
-  const lower = message.toLowerCase();
+  const lower = (message || '').toLowerCase();
   const replyLower = reply.toLowerCase();
-  
-  // If user asks about specific topics (lá cờ, sản phẩm, etc.),
-  // check if the reply actually addresses them
   const topics = ['lá cờ', 'cờ việt', 'lá cây', 'sản phẩm', 'hàng ngày', 'nên chọn'];
   for (const topic of topics) {
     if (lower.includes(topic)) {
-      // Check if reply mentions related keywords
       const related = topic === 'lá cờ' ? ['cờ', 'đỏ', 'vàng', 'sao'] :
-                     topic === 'lá cây' ? ['lá', 'sen', 'đào', 'xanh', 'đỏ'] :
-                     topic === 'sản phẩm' ? ['cốc', 'bát', 'đĩa', 'bình', 'mug', 'bowl', 'plate', 'vase'] :
-                     topic === 'hàng ngày' ? ['hàng ngày', 'cốc', 'dùng'] :
-                     topic === 'nên chọn' ? ['cốc', 'bát', 'đĩa', 'bình', 'đề xuất'] : ['sản phẩm'];
-      const hasRelated = related.some(r => replyLower.includes(r));
-      if (!hasRelated) return true; // Reply doesn't mention topic-related keywords → generic
+        topic === 'lá cây' ? ['lá', 'sen', 'đào', 'xanh', 'đỏ'] :
+        topic === 'sản phẩm' ? ['cốc', 'bát', 'đĩa', 'bình', 'mug', 'bowl', 'plate', 'vase'] :
+        topic === 'hàng ngày' ? ['hàng ngày', 'cốc', 'dùng'] :
+        topic === 'nên chọn' ? ['cốc', 'bát', 'đĩa', 'bình', 'đề xuất'] : ['sản phẩm'];
+      if (!related.some((r) => replyLower.includes(r))) return true;
     }
   }
   return false;
 }
 
-/**
- * Apply rule-based chat KB to the message. Returns matched response or null.
- */
-function applyRuleBasedChat(message) {
-  const lower = (message || '').toLowerCase();
-  for (const entry of RULE_BASED_CHAT_KB) {
-    if (entry.keywords.some(kw => lower.includes(kw))) {
-      return {
-        reply: entry.reply,
-        suggestions: entry.suggestions,
-        source: 'ceramic-rule-engine',
-      };
-    }
-  }
-  return null;
-}
-
-/**
- * 0. AI Chat Advisor — trò chuyện tự nhiên với Cụ Thành
- * Trả về đối tượng { success, reply, suggestions, source } hoặc null nếu không có key.
- * Strategy:
- *   1. Nếu không có Cloudflare key → dùng rule-based trực tiếp
- *   2. Nếu có key → gọi LLaMA, kiểm tra độ generic, nếu generic → dùng rule-based nâng cấp
- *   3. Luôn đảm bảo trả lời có gợi ý hành động (suggestions)
- */
+/** Chat advisor — Cloudflare LLaMA, rule engine when unavailable. */
 export async function chatWithAdvisor(message = '', history = []) {
-  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
-    // Rule-based-only mode (no Cloudflare key configured)
-    const ruleRes = applyRuleBasedChat(message || '');
-    if (ruleRes) {
-      return { success: true, reply: ruleRes.reply, suggestions: ruleRes.suggestions, source: ruleRes.source };
-    }
-    return null;
-  }
+  const text = (message || '').trim();
+  if (!text) return ruleEngineChat('');
 
+  if (!isConfigured()) return ruleEngineChat(text);
+
+  const messages = [{ role: 'system', content: CERAMIC_CHAT_SYSTEM_PROMPT }];
   const safeHistory = Array.isArray(history) ? history : [];
-
-  // Build Cloudflare-format messages (system → history → current)
-  const messages = [
-    { role: 'system', content: CERAMIC_CHAT_SYSTEM_PROMPT },
-  ];
 
   safeHistory.slice(-6).forEach((h) => {
     if (h && typeof h.text === 'string' && h.text.trim()) {
@@ -280,58 +258,25 @@ export async function chatWithAdvisor(message = '', history = []) {
       });
     }
   });
+  messages.push({ role: 'user', content: text.slice(0, 2000) });
 
-  messages.push({ role: 'user', content: message.trim().slice(0, 2000) });
+  const result = await callCloudflareLLaMA(messages, { temperature: 0.7, maxTokens: 512 });
+  if (!result) return ruleEngineChat(text);
 
-  const result = await callCloudflareLLaMA(messages, {
-    temperature: 0.7,
-    maxTokens: 512,
-  });
+  // Prefer the curated rule reply when the model drifts off-topic.
+  const ruleHit = pickRuleReply(text);
+  const reply = (ruleHit && isGenericReply(text, result.text)) ? ruleHit.reply : result.text;
+  const suggestions = (ruleHit && isGenericReply(text, result.text))
+    ? ruleHit.suggestions
+    : ['Xưởng 3D', 'Đặt lịch Workshop', 'Xem Thư Viện Mẫu'];
 
-  if (result && result.success) {
-    let reply = result.text;
-    let suggestions = [];
-
-    // Post-process: check if LLaMA reply is too generic for the user's question
-    const ruleRes = applyRuleBasedChat(message || '');
-    if (isGenericReply(message || '', reply) && ruleRes) {
-      // LLaMA gave a generic answer — use rule-based response for better relevance
-      reply = ruleRes.reply;
-      suggestions = ruleRes.suggestions;
-      console.warn('[Cloudflare LLaMA] Reply too generic, using rule-engine enhancement');
-    }
-
-    // Always ensure we have suggestions
-    if (!suggestions.length) {
-      suggestions = ['Xưởng 3D', 'Đặt lịch Workshop', 'Xem Thư Viện Mẫu'];
-    }
-
-    return {
-      success: true,
-      reply,
-      suggestions,
-      source: result.source,
-    };
-  }
-
-  // LLaMA failed — try rule-based as fallback
-  const ruleRes = applyRuleBasedChat(message || '');
-  if (ruleRes) {
-    return { success: true, reply: ruleRes.reply, suggestions: ruleRes.suggestions, source: ruleRes.source };
-  }
-
-  return null;
+  return { success: true, reply, suggestions, source: result.source };
 }
 
-/**
- * 1. Chuyển đổi Prompt tự nhiên thành bản vẽ 3D gốm sứ (JSON structured output)
- */
+/** Prompt → 3D concept (Cloudflare LLaMA JSON, rule engine fallback). */
 export async function promptTo3DConcept(userPrompt) {
   const promptText = (userPrompt || '').trim();
-
-  if (!CF_ACCOUNT_ID || !CF_API_TOKEN) {
-    return fallbackPromptToConcept(promptText);
-  }
+  if (!isConfigured()) return fallbackPromptToConcept(promptText);
 
   const result = await callCloudflareLLaMA(
     [
@@ -341,47 +286,29 @@ export async function promptTo3DConcept(userPrompt) {
     { temperature: 0.4, maxTokens: 1024, json: true }
   );
 
-  if (result && result.success) {
+  if (result) {
     const parsed = extractJSON(result.text);
-    if (parsed) {
-      return sanitizeConcept(parsed, promptText);
-    }
-    console.warn('[Cloudflare LLaMA] Parse concept JSON failed:', result.text?.slice(0, 200));
+    if (parsed) return sanitizeConcept(parsed, promptText);
+    console.warn('[cloudflare] concept JSON parse failed, using rule engine');
   }
 
-  // Fallback to ceramic rule engine
   return fallbackPromptToConcept(promptText);
 }
 
-/**
- * 2. Phân tích ảnh chụp 2D → concept 3D (Cloudflare LLaMA vision)
- *
- * Lưu ý: Cloudflare Workers AI LLaMA 3.1 là text-only model.
- * Để phân tích ảnh, ta cần mô tả hình ảnh thành text trước khi gửi LLaMA.
- * Tuy nhiên Cloudflare cũng hỗ trợ một số vision models như @cf/meta/llama-3.2-11b-vision.
- *
- * Nếu CF_VISION_MODEL được cấu hình, dùng vision model trực tiếp.
- * Ngược lại, chuyển base64 → text description (simple heuristic) rồi gửi LLaMA.
- */
+/** Image → 3D concept (Cloudflare vision model, rule engine fallback). */
 export async function imageTo3DConcept(imageBase64, userPrompt = '') {
-  if (!CF_ACCOUNT_ID || !CF_API_TOKEN || !imageBase64) {
-    return fallbackImageToConcept(userPrompt);
-  }
+  if (!isConfigured() || !imageBase64) return fallbackImageToConcept(userPrompt);
 
-  const CF_VISION_MODEL = process.env.CLOUDFLARE_VISION_MODEL || '@cf/meta/llama-3.2-11b-vision-instruct';
-
-  // Downscale oversized images (>2MB base64) to avoid Cloudflare Vision HTTP 400 (code 3030)
+  // Cloudflare vision rejects oversized payloads (HTTP 400 / 3030) → downscale first.
   let visionBase64 = imageBase64;
-  if (imageBase64 && imageBase64.length > 2_800_000) {
+  if (imageBase64.length > 2_800_000) {
     try {
       visionBase64 = await downscaleBase64(imageBase64, 1024);
-      console.log('[Cloudflare Vision] Ảnh đã được nén từ', imageBase64.length, '→', visionBase64.length, 'bytes');
-    } catch (resizeErr) {
-      console.warn('[Cloudflare Vision] Không nén được ảnh, dùng size gốc:', resizeErr.message);
+    } catch (err) {
+      console.warn(`[cloudflare] image downscale failed: ${err.message}`);
     }
   }
 
-  // Build vision system prompt
   const visionSystemPrompt = `${CERAMIC_SYSTEM_PROMPT}
 BẠN ĐANG PHÂN TÍCH ẢNH TIÊU BẢN GỐM THỰC TẾ.
 LƯU Ý ĐẶC BIỆT VỀ GÓC CHỤP:
@@ -389,107 +316,75 @@ LƯU Ý ĐẶC BIỆT VỀ GÓC CHỤP:
 - Nếu là Bát (bowl) hoặc Đĩa (plate): Miệng bát LUÔN MỞ RỘNG LOE THOÁNG, không bao giờ bịt kín chóp đầu như củ hành.
 - Hãy nhận diện chính xác: modelType, màu men chủ đạo, hoa văn nếu có.`;
 
-  try {
-    // Call Cloudflare vision model directly with image input
-    const visionUrl = `https://api.cloudflare.com/client/v4/accounts/${CF_ACCOUNT_ID}/ai/v1/chat/completions`;
-    const response = await fetch(visionUrl, {
-      method: 'POST',
-      headers: {
-        'Authorization': `Bearer ${CF_API_TOKEN}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        model: CF_VISION_MODEL,
-        messages: [
+  // response_format json_object is not supported together with image input.
+  const res = await postChat({
+    model: CF_VISION_MODEL,
+    messages: [
+      { role: 'system', content: visionSystemPrompt },
+      {
+        role: 'user',
+        content: [
           {
-            role: 'system',
-            content: visionSystemPrompt,
+            type: 'text',
+            text: `Phân tích tiêu bản gốm sứ này và chuyển đổi thành cấu trúc 3D chuẩn xác. Yêu cầu thêm: "${userPrompt || ''}"`,
           },
-          {
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text: `Phân tích tiêu bản gốm sứ này và chuyển đổi thành cấu trúc 3D chuẩn xác. Yêu cầu thêm: "${userPrompt || ''}"`,
-              },
-              {
-                type: 'image_url',
-                image_url: {
-                  url: visionBase64,
-                },
-              },
-            ],
-          },
+          { type: 'image_url', image_url: { url: visionBase64 } },
         ],
-        max_tokens: 1024,
-        temperature: 0.2,
-        // NOTE: response_format json_object NOT supported on vision model with image input → 400 code 3030
-      }),
-    });
+      },
+    ],
+    max_tokens: 1024,
+    temperature: 0.2,
+  });
 
-    if (!response.ok) {
-      const errText = (await response.text()).slice(0, 200);
-      console.warn(`[Cloudflare Vision] HTTP ${response.status}: ${errText}`);
-      return fallbackImageToConcept(userPrompt);
-    }
+  if (!res) return fallbackImageToConcept(userPrompt);
 
-    const data = await response.json();
-    const content = data?.result?.response || data?.choices?.[0]?.message?.content;
-
-    if (content && content.trim()) {
-      const parsed = extractJSON(content);
-      if (parsed) {
-        return sanitizeConcept(parsed, userPrompt || 'Tiêu Bản Gốm');
-      }
-      console.warn('[Cloudflare Vision] Parse JSON failed, raw:', content.slice(0, 200));
-    }
-
-    console.warn('[Cloudflare Vision] Empty response');
-    return fallbackImageToConcept(userPrompt);
-  } catch (err) {
-    console.warn('[Cloudflare Vision] Lỗi gọi vision API:', err.message);
+  if (!res.ok) {
+    await res.text().catch(() => '');
+    console.warn(`[cloudflare] vision HTTP ${res.status}, using rule engine`);
     return fallbackImageToConcept(userPrompt);
   }
+
+  const data = await res.json().catch(() => null);
+  const content = data?.result?.response || data?.choices?.[0]?.message?.content;
+  const parsed = extractJSON(content || '');
+  if (parsed) return sanitizeConcept(parsed, userPrompt || 'Tiêu Bản Gốm');
+
+  console.warn('[cloudflare] vision JSON parse failed, using rule engine');
+  return fallbackImageToConcept(userPrompt);
 }
 
-/**
- * Đảm bảo dữ liệu concept trả về luôn tuân thủ chuẩn của Three.js Studio
- */
+/** Normalize a concept to the shape FE/BE depend on. */
 function sanitizeConcept(raw, defaultTitle = 'Tác Phẩm Gốm') {
   const validModels = ['bowl', 'mug', 'plate', 'vase', 'vase-narrow-neck'];
-  // Accept both new "archetype" and legacy "modelType" for backward compatibility
   const rawModel = raw.archetype || raw.modelType;
   const modelType = validModels.includes(rawModel) ? rawModel : 'vase';
 
   const validPatterns = ['sen_co', 'dong_son', 'ca_chep', 'cham_bi', 'hoa_dao', 'none'];
   const pattern = validPatterns.includes(raw.pattern) ? raw.pattern : 'none';
 
-  // Collect parametric shape params (new schema) — pass through for FE lathePoints generation
   const shapeParams = (raw.shapeParams && typeof raw.shapeParams === 'object') ? raw.shapeParams : null;
 
   return {
     success: true,
-    engine: CF_MODEL ? `cloudflare-${CF_MODEL}` : 'ceramic-intelligence-fallback',
+    engine: `cloudflare-${CF_MODEL}`,
     title: raw.title || defaultTitle || 'Tiêu Bản Gốm Sứ',
     modelType,
-    archetype: modelType, // alias for FE compatibility
+    archetype: modelType, // FE reads either field
     dimensions: raw.dimensions || 'Cao 20cm × ĐK bụng 13cm',
     shapeParams,
     suggestedGlaze: {
       hex: raw.suggestedGlaze?.hex || '#2A6B5C',
       name: raw.suggestedGlaze?.name || 'Men Xanh Đồng Trổ',
-      roughness: Number(raw.suggestedGlaze?.roughness || 0.15)
+      roughness: Number(raw.suggestedGlaze?.roughness || 0.15),
     },
     pattern,
     customText: raw.customText || '',
     story: raw.story || 'Tác phẩm được định hình theo tinh hoa mỹ nghệ gốm Biên Hòa 1903.',
-    lathePoints: Array.isArray(raw.lathePoints) && raw.lathePoints.length >= 8 ? raw.lathePoints : null
+    lathePoints: Array.isArray(raw.lathePoints) && raw.lathePoints.length >= 8 ? raw.lathePoints : null,
   };
 }
 
-/**
- * Bộ tạo mẫu dự phòng (rule engine) khi chưa cấu hình AI API key
- */
+/** Rule-engine concept when no key / API failure. */
 function fallbackPromptToConcept(text) {
   const lower = (text || '').toLowerCase();
   let modelType = 'vase';
@@ -498,11 +393,9 @@ function fallbackPromptToConcept(text) {
   let glaze = { hex: '#2A6B5C', name: 'Men Xanh Đồng Trổ', roughness: 0.15 };
   let pattern = 'none';
 
-  // Parametric defaults per archetype
   let shapeParams = { height: 22.0, maxRadius: 11.5, neckRatio: 0.35, rimFlare: 0.65, baseRadius: 0.45, curvature: 'bulbous' };
 
-  // Detect adjective modifiers for slenderness/thickness
-  const isSlender = lower.includes('dài') || lower.includes('thẳng') || lower.includes('sặc sỡ') || lower.includes('cao');
+  const isSlender = lower.includes('dài') || lower.includes('thẳng') || lower.includes('cao');
   const isChubby = lower.includes('béo') || lower.includes('tròn') || lower.includes('bụng') || lower.includes('ngắn');
   const isFlared = lower.includes('lệch') || lower.includes('hở') || lower.includes('mở') || lower.includes('loe');
 
@@ -532,7 +425,6 @@ function fallbackPromptToConcept(text) {
     shapeParams = { height: 25.0, maxRadius: 11.5, neckRatio: 0.25, rimFlare: 1.1, baseRadius: 0.5, curvature: isSlender ? 'slender' : 'bulbous' };
   }
 
-  // Adjust curvature for vase based on adjectives
   if (modelType === 'vase') {
     if (isSlender) shapeParams.curvature = 'slender';
     else if (isFlared) shapeParams.curvature = 'flared';
@@ -557,7 +449,7 @@ function fallbackPromptToConcept(text) {
     pattern,
     customText: '',
     story: 'Khơi nguồn từ truyền thống chế tác gốm đất trầm tích ven sông Đồng Nai.',
-    lathePoints: null
+    lathePoints: null,
   };
 }
 
@@ -582,13 +474,10 @@ function fallbackImageToConcept(prompt = '') {
     pattern: 'none',
     customText: '',
     story: 'Tác phẩm được trích xuất từ tiêu bản ảnh chụp thực tế.',
-    lathePoints: null
+    lathePoints: null,
   };
 }
 
-/**
- * Infer pottery model type from image analysis prompt text
- */
 function inferModelFromPrompt(text) {
   const t = (text || '').toLowerCase();
   if (t.includes('bát') || t.includes('bowl') || t.includes('chén') || t.includes('thiền')) return 'bowl';
@@ -598,14 +487,10 @@ function inferModelFromPrompt(text) {
   return 'vase';
 }
 
-/**
- * Nén/giảm kích thước ảnh base64 để tránh lỗi Cloudflare Vision HTTP 400 (code 3030 / Internal Server Error).
- * Dùng sharp để resize về ≤ maxSize px và chuyển đổi JPEG.
- */
 async function downscaleBase64(dataUrl, maxSize = 1024) {
   const matches = dataUrl.match(/^data:(image\/[a-zA-Z]+);base64,(.*)$/);
   if (!matches) return dataUrl;
-  const [, mime, base64] = matches;
+  const [, , base64] = matches;
   const buf = Buffer.from(base64, 'base64');
   const resized = await sharp(buf)
     .resize({ width: maxSize, height: maxSize, fit: 'inside' })
@@ -614,20 +499,22 @@ async function downscaleBase64(dataUrl, maxSize = 1024) {
   return `data:image/jpeg;base64,${resized.toString('base64')}`;
 }
 
-/**
- * Trả về trạng thái cấu hình AI backend hiện tại
- */
+/** Backend status for /api/health. */
 export function getAiBackendStatus() {
-  if (CF_ACCOUNT_ID && CF_API_TOKEN) {
+  if (isConfigured()) {
     return {
       provider: 'cloudflare',
       model: CF_MODEL,
+      fallbackModels: CF_MODEL_FALLBACKS,
+      visionModel: CF_VISION_MODEL,
+      timeoutMs: CF_TIMEOUT_MS,
       configured: true,
     };
   }
   return {
     provider: 'ceramic-intelligence-fallback',
     model: 'rule-engine',
+    mode: 'offline',
     configured: false,
   };
 }
