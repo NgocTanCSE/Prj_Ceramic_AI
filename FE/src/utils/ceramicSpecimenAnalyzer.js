@@ -70,7 +70,11 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     const bgG = bgCount > 0 ? Math.round(bgSumG / bgCount) : 247;
     const bgB = bgCount > 0 ? Math.round(bgSumB / bgCount) : 244;
 
-    // 1. Xác định Bounding Box của vật thể gốm
+    // 1. Xác định Bounding Box của vật thể gốm + mask thân gốm.
+    // Mask này dùng lại ở bước bóc hoa văn: nét vẽ chỉ được lấy khi nằm TRONG
+    // thân gốm. Trước đây không có mask nên nền và bóng đổ lọt vào decal, dán
+    // lên khối 3D thành một vệt đen lớn.
+    const objectMask = new Uint8Array(width * height);
     let minX = width, maxX = 0, minY = height, maxY = 0;
     for (let y = 0; y < height; y++) {
       for (let x = 0; x < width; x++) {
@@ -85,6 +89,7 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
         const isNearBg = colorDiff < 22 || (r > 240 && g > 240 && b > 238 && bgR > 235);
 
         if (!isTransparent && !isNearBg) {
+          objectMask[y * width + x] = 1;
           if (x < minX) minX = x;
           if (x > maxX) maxX = x;
           if (y < minY) minY = y;
@@ -213,6 +218,10 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
       for (let x = mStartX; x < mEndX; x++) {
         const idx = (y * width + x) * 4;
         const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        // Chỉ xét pixel thuộc thân gốm. Nền studio và bóng đổ cũng "lệch màu men"
+        // rất nhiều, nếu không lọc sẽ bị nhận là hoa văn và dán thành vệt đen.
+        if (objectMask[y * width + x] !== 1) continue;
+
         if (a > 100) {
           // Bỏ qua pixel lóa sáng (đèn studio / hạt lóa) — R>245, G>245, B>240
           if (r > 245 && g > 245 && b > 240) continue;
@@ -332,7 +341,9 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
             Math.pow(b - avgBodyB, 2)
           );
 
-          if (motifMask[srcY * width + srcX] === 1 || colorDist > 24) {
+          // Ngoài thân gốm ⇒ luôn trong suốt, kể cả khi lọt vào crop box.
+          const insideBody = objectMask[srcY * width + srcX] === 1;
+          if (insideBody && (motifMask[srcY * width + srcX] === 1 || colorDist > 24)) {
             // Giữ nguyên pixel nét vẽ của hoa văn
             mData[dstIdx] = r;
             mData[dstIdx + 1] = g;
