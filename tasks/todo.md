@@ -78,6 +78,8 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] T10.10: `decalMotifDecision.js` — độ đặc `decalFill` thay heuristic "màu trội"; ngưỡng 0.6 nằm giữa 0.55 (motif rời) và 0.62 (phủ kín)
 - [x] T10.11: Ảnh bị `analyzeSilhouetteGeometry` loại (nhìn từ trên / chồng vật) thì bỏ decal — không xác định được decal nằm đâu trên thân
 - [x] T10.12: `tools/test_decal_motif_decision.mjs`, `tools/test_decal_raster.mjs`, `tools/test_decal_inner_wall.mjs`
+- [x] T10.13: `e2e/studio.spec.js` — bỏ sleep cố định, chờ pixel đổi bằng `expect.poll`; lọc dòng men đang chọn (`ĐANG CHỌN`) và nâng test timeout lên 240s (trước đó tổng các wait nội bộ 60s+60s đã vượt timeout 60s của test)
+- [x] T10.14: `e2e/schedule.spec.js` — nâng test timeout lên 120s cho `beforeEach` (tải SPA trên máy đang bận vượt 60s)
 
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
