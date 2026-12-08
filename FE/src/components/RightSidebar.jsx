@@ -4,7 +4,7 @@ import { PATTERNS } from '../data/patterns';
 import { MODEL_LABELS } from '../data/products';
 import { imageCache, makeImageTransparent } from '../utils/ceramicTextureGenerator';
 import { generateOrthographicViews } from '../utils/orthographicRenderer';
-import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, analyzeSilhouetteGeometry } from '../utils/meshInflator';
+import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, analyzeSilhouetteGeometry, classifyLatheShape } from '../utils/meshInflator';
 import { useDesign } from '../contexts/DesignContext';
 import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
@@ -184,7 +184,10 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
             maskData.mask,
             maskData.w,
             maskData.h,
-            maskData.bbox
+            maskData.bbox,
+            // Dáng suy từ mặt cắt + lỗ tay cầm, không từ tỉ lệ khung bao — nếu
+            // không, bình cổ cao bị gắn quai cốc và cốc thật lại mất quai.
+            { modelType: classifyLatheShape(maskData.mask, maskData.w, maskData.h, maskData.bbox).type }
           );
         }
 

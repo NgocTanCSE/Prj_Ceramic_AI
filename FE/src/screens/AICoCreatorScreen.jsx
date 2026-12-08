@@ -10,7 +10,7 @@ import { parsePromptToConcept, paramsToLathePoints } from '../utils/aiPromptPars
 import { analyzeAndDeconstructSpecimen } from '../utils/ceramicSpecimenAnalyzer.js';
 import { sketchPatternImage } from '../utils/patternSketcher.js';
 import { downloadCeramicPackage } from '../utils/ceramicExporter.js';
-import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, inflateSilhouetteToMesh, analyzeSilhouetteGeometry } from '../utils/meshInflator.js';
+import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, inflateSilhouetteToMesh, analyzeSilhouetteGeometry, classifyLatheShape } from '../utils/meshInflator.js';
 import { describeProfileDimensions, PROFILE_META } from '../utils/ceramicProfile.js';
 
 // Bàn phác thảo AI: prompt/ảnh → concept tham số → lathePoints → xem trước 3D và 6 góc chiếu.
@@ -327,14 +327,16 @@ try {
         const maskData = extractSilhouetteMaskFromCanvas(offCanvas);
 
         if (!maskData.isEmpty) {
-          const { minX, maxX, minY, maxY } = maskData.bbox;
-          // Tỷ lệ cao/rộng của VẬT THỂ trong ảnh (đã giữ đúng tỷ lệ pixel).
-          const aspect = (maxY - minY) / Math.max(1, maxX - minX);
-          let silhouetteType;
-          if (aspect < 0.30) silhouetteType = 'plate';
-          else if (aspect < 0.80) silhouetteType = 'bowl';
-          else if (aspect < 1.25) silhouetteType = 'mug';
-          else silhouetteType = 'vase';
+          // Dáng suy từ HÌNH DẠNG mặt cắt + lỗ tay cầm thật, không từ tỉ lệ
+          // khung bao: bình cổ cao có khung bao ~1.0–1.1 từng bị gắn quai cốc,
+          // còn cốc thật (mug-001, khung bao 0.62) lại bị xếp thành bát.
+          const shapeInfo = classifyLatheShape(
+            maskData.mask,
+            maskData.w,
+            maskData.h,
+            maskData.bbox
+          );
+          const silhouetteType = shapeInfo.type;
 
           // Silhouette ảnh thực là nguồn đáng tin nhất về hình khối.
           if (!inferredModelType || promptText.toLowerCase().includes('ảnh')) {
