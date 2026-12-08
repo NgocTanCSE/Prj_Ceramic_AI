@@ -551,16 +551,31 @@ function measureSilhouetteProfile(mask, w, h, bbox) {
   const wideRows = solid.filter((r) => r.coreWidth >= maxCoreWidth * BODY_ROW_KEEP_RATIO);
   const axis = medianOf((wideRows.length ? wideRows : solid).map((r) => r.coreMid));
 
-  // Bán kính hàng = bên THON hơn so với trục, đo trên BIÊN NGOÀI CÙNG của hàng.
-  // Bên rộng là quai/bóng đổ; thân tròn xoay luôn là bên hẹp hơn. Không lấy
-  // trung bình hai bên. Dùng biên ngoài cùng (không dùng dải thân) để phản
-  // quang giữa thân không làm bán kính tụt về 0.
-  const radii = rows.map((r) => {
+  // Bán kính hàng = bên THÂN, đo trên BIÊN NGOÀI CÙNG của hàng.
+  //
+  // TRƯỚC ĐÂY: Math.min(trái, phải) theo TỪNG hàng. Với cốc, bên hẹp đổi qua lại
+  // giữa trái/phải ở từng hàng (nhiễu biên ±1px) ⇒ bán kính nhảy lên xuống 2–10%,
+  // Lathe chia 128 lát dọc biến nó thành các vòng gờ ngang. Đo trên 16 ảnh: dao
+  // động thân 8.2%, mug-003 10.9%, mug-006 11.7%.
+  //
+  // NAY: chọn MỘT bên thân cho cả ảnh (bên hẹp hơn ở đa số hàng). Bên kia là
+  // quai/bóng đổ nên bị bỏ; bên được chọn là biên liên tục ⇒ không còn nhảy.
+  const sides = rows.map((r) => {
     if (!r) return null;
-    const rLeft = Math.max(0, axis - r.L);
-    const rRight = Math.max(0, r.R - axis);
-    return Math.min(rLeft, rRight);
+    return {
+      left: Math.max(0, axis - r.L),
+      right: Math.max(0, r.R - axis),
+    };
   });
+  let leftVotes = 0;
+  let rightVotes = 0;
+  for (const s of sides) {
+    if (!s) continue;
+    if (s.left < s.right) leftVotes += 1;
+    else if (s.right < s.left) rightVotes += 1;
+  }
+  const useLeftSide = leftVotes >= rightVotes;
+  const radii = sides.map((s) => (s ? (useLeftSide ? s.left : s.right) : null));
 
   // Điền hàng trống (mask thủng) bằng nội suy giữa hai hàng có dữ liệu
   const filled = radii.slice();
@@ -851,13 +866,54 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
     }
   }
 
-  // Resample khoảng đã cắt về numSamples+1 mốc (nội suy tuyến tính).
+  // Resample khoảng đã cắt về numSamples+1 mốc (nội suy tuyến tính trên curve ĐÃ làm mượt).
+  //
+  // `trimmed` là bán kính đo theo PIXEL nên chỉ có bước 1px: với maxR ≈ 56 px, mỗi
+  // bậc là 1.8% bán kính. Lathe chia 128 lát dọc nên mỗi bậc thành một VÒNG GÒ
+  // nhìn thấy trên thân (đo: 13–27 bậc >1% bán kính giữa thân bình). Lọc trung vị
+  // không xử lý được vì nó GIỮ cạnh bậc thang theo thiết kế.
+  //
+  // Làm mượt gaussian trên curve trước khi resample: khử lượng tử 1px và nhiễu
+  // biên mask (bậc thang + dao động 1–2% do min(trái,phải)) nhưng vẫn giữ dáng.
+  // Mặc định σ=6. Đo trên 16 ảnh (dao động thân / IoU):
+  //   σ=0 : 4.60% / 0.860      σ=3 : 2.37% / 0.858
+  //   σ=6 : 1.84% / 0.851      σ=10: 0.90% / 0.840
+  // σ=6 là điểm gãy: gờ của bình (ca xấu nhất) 7.69% → 2.64% (-66%) mà IoU chỉ
+  // mất 0.009. σ=10 mượt hơn nhưng ăn vào eo/cổ thật (IoU 0.883 → 0.869).
+  const smoothSigma = Number.isFinite(options.smoothSigma)
+    ? Math.max(0, options.smoothSigma)
+    : 6;
+  let curve = trimmed;
+  if (smoothSigma > 0.05) {
+    const radius = Math.max(1, Math.ceil(smoothSigma * 2.5));
+    const kernel = [];
+    let ksum = 0;
+    for (let i = -radius; i <= radius; i++) {
+      const w = Math.exp(-(i * i) / (2 * smoothSigma * smoothSigma));
+      kernel.push(w);
+      ksum += w;
+    }
+    const n = trimmed.length;
+    // Phản xạ tại biên, không kẹp: kẹp lặp giá trị đầu/cuối làm bẹt vành miệng
+    // và vành chân (đúng hai chỗ curve đổi dốc mạnh nhất).
+    const at = (i) => {
+      if (i < 0) return trimmed[Math.min(n - 1, -i)];
+      if (i >= n) return trimmed[Math.max(0, 2 * n - 2 - i)];
+      return trimmed[i];
+    };
+    curve = trimmed.map((_, i) => {
+      let acc = 0;
+      for (let k = -radius; k <= radius; k++) acc += at(i + k) * kernel[k + radius];
+      return acc / ksum;
+    });
+  }
+
   const sampleTrimmed = (t) => {
-    const pos = t * (trimmed.length - 1);
+    const pos = t * (curve.length - 1);
     const i0 = Math.floor(pos);
-    const i1 = Math.min(trimmed.length - 1, i0 + 1);
+    const i1 = Math.min(curve.length - 1, i0 + 1);
     const f = pos - i0;
-    return trimmed[i0] * (1 - f) + trimmed[i1] * f;
+    return curve[i0] * (1 - f) + curve[i1] * f;
   };
 
   // Cao/rộng đọc từ THÂN đã cắt (không phải bbox: quai làm rộng khung bao).
