@@ -119,10 +119,31 @@ Cao/rộng render vs ảnh: mug-001/004/005/006 lệch **1 %** (trước 16–29
 8 ảnh top-down/pile giữ nguyên kết luận loại. Ghi chú: "gợn sóng ngang" từng bị coi là hồi quy
 hoá ra là texture men + vành miệng/chân — render màu phẳng có |2nd diff| độ sáng hàng = 0.
 
+## Nạp phôi thư viện từ ảnh sản phẩm (2026-12-09)
+
+Nút "Nạp vào 3D" trước đây chỉ đọc `product.category` → `buildLatheProfile`, nên cả 6 bình trong
+thư viện ra cùng một khối. Nay nó gọi `buildProfileFromProductPhoto(product.image)`.
+
+| | trước | sau |
+|---|---|---|
+| dựng được dáng | 0/24 (luôn dùng mẫu) | **16/24** (8 ảnh pile/top-down bị loại đúng) |
+| IoU render vs ảnh | 0.742 | **0.861** |
+| sai lệch màu | 132.6 | **95.5** |
+| decal | 0 | **24/24** khi nạp phôi (mặc định 18/24 giữ nguyên) |
+
+Hai bẫy đã đo và tránh:
+- Đổi `avgBodyR/G/B` để lấy màu men sát miệng **làm đổi kết luận decal 18→20**. Phải tách
+  biến báo cáo khỏi biến tham chiếu blur.
+- Decal mặc định bọc **295°** vòng ⇒ mép bị nén tới 4.8×. `yPercent 60 / scale 0.75` cho IoU
+  vùng họa tiết cao nhất (0.135); tranh nằm ở bụng, không tràn lên cổ.
+
+Giới hạn còn lại: vẫn là surface of revolution. Ảnh chụp từ trên / chồng nhiều vật, quai phía sau,
+tiết diện không tròn, chạm lộng thủng — không dựng được từ 1 ảnh.
+
 ## Lệnh verify
 - `node --check API/server.js API/aiService.js API/cloudflareService.js`
 - `cd API && PORT=8077 node server.js` → `curl localhost:8077/api/health`
 - `curl -X POST localhost:8077/api/ai/chat -H 'Content-Type: application/json' -d '{"message":"men xanh đồng"}'`
-- `for f in tools/test_*.mjs; do node "$f" || break; done` — 13/13 PASS
-  (`test_bowl_photo` cần API `:8001`; `test_decal_raster` + `test_real_photo_shape` cần dev server `:3101`)
+- `for f in tools/test_*.mjs; do node "$f" || break; done` — 14/14 PASS
+  (`test_bowl_photo` cần API `:8001`; `test_decal_raster` + `test_real_photo_shape` + `test_product_photo3d` cần dev server `:3101`)
 - `cd FE && npx playwright test` — 63/63 PASS

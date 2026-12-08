@@ -94,6 +94,16 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] T11.9: Đo lại độc lập (render IoU pixel): **mean 0.812 → 0.858**; mug-006 0.49→0.79, mug-001 0.84→0.88, mug-004 0.83→0.88, mug-005 0.77→0.84. Cao/rộng cốc khớp ảnh trong 1% (trừ mug-003 10%)
 - [x] T11.10: Đóng nghi vấn "gợn sóng ngang": render **màu phẳng** có |2nd diff| độ sáng hàng = 0 (không gờ geometry); biến thiên mạnh chỉ ở vành miệng/chân (design) — do texture men, không phải profile. Không sửa smoothing
 
+## T12. Nạp phôi thư viện từ chính ảnh sản phẩm (2026-12-09)
+- [x] T12.1: `FE/src/utils/productPhoto3D.js` — ảnh sản phẩm → `extractSilhouetteMaskFromCanvas` → `classifyLatheShape` → `extractSymmetricLatheProfileFromMask`; trả `ok` / `rejected(top-down|pile)` / `empty`
+- [x] T12.2: `selectProductForDesign` gọi nó → `setCustomLathePoints`, nên mọi bình trong thư viện không còn ra cùng một khối mẫu
+- [x] T12.3: Đo 24 ảnh thư viện: **16 dựng được, 8 bị loại đúng** (3 pile + 5 top-down). IoU render-vs-ảnh **0.742 → 0.861**; sai lệch màu **132.6 → 95.5**
+- [x] T12.4: Màu men báo cáo lấy ở dải sát miệng (0.22–0.36) và **tách hẳn** khỏi `avgBodyR/G/B` (tham chiếu blur) — gộp lại sẽ đổi kết luận decal 18/24 thành 20/24
+- [x] T12.5: `allowWholeSurface` cho đường nạp phôi: bóc tranh phủ kín thành decal (24/24), mặc định vẫn 18/24
+- [x] T12.6: Vị trí decal cho dáng từ ảnh: `yPercent 60 / scale 0.75` — đo IoU vùng họa tiết 0.113 → 0.135; 76/1.0 và 60/0.62 đều thấp hơn
+- [x] T12.7: `createMugHandleGeometry` tự đọc `profile.meta.handle` → quai đo từ ảnh dùng ở mọi đường render, không cần truyền options
+- [x] T12.8: `tools/test_product_photo3d.mjs` — chốt 16/24, IoU ≥ 0.80, tốt hơn mẫu, decal 24/24 khi nạp phôi, mặc định 18/24 không đổi
+
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
 - [ ] Test tự động `cloudflareService` (mock fetch: 410/429/5xx/timeout)
@@ -105,7 +115,7 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] Chat fallback rule-engine trả lời khi không có key Cloudflare
 - [x] `grep gradio|HF_|gemini` trong `API/` sạch (trừ `node_modules`)
 - [x] `npx vite build` xanh
-- [x] `tools/test_*.mjs` — 13/13 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`; `test_decal_raster` + `test_real_photo_shape` cần dev server `:3101`)
+- [x] `tools/test_*.mjs` — 14/14 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`; `test_decal_raster` + `test_real_photo_shape` + `test_product_photo3d` cần dev server `:3101`)
 - [x] Playwright e2e — 63/63 PASS
 
 ## Giới hạn đã biết của silhouette 1 ảnh
