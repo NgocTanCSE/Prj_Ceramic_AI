@@ -62,6 +62,16 @@ Chuỗi lỗi cùng một triệu chứng — "một mảng/vệt tối dán tr�
 - **Khi nào bóc decal**: `decalMotifDecision.js` dùng `decalFill` (độ đặc trong khung bao). Đo 24 ảnh
   mẫu: motif rời 0.10–0.55, phủ kín 0.62–0.71, ngưỡng `WHOLE_SURFACE_FILL = 0.6` nằm giữa khoảng
   trống. Thay heuristic `dominantShare < 0.09` từng loại oan 15/24 ảnh.
+- **Nền men quanh motif rộng**: tham chiếu blur bị chính nét RỘNG làm nhiễm (logo vàng vài chục pixel
+  kéo tham chiếu quanh nó về phía vàng); với men tối, độ lệch sáng tương đối bị phóng đại nên cả nền
+  men đen lọt vào decal. Nay thêm **veto trung vị khối** ở bước raster: pixel trùng màu men trội của
+  vùng (lệch < 12 RGB) bị loại. Veto KHÔNG tham gia quyết định, nên kết luận phủ kín giữ nguyên; vệt
+  men đen giảm 8/24 → 2/24 ảnh (mug-002 còn 1126px, vase-005 còn 98px — xem ghi chú giới hạn).
+  Đã thử và **huỷ** hướng dùng trung vị khối làm tham chiếu CHÍNH: nó đổi kết luận của 5 bình phủ kín,
+  vì `decalFill` đã hiệu chuẩn gắn với tham chiếu blur (motif rời ≤ 0.55 / phủ kín ≥ 0.62).
+- **Giới hạn còn lại**: phần đen trên mug-002 là BÓNG ĐỔ trên mặt cốc, tối hơn hẳn màu men trung bình nên
+  không khớp veto; vase-005 vẽ nét mực xanh rất đậm (gần đen) thành từng chấm rời, 0.4% pixel. Một ảnh
+  chụp không tách được hoàn toàn "motif vẽ" khỏi "men + bóng đổ"; mức này là tốt nhất làm trung thực từ nguồn.
 - **Ảnh không dựng được silhouette ngang** (`top-down`/`pile`) thì bỏ decal: không biết nó nằm đâu trên thân.
 
 ## Hạng mục đang mở

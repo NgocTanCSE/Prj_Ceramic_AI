@@ -80,6 +80,7 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] T10.12: `tools/test_decal_motif_decision.mjs`, `tools/test_decal_raster.mjs`, `tools/test_decal_inner_wall.mjs`
 - [x] T10.13: `e2e/studio.spec.js` — bỏ sleep cố định, chờ pixel đổi bằng `expect.poll`; lọc dòng men đang chọn (`ĐANG CHỌN`) và nâng test timeout lên 240s (trước đó tổng các wait nội bộ 60s+60s đã vượt timeout 60s của test)
 - [x] T10.14: `e2e/schedule.spec.js` — nâng test timeout lên 120s cho `beforeEach` (tải SPA trên máy đang bận vượt 60s)
+- [x] T10.15: Veto "màu men trội của vùng" theo TRUNG VỊ KHỐI ở bước raster (`glazeAt`/`isPlainGlaze`, lệch < 12 RGB) — tham chiếu blur bị nét RỘNG làm nhiễm nên nền men quanh logo lớn lọt vào decal. Không tham gia quyết định, nên 6/24 ảnh bị loại phủ kín giữ nguyên. Vệt men đen: 8/24 → 2/24 (mug-002 2464→1126px, vase-005 659→98px). Thử dùng trung vị khối làm tham chiếu CHÍNH đã bị huỷ: nó đổi kết luận của 5 bình phủ kín vì `decalFill` hiệu chuẩn gắn với tham chiếu blur.
 
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI

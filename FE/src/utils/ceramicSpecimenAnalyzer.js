@@ -357,6 +357,59 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
       detectedRoughness = 0.15;
     }
 
+    // 3a-3. "Màu men trội của vùng" theo TRUNG VỊ KHỐI — chỉ dùng để VETO ở bước
+    // raster, không tham gia quyết định.
+    //
+    // Tham chiếu blur ở trên phục vụ phát hiện: nó nhạy với nét mảnh, nhưng vẫn bị
+    // nét RỘNG làm nhiễm (logo vàng vài chục pixel kéo tham chiếu quanh nó về phía
+    // vàng). Với men tối, chỉ cần tham chiếu sáng hơn một chút là độ lệch sáng
+    // TƯƠNG ĐỐI bị phóng đại, nên cả nền men đen quanh logo lọt vào decal.
+    //
+    // Trung vị không bị nhiễm: motif chỉ chiếm thiểu số pixel trong khối, nên trung
+    // vị là màu MEN. Ở bước raster, pixel nào trùng màu men trội của vùng thì chắc
+    // chắn là men, không phải nét vẽ.
+    const vetoBlock = Math.max(16, refRadius * 3);
+    const vetoCols = Math.ceil(width / vetoBlock);
+    const vetoRows = Math.ceil(height / vetoBlock);
+    const blockGlaze = [];
+    for (let by = 0; by < vetoRows; by++) {
+      for (let bx = 0; bx < vetoCols; bx++) {
+        const rs = [], gs = [], bs = [];
+        const x1 = Math.min(width, (bx + 1) * vetoBlock);
+        const y1 = Math.min(height, (by + 1) * vetoBlock);
+        for (let y = by * vetoBlock; y < y1; y++) {
+          for (let x = bx * vetoBlock; x < x1; x++) {
+            const i = y * width + x;
+            if (objectMask[i] !== 1) continue;
+            const p = i * 4;
+            if (data[p] > 245 && data[p + 1] > 245 && data[p + 2] > 240) continue;
+            rs.push(data[p]); gs.push(data[p + 1]); bs.push(data[p + 2]);
+          }
+        }
+        if (rs.length < 24) { blockGlaze.push(null); continue; }
+        const median = (arr) => { arr.sort((a, b2) => a - b2); return arr[arr.length >> 1]; };
+        blockGlaze.push([median(rs), median(gs), median(bs)]);
+      }
+    }
+    // Khối trống lấy màu men trung bình của các khối lân cận đã có.
+    const glazeAt = (x, y) => {
+      const bx = Math.min(vetoCols - 1, Math.floor(x / vetoBlock));
+      const by = Math.min(vetoRows - 1, Math.floor(y / vetoBlock));
+      const own = blockGlaze[by * vetoCols + bx];
+      if (own) return own;
+      for (let ring = 1; ring <= 3; ring++) {
+        for (let dy = -ring; dy <= ring; dy++) {
+          for (let dx = -ring; dx <= ring; dx++) {
+            const nx = bx + dx, ny = by + dy;
+            if (nx < 0 || nx >= vetoCols || ny < 0 || ny >= vetoRows) continue;
+            const cand = blockGlaze[ny * vetoCols + nx];
+            if (cand) return cand;
+          }
+        }
+      }
+      return [avgBodyR, avgBodyG, avgBodyB];
+    };
+
     // 4. Tự động bóc tách riêng lẻ Hoa Văn Vẽ Tay (Motif / Decal Extraction)
     // Quét vùng bụng trước ($X \in [0.15, 0.85]$, $Y \in [0.25, 0.88]$)
     const mStartX = minX + Math.round(objW * 0.12);
@@ -540,7 +593,18 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
           // thân thành mảng trắng. Nét vẽ thật có màu, hoặc tối hơn men.
           const chroma = Math.max(r, g, b) - Math.min(r, g, b);
           const isInteriorHighlight = chroma < 14 && srcLum > refLum * 1.15;
-          if (insideBody && !isRimPixel && !isInteriorHighlight && srcLum >= refLum * 0.55
+          // VETO: pixel trùng màu men trội của vùng là MEN, không phải nét vẽ. Tham
+          // chiếu blur dùng cho quyết định bị nét rộng làm nhiễm, nên nền men quanh
+          // một logo lớn có thể "lệch" tham chiếu; so với trung vị khối thì nó khớp
+          // và bị loại. Chỉ so màu, không so độ sáng tuyệt đối, để vẫn giữ nét chỉ
+          // khác độ sáng trên men trơn.
+          const [gR, gG, gB] = glazeAt(srcX, srcY);
+          const glazeDist = Math.sqrt(
+            Math.pow(r - gR, 2) + Math.pow(g - gG, 2) + Math.pow(b - gB, 2)
+          );
+          const isPlainGlaze = glazeDist < 12;
+          if (insideBody && !isRimPixel && !isInteriorHighlight && !isPlainGlaze
+              && srcLum >= refLum * 0.55
               && motifMask[srcY * width + srcX] === 1) {
             mData[dstIdx] = r;
             mData[dstIdx + 1] = g;
