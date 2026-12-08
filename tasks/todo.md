@@ -82,6 +82,18 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] T10.14: `e2e/schedule.spec.js` — nâng test timeout lên 120s cho `beforeEach` (tải SPA trên máy đang bận vượt 60s)
 - [x] T10.15: Veto "màu men trội của vùng" theo TRUNG VỊ KHỐI ở bước raster (`glazeAt`/`isPlainGlaze`, lệch < 12 RGB) — tham chiếu blur bị nét RỘNG làm nhiễm nên nền men quanh logo lớn lọt vào decal. Không tham gia quyết định, nên 6/24 ảnh bị loại phủ kín giữ nguyên. Vệt men đen: 8/24 → 2/24 (mug-002 2464→1126px, vase-005 659→98px). Thử dùng trung vị khối làm tham chiếu CHÍNH đã bị huỷ: nó đổi kết luận của 5 bình phủ kín vì `decalFill` hiệu chuẩn gắn với tham chiếu blur.
 
+## T11. Silhouette & quai dựng từ ảnh thật (2026-12-08)
+- [x] T11.1: Trục = **trung vị trung điểm hàng** của các hàng thân (≥35% chiều rộng lõi) — trục theo khung bao bị quai kéo 13–21px (sai bán kính 24–40%)
+- [x] T11.2: Bán kính hàng = **bên thon hơn** rồi lọc trung vị 5 + 2 lượt (1,2,1)/4; cắt hàng hai đầu < 35% maxR (hết mũi nhọn dưới đáy, hết miệng bị bóp)
+- [x] T11.3: `footRadius` (trung vị 6% hàng thấp nhất) truyền vào `buildClosedProfileFromOuter`, kẹp [0.55, 1.35]×outerAt(0)
+- [x] T11.4: `detectHandleHole` — chỉ ảnh có lỗ nền khép kín ≥300px mới là cốc (24 ảnh: cốc 412–1559px, bình 71–114px). Bình không còn bị gắn quai giả, cốc không mất quai
+- [x] T11.5: `classifyLatheShape` — dáng suy từ mặt cắt (h/D, rim ratio, lỗ quai), không từ tỉ lệ khung bao; nối vào AICoCreatorScreen + RightSidebar
+- [x] T11.6: Quai **đo từ ảnh** (`meta.handle`): phía + độ vươn thật (1.6–2.1R; quai generic ~1.5R). Đo thử: span/tube suy từ lỗ quai làm IoU giảm (0.84→0.79) nên đã loại — chỉ dùng phía + reach
+- [x] T11.7: `fitScale` tính cả độ vươn quai — quai mug-006 (2.1R) từng bị camera ±1.65 cắt mất
+- [x] T11.8: `tools/test_real_photo_shape.mjs` — cổng 24 ảnh thật: bám bán kính (21 mốc), đáy không mũi nhọn, tập quai, 8 ảnh top-down/pile vẫn bị loại
+- [x] T11.9: Đo lại độc lập (render IoU pixel): **mean 0.812 → 0.858**; mug-006 0.49→0.79, mug-001 0.84→0.88, mug-004 0.83→0.88, mug-005 0.77→0.84. Cao/rộng cốc khớp ảnh trong 1% (trừ mug-003 10%)
+- [x] T11.10: Đóng nghi vấn "gợn sóng ngang": render **màu phẳng** có |2nd diff| độ sáng hàng = 0 (không gờ geometry); biến thiên mạnh chỉ ở vành miệng/chân (design) — do texture men, không phải profile. Không sửa smoothing
+
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
 - [ ] Test tự động `cloudflareService` (mock fetch: 410/429/5xx/timeout)
@@ -93,7 +105,7 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] Chat fallback rule-engine trả lời khi không có key Cloudflare
 - [x] `grep gradio|HF_|gemini` trong `API/` sạch (trừ `node_modules`)
 - [x] `npx vite build` xanh
-- [x] `tools/test_*.mjs` — 12/12 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`; `test_decal_raster` cần dev server `:3101`)
+- [x] `tools/test_*.mjs` — 13/13 PASS (API phải chạy ở `:8001` cho `test_bowl_photo`; `test_decal_raster` + `test_real_photo_shape` cần dev server `:3101`)
 - [x] Playwright e2e — 63/63 PASS
 
 ## Giới hạn đã biết của silhouette 1 ảnh

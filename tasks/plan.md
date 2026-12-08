@@ -88,10 +88,41 @@ Chuỗi lỗi cùng một triệu chứng — "một mảng/vệt tối dán tr�
 - **Gemini backend** — huỷ trước đó; `geminiService.js` không còn tồn tại.
 - **Colab GPU layer (Zero123++)** — huỷ trước đó; 6-view + lathe + feasibility chạy CPU-only.
 
+## Silhouette & quai dựng từ ảnh thật — kết quả đo (2026-12-08)
+
+Ảnh đơn chỉ cho một *surface of revolution*: mọi chi tiết không tròn xoay (quai) phải là mesh
+riêng, và mọi thứ đọc từ silhouette phải đọc trên **thân**, không trên khung bao.
+
+- **Trục**: trung vị trung điểm hàng của các hàng thân. Khung bao bị quai kéo lệch 13–21 px
+  (tương đương 24–40 % bán kính) trên 5 cốc.
+- **Bán kính hàng**: bên thon hơn (thân tròn xoay luôn là bên hẹp), lọc trung vị 5 rồi 2 lượt
+  (1,2,1)/4, cắt hàng hai đầu dưới 35 % maxR. Trước đây trung bình hai bên ⇒ quai bơm phồng thân;
+  hàng cuối suy biến ⇒ mũi nhọn dưới đáy và miệng bị bóp.
+- **Vành chân**: trung vị 6 % hàng thấp nhất (`footRadius` của `buildClosedProfileFromOuter`),
+  không dùng outer[0] (thường chỉ là vệt bóng đổ).
+- **Phân loại**: `classifyLatheShape` từ mặt cắt + lỗ quai khép kín (≥300 px). 24 ảnh: lỗ cốc
+  412–1559 px, bình 71–114 px. Tỉ lệ khung bao không phân biệt được bình cổ cao với cốc.
+- **Quai**: đo phía + độ vươn ngoài cùng từ mask. Quai thật vươn 1.6–2.1R, quai generic ~1.5R.
+  Chỉ truyền `outward` + `reachRatio`: span/tube suy từ bề rộng lỗ quai làm IoU **giảm**
+  (0.84→0.79) vì lỗ không phải thân quai. `fitScale` tính cả độ vươn để quai không bị camera
+  ±1.65 cắt.
+
+Đo độc lập bằng pixel render (không dùng lại logic của thuật toán), 16 ảnh dựng được:
+
+| | cũ | subagent (chưa có quai đo) | + quai đo từ ảnh |
+|---|---|---|---|
+| **IoU trung bình** | 0.812 | 0.827 | **0.858** |
+| mug-006 (xấu nhất) | 0.49 | 0.49 | **0.79** |
+| mug-001 / 003 / 004 / 005 | — | 0.838 / 0.756 / 0.830 / 0.770 | **0.883 / 0.791 / 0.877 / 0.837** |
+
+Cao/rộng render vs ảnh: mug-001/004/005/006 lệch **1 %** (trước 16–29 %); mug-003 còn 10 %.
+8 ảnh top-down/pile giữ nguyên kết luận loại. Ghi chú: "gợn sóng ngang" từng bị coi là hồi quy
+hoá ra là texture men + vành miệng/chân — render màu phẳng có |2nd diff| độ sáng hàng = 0.
+
 ## Lệnh verify
 - `node --check API/server.js API/aiService.js API/cloudflareService.js`
 - `cd API && PORT=8077 node server.js` → `curl localhost:8077/api/health`
 - `curl -X POST localhost:8077/api/ai/chat -H 'Content-Type: application/json' -d '{"message":"men xanh đồng"}'`
-- `for f in tools/test_*.mjs; do node "$f" || break; done` — 12/12 PASS
-  (`test_bowl_photo` cần API `:8001`; `test_decal_raster` cần dev server `:3101`)
+- `for f in tools/test_*.mjs; do node "$f" || break; done` — 13/13 PASS
+  (`test_bowl_photo` cần API `:8001`; `test_decal_raster` + `test_real_photo_shape` cần dev server `:3101`)
 - `cd FE && npx playwright test` — 63/63 PASS
