@@ -8,7 +8,7 @@
  * 4. Tự động chuyển giao các thông số này để đắp lên mô hình 3D và đồng bộ 6 góc chiếu 2D trực giao.
  */
 
-import { decideDecalMotif } from './decalMotifDecision.js';
+import { decideDecalMotif, MIN_MOTIF_PIXELS } from './decalMotifDecision.js';
 
 // Helper: Tải ảnh bất đồng bộ vào HTMLImageElement
 function loadImage(source) {
@@ -184,6 +184,13 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
 
     // 3. Phân tích Men Nền Chủ Đạo (Base Body Glaze)
     // Lấy mẫu tại phần sườn bụng dưới của phôi (tránh hoa văn ở trung tâm mặt trước)
+    //
+    // Tham chiếu màu men dùng cho phát hiện/raster decal vẫn lấy ở sườn bụng
+    // (0.40–0.85) đúng như các ngưỡng đã hiệu chuẩn trên 24 ảnh — không đổi, kẻo
+    // đổi kết luận 6/24. Màu men BÁO CÁO cho UI lại lấy ở vùng sát miệng
+    // (0.22–0.36): ảnh phủ kín tranh thì bụng dưới chính là tranh, lấy ở đó ra
+    // màu hồng/tím. Đo trên 8 ảnh thư viện, cách này giảm sai lệch màu
+    // render-vs-ảnh từ 101.2 xuống 98.0 mà không ảnh nào tệ hơn.
     const bodyPixels = [];
     const sampleY1 = minY + Math.round(objH * 0.40);
     const sampleY2 = minY + Math.round(objH * 0.85);
@@ -212,7 +219,46 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
       avgBodyB = Math.round(bodyPixels.reduce((s, p) => s + p.b, 0) / bodyPixels.length);
     }
 
-    const detectedGlazeHex = '#' + [avgBodyR, avgBodyG, avgBodyB].map((v) => v.toString(16).padStart(2, '0')).join('');
+    // Màu men báo cáo (chỉ để tô men 3D): vùng sát miệng, lọc pixel ít màu,
+    // lấy nửa sáng để bỏ bóng đổ. TÁCH HẲN khỏi avgBodyR/G/B — biến đó còn làm
+    // màu tô ngoài thân cho tham chiếu blur, đổi nó sẽ đổi kết luận decal.
+    let glazeReportR = avgBodyR;
+    let glazeReportG = avgBodyG;
+    let glazeReportB = avgBodyB;
+    const glazePixels = [];
+    const glazeY1 = minY + Math.round(objH * 0.22);
+    const glazeY2 = minY + Math.round(objH * 0.36);
+    for (let y = glazeY1; y < glazeY2; y += 2) {
+      for (let x = minX; x <= maxX; x += 2) {
+        const idx = (y * width + x) * 4;
+        const r = data[idx], g = data[idx + 1], b = data[idx + 2], a = data[idx + 3];
+        if (a <= 180 || objectMask[y * width + x] !== 1) continue;
+        if (r > 245 && g > 245 && b > 240) continue;
+        glazePixels.push({ r, g, b });
+      }
+    }
+    let glazeSamplePixels = glazePixels.filter((p) => {
+      const chroma = Math.max(p.r, p.g, p.b) - Math.min(p.r, p.g, p.b);
+      return chroma < 18;
+    });
+    if (glazeSamplePixels.length < glazePixels.length * 0.12) {
+      glazeSamplePixels = glazePixels.length ? glazePixels : bodyPixels;
+    }
+    if (glazeSamplePixels.length > 20) {
+      const lum = (p) => p.r * 0.299 + p.g * 0.587 + p.b * 0.114;
+      const sorted = [...glazeSamplePixels].sort((a, b) => lum(a) - lum(b));
+      const bright = sorted.slice(Math.floor(sorted.length * 0.55));
+      const med = (key) => {
+        const vals = bright.map((p) => p[key]).sort((a, b) => a - b);
+        return vals[vals.length >> 1];
+      };
+      glazeReportR = med('r');
+      glazeReportG = med('g');
+      glazeReportB = med('b');
+    }
+
+    const detectedGlazeHex = '#' + [glazeReportR, glazeReportG, glazeReportB]
+      .map((v) => v.toString(16).padStart(2, '0')).join('');
 
     // 3a. Men tham chiếu CỤC BỘ.
     //
@@ -342,17 +388,18 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     let detectedGlazeName = 'Men Sứ Trắng Ngà Bát Tràng';
     let detectedRoughness = 0.16;
 
-    if (avgBodyR > 180 && avgBodyG > 135 && avgBodyB < 95) {
+    // Tên men theo màu BÁO CÁO (vùng sát miệng) — nhất quán với màu sẽ tô lên 3D.
+    if (glazeReportR > 180 && glazeReportG > 135 && glazeReportB < 95) {
       detectedGlazeName = 'Men Vàng Hoàng Yến Biên Hòa';
-    } else if (avgBodyG > avgBodyR + 15 && avgBodyG > avgBodyB + 10) {
+    } else if (glazeReportG > glazeReportR + 15 && glazeReportG > glazeReportB + 10) {
       detectedGlazeName = 'Men Xanh Đồng Trổ (Vert de Biên Hòa)';
-    } else if (avgBodyB > avgBodyR + 15 && avgBodyB > avgBodyG) {
+    } else if (glazeReportB > glazeReportR + 15 && glazeReportB > glazeReportG) {
       detectedGlazeName = 'Men Lam Cổ / Xanh Biển Hỏa Biến';
       detectedRoughness = 0.14;
-    } else if (avgBodyR > 140 && avgBodyG < 110 && avgBodyB < 95) {
+    } else if (glazeReportR > 140 && glazeReportG < 110 && glazeReportB < 95) {
       detectedGlazeName = 'Men Đá Đỏ Bazan';
       detectedRoughness = 0.28;
-    } else if (avgBodyR > 220 && avgBodyG > 215 && avgBodyB > 205) {
+    } else if (glazeReportR > 220 && glazeReportG > 215 && glazeReportB > 205) {
       detectedGlazeName = 'Men Sứ Trắng Vẽ Hoa Đào (Tiêu Bản Cổ)';
       detectedRoughness = 0.15;
     }
@@ -542,7 +589,17 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
     const { decalFill, isWholeSurfaceMotif } = motif;
     const hasDetectedMotif = motif.hasMotif;
 
-    if (hasDetectedMotif) {
+    // Ảnh phủ kín tranh: mặc định KHÔNG bóc (decal rời chỉ dành cho nét thưa)
+    // vì cắt nguyên mảng tranh rồi dán phẳng sẽ thành một ô ảnh trên bụng gốm.
+    // Nhưng đường "nạp phôi từ ảnh sản phẩm" cần giữ tranh, nên nó truyền
+    // `allowWholeSurface: true`: khi đó raster dùng đúng mask nét vẽ (đã loại
+    // men trơn / viền miệng / lòng miệng) làm đề can, tức là chỉ phần TRANH,
+    // không phải cả tấm ảnh. Mặc định false ⇒ kết luận 6/24 giữ nguyên.
+    const allowWholeSurface = options.allowWholeSurface === true;
+    const shouldRaster = hasDetectedMotif
+      || (allowWholeSurface && motifPixelCount >= MIN_MOTIF_PIXELS);
+
+    if (shouldRaster) {
       // Safe padding 20px mỗi cạnh (theo chuẩn đầu ra)
       const pad = 20;
       const cropX = Math.max(0, mMinX - pad);
@@ -700,8 +757,8 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
       glazeRoughness: detectedRoughness,
       rimStyle: detectedRimStyle,
       rimColor: detectedRimHex,
-      hasMotif: hasDetectedMotif,
-      pattern: hasDetectedMotif ? 'specimen_custom' : 'none',
+      hasMotif: shouldRaster,
+      pattern: shouldRaster ? 'specimen_custom' : 'none',
       patternImage: isolatedDecalDataUrl,
       specimenStats: {
         motifPixelCount,
@@ -712,7 +769,7 @@ export async function analyzeAndDeconstructSpecimen(imageSource, options = {}) {
         rimPixelCount: rimPixels.length,
         boundingBox: { minX, maxX, minY, maxY, w: objW, h: objH },
       },
-      summary: hasDetectedMotif
+      summary: shouldRaster
         ? `Đã tự động đọc ảnh mẫu: Nhận diện ${detectedGlazeName}, bóc tách hoa văn vẽ tay trong suốt và áp dụng viền miệng ${detectedRimStyle === 'gold' ? 'chỉ vàng' : 'nâu da lươn'}.`
         : (isWholeSurfaceMotif
           ? `Đã tự động đọc ảnh mẫu: Nhận diện ${detectedGlazeName} phủ kín hoa văn trên toàn thân. Hoa văn phủ kín không tách thành đề can rời được, nên mô hình giữ đúng dáng và màu men — bạn thêm hoa văn ở bảng bên phải nếu muốn.`

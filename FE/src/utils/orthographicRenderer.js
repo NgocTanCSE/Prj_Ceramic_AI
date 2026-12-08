@@ -231,10 +231,18 @@ export function createMugHandleGeometry(modelType, profile = null, handleOptions
     })
     : null;
 
-  return buildHandleFromProfile(normalized, {
+  // Profile đến từ ảnh thật mang số đo quai trong `meta.handle` (phía + độ
+  // vươn). Caller không phải nhớ truyền — quai bám đúng ảnh ở mọi đường dựng.
+  const metaHandle = Array.isArray(profile) && profile.meta && profile.meta.handle
+    ? profile.meta.handle
+    : null;
+  const options = {
     modelType: 'mug',
+    ...(metaHandle || {}),
     ...(handleOptions && typeof handleOptions === 'object' ? handleOptions : {}),
-  });
+  };
+
+  return buildHandleFromProfile(normalized, options);
 }
 
 /**
