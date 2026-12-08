@@ -439,23 +439,361 @@ export function inflateImageToCeramicGeometry(imageSource, options = {}) {
 
 export const inflateSilhouetteToMesh = inflateImageToCeramicGeometry;
 
+// ---------------------------------------------------------------------------
+// Đo silhouette thật: trục quay, bán kính từng hàng, lỗ tay cầm.
+// ---------------------------------------------------------------------------
+
+const SILHOUETTE_MAX_RADIUS = 1.30;
+/** Bán kính hàng phải đạt ngưỡng này (so với max) mới còn là "thân", không phải bóng/đỉnh. */
+const BODY_ROW_KEEP_RATIO = 0.35;
+/** Lỗ khép kín nhỏ hơn ngưỡng này (px ở cạnh dài 192) là khuyết mask, không phải tay cầm. */
+const HANDLE_HOLE_MIN_PX = 300;
+
+/** Trung vị (lấy phần tử trên khi chẵn — giống cách test đo). */
+function medianOf(values) {
+  if (!values || !values.length) return 0;
+  const sorted = Array.from(values).sort((a, b) => a - b);
+  return sorted[sorted.length >> 1];
+}
+
+/**
+ * Lọc trung vị cửa sổ `2*radius+1`. Giữ nguyên biên (cửa sổ ngắn hơn).
+ * Đây là bước khử RĂNG CƯA: một hàng nhiễu (phản quang, bóng đổ) không thể
+ * sống sót qua trung vị 5, trong khi moving-average chỉ làm nó nhỏ đi.
+ */
+function medianFilter(values, radius = 2) {
+  const out = new Array(values.length);
+  for (let i = 0; i < values.length; i++) {
+    const win = [];
+    for (let k = -radius; k <= radius; k++) {
+      const j = i + k;
+      if (j >= 0 && j < values.length) win.push(values[j]);
+    }
+    out[i] = medianOf(win);
+  }
+  return out;
+}
+
+/**
+ * Tâm hàng: dải liên tục LỚN NHẤT sau khi gộp các khe ≤ `gapPx`.
+ *
+ * Vì sao phải gộp khe: phản quang trên men chẻ mask thành nhiều mảnh, nên "dải
+ * liên tục lớn nhất" thô có thể chỉ là một mảnh. Vì sao không dùng biên ngoài
+ * cùng của hàng: quai cốc kéo biên ra ngoài, làm tâm hàng lệch 11–22 px so với
+ * trục quay thật (đo trên 5 ảnh cốc: 77.5 / 117.0 / 80.5 / 82.0 / 76.5).
+ * Tâm của dải thân thì bám trục thật trong sai số ≤1 px.
+ */
+function rowCoreSpan(mask, w, y, gapPx = 0) {
+  const groups = [];
+  let start = -1;
+  for (let x = 0; x < w; x++) {
+    const on = mask[y * w + x];
+    if (on && start < 0) start = x;
+    if ((!on || x === w - 1) && start >= 0) {
+      const end = on ? x : x - 1;
+      const last = groups[groups.length - 1];
+      if (last && start - last[1] - 1 <= gapPx) last[1] = Math.max(last[1], end);
+      else groups.push([start, end]);
+      start = -1;
+    }
+  }
+  if (!groups.length) return null;
+  let best = groups[0];
+  for (const g of groups) if (g[1] - g[0] > best[1] - best[0]) best = g;
+  return best;
+}
+
+/** Biên ngoài cùng của hàng — dùng cho BÁN KÍNH (thân luôn là bên hẹp hơn). */
+function rowExtent(mask, w, y) {
+  let L = -1;
+  let R = -1;
+  for (let x = 0; x < w; x++) if (mask[y * w + x]) { L = x; break; }
+  for (let x = w - 1; x >= 0; x--) if (mask[y * w + x]) { R = x; break; }
+  return L < 0 ? null : [L, R];
+}
+
+/**
+ * Mặt cắt thân đọc trực tiếp từ mask.
+ *
+ * Trục đối xứng = TRUNG VỊ tâm của DẢI THÂN (không phải tâm bbox, không phải
+ * tâm biên ngoài cùng): quai cốc làm cả hai cái sau lệch 11–22 px, kéo bán
+ * kính thân sai 24–40%. Trung vị của dải thân bám trục thật trong ≤1 px trên
+ * cả 5 ảnh cốc mẫu.
+ *
+ * @returns {null|{axis:number, rows:Array, radii:(number|null)[], rowStart:number,
+ *   rowEnd:number, spanRows:number, maxR:number, rimRatio:number, footR:number,
+ *   trimmed:number[]}}
+ */
+function measureSilhouetteProfile(mask, w, h, bbox) {
+  const { minY, maxY } = bbox || {};
+  if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return null;
+
+  const rows = [];
+  // Duyệt từ ĐÁY ảnh lên MIỆNG (y giảm dần) để chỉ số 0 của mảng = chân,
+  // chỉ số cuối = miệng — đúng thứ tự t của profile (t=0 ở đáy).
+  for (let y = maxY; y >= minY; y--) {
+    const extent = rowExtent(mask, w, y);
+    if (!extent) { rows.push(null); continue; }
+    const core = rowCoreSpan(mask, w, y);
+    rows.push({
+      y,
+      L: extent[0],
+      R: extent[1],
+      coreMid: (core[0] + core[1]) / 2,
+      width: extent[1] - extent[0] + 1,
+      coreWidth: core[1] - core[0] + 1,
+    });
+  }
+
+  const solid = rows.filter(Boolean);
+  if (!solid.length) return null;
+  const maxCoreWidth = Math.max(...solid.map((r) => r.coreWidth));
+  const wideRows = solid.filter((r) => r.coreWidth >= maxCoreWidth * BODY_ROW_KEEP_RATIO);
+  const axis = medianOf((wideRows.length ? wideRows : solid).map((r) => r.coreMid));
+
+  // Bán kính hàng = bên THON hơn so với trục, đo trên BIÊN NGOÀI CÙNG của hàng.
+  // Bên rộng là quai/bóng đổ; thân tròn xoay luôn là bên hẹp hơn. Không lấy
+  // trung bình hai bên. Dùng biên ngoài cùng (không dùng dải thân) để phản
+  // quang giữa thân không làm bán kính tụt về 0.
+  const radii = rows.map((r) => {
+    if (!r) return null;
+    const rLeft = Math.max(0, axis - r.L);
+    const rRight = Math.max(0, r.R - axis);
+    return Math.min(rLeft, rRight);
+  });
+
+  // Điền hàng trống (mask thủng) bằng nội suy giữa hai hàng có dữ liệu
+  const filled = radii.slice();
+  const firstValid = filled.findIndex((v) => v !== null);
+  if (firstValid < 0) return null;
+  for (let i = 0; i < filled.length; i++) {
+    if (filled[i] !== null) continue;
+    const prev = filled.slice(0, i).reverse().find((v) => v !== null);
+    const next = filled.slice(i + 1).find((v) => v !== null);
+    filled[i] = prev !== undefined && next !== undefined
+      ? (prev + next) / 2
+      : (prev !== undefined ? prev : next);
+  }
+
+  // Trung vị 5 → moving average 2 lượt (giữ hai đầu)
+  let smoothed = medianFilter(filled.map((v) => Math.max(0, v)), 2);
+  const smoothPasses = 2;
+  for (let pass = 0; pass < smoothPasses; pass++) {
+    const next = smoothed.slice();
+    for (let i = 1; i < smoothed.length - 1; i++) {
+      next[i] = (smoothed[i - 1] + 2 * smoothed[i] + smoothed[i + 1]) / 4;
+    }
+    smoothed = next;
+  }
+
+  const maxR = Math.max(...smoothed);
+  if (!(maxR > 1)) return null;
+
+  // Cắt hai đầu chỉ còn bóng đổ / núm nắp: giữ tối thiểu 4 hàng để không ăn mất
+  // chân đế thật sự hẹp. Cao độ cuối cùng tính từ khoảng ĐÃ CẮT.
+  const keepFloor = maxR * BODY_ROW_KEEP_RATIO;
+  let a = 0;
+  let z = smoothed.length - 1;
+  while (a < z - 3 && smoothed[a] < keepFloor) a += 1;
+  while (z > a + 3 && smoothed[z] < keepFloor) z -= 1;
+
+  const trimmed = smoothed.slice(a, z + 1);
+  const trimMaxR = Math.max(...trimmed);
+
+  // Vành chân tiếp đất = trung vị 6% hàng thấp nhất của khoảng đã cắt (≥2 hàng),
+  // không phải outer[0] (ở đây có thể chỉ là một vệt bóng).
+  const footCount = Math.max(2, Math.round(trimmed.length * 0.06));
+  const footR = medianOf(trimmed.slice(0, footCount));
+
+  // Vành miệng = trung vị vài hàng trên cùng (khử nhiễu 1 hàng)
+  const rimCount = Math.max(2, Math.round(trimmed.length * 0.04));
+  const rimR = medianOf(trimmed.slice(trimmed.length - rimCount));
+
+  // Vành "không bị méo do phối cảnh": max bán kính trong dải 70–92% chiều cao.
+  // Miệng bát chụp ngang tầm mắt bị ép thành elip nên hàng trên cùng luôn hẹp.
+  const bandStart = Math.round(trimmed.length * 0.70);
+  const bandEnd = Math.round(trimmed.length * 0.92);
+  let upperBandR = trimmed[trimmed.length - 1];
+  for (let i = bandStart; i <= bandEnd && i < trimmed.length; i++) {
+    if (trimmed[i] > upperBandR) upperBandR = trimmed[i];
+  }
+
+  return {
+    axis,
+    rows,
+    radii,
+    rowStart: maxY - a,   // hàng thấp nhất còn giữ (đáy)
+    rowEnd: maxY - z,     // hàng cao nhất còn giữ (miệng)
+    spanRows: z - a + 1,
+    maxR: trimMaxR,
+    rimRatio: rimR / Math.max(1e-6, trimMaxR),
+    upperBandRatio: upperBandR / Math.max(1e-6, trimMaxR),
+    footR,
+    trimmed,
+  };
+}
+
+/**
+ * Phát hiện tay cầm THẬT: lỗ nền khép kín (không chạm biên ảnh) nằm giữa thân
+ * và quai. Tỉ lệ khung bao không phân biệt được bình cổ cao với cốc có quai;
+ * lỗ thủng thì phân biệt rất sạch (cốc 412–1559 px, bình 71–114 px ở 192 px).
+ *
+ * @param {Uint8Array} mask mask 1 = vật thể (đã cô lập vật thể chính)
+ * @param {number} w
+ * @param {number} h
+ * @param {object} options { minPixels?, referenceLongEdge? }
+ * @returns {{hasHandle:boolean, holePixels:number, box:{minX,maxX,minY,maxY}|null}}
+ */
+export function detectHandleHole(mask, w, h, options = {}) {
+  const empty = { hasHandle: false, holePixels: 0, box: null };
+  if (!mask || !w || !h) return empty;
+
+  const reference = Math.max(1, Number(options.referenceLongEdge) || 192);
+  const longEdge = Math.max(w, h);
+  const scale = (longEdge / reference) ** 2;
+  const minPixels = Math.max(20, (Number(options.minPixels) || HANDLE_HOLE_MIN_PX) * scale);
+
+  // Loang nền từ biên: pixel nền chạm được từ biên KHÔNG phải lỗ kín.
+  const bg = new Uint8Array(w * h);
+  const stack = [];
+  const push = (p) => { if (!mask[p] && !bg[p]) { bg[p] = 1; stack.push(p); } };
+  for (let x = 0; x < w; x++) { push(x); push((h - 1) * w + x); }
+  for (let y = 0; y < h; y++) { push(y * w); push(y * w + w - 1); }
+  while (stack.length) {
+    const i = stack.pop();
+    const x = i % w;
+    const y = (i - x) / w;
+    if (x > 0) push(i - 1);
+    if (x < w - 1) push(i + 1);
+    if (y > 0) push(i - w);
+    if (y < h - 1) push(i + w);
+  }
+
+  // Các cụm nền còn lại = lỗ khép kín. Đo lỗ lớn nhất.
+  const seen = new Uint8Array(w * h);
+  let bestCount = 0;
+  let bestBox = null;
+  for (let start = 0; start < w * h; start++) {
+    if (mask[start] || bg[start] || seen[start]) continue;
+    let count = 0;
+    let minX = w, maxX = 0, minY = h, maxY = 0;
+    seen[start] = 1;
+    const q = [start];
+    while (q.length) {
+      const j = q.pop();
+      count += 1;
+      const x = j % w;
+      const y = (j - x) / w;
+      if (x < minX) minX = x;
+      if (x > maxX) maxX = x;
+      if (y < minY) minY = y;
+      if (y > maxY) maxY = y;
+      const visit = (n) => { if (!mask[n] && !bg[n] && !seen[n]) { seen[n] = 1; q.push(n); } };
+      if (x > 0) visit(j - 1);
+      if (x < w - 1) visit(j + 1);
+      if (y > 0) visit(j - w);
+      if (y < h - 1) visit(j + w);
+    }
+    if (count > bestCount) {
+      bestCount = count;
+      bestBox = { minX, maxX, minY, maxY };
+    }
+  }
+
+  return { hasHandle: bestCount >= minPixels, holePixels: bestCount, box: bestBox };
+}
+
+/**
+ * Phân loại dáng gốm TỪ HÌNH DẠNG mặt cắt, không từ tỉ lệ khung bao.
+ *
+ *  - Có lỗ tay cầm kín ⇒ `mug`. Không có ⇒ KHÔNG BAO GIỜ là `mug` (bình cổ cao
+ *    trước đây bị gắn quai cốc chỉ vì khung bao cao ~1.0–1.1).
+ *  - h/D < 0.42 ⇒ `plate`.
+ *  - vành rộng (rim ≥ 0.88) và h/D < 1.05 ⇒ `bowl`.
+ *  - còn lại (cổ thon, bụng rộng) ⇒ `vase`.
+ *
+ * @returns {{type:'mug'|'vase'|'bowl'|'plate', hasHandle:boolean, holePixels:number,
+ *   holeBox:object|null, metrics:{heightRatio:number,rimRatio:number,spanRows:number,maxRadius:number}}}
+ */
+export function classifyLatheShape(mask, w, h, bbox, options = {}) {
+  const fallback = {
+    type: 'vase',
+    hasHandle: false,
+    holePixels: 0,
+    holeBox: null,
+    metrics: { heightRatio: 0, rimRatio: 0, spanRows: 0, maxRadius: 0 },
+  };
+  if (!mask || !w || !h) return fallback;
+
+  const isolated = options.isolate === false ? mask : isolateLargestComponent(mask, w, h);
+  const box = isolated === mask
+    ? bbox
+    : maskBoundingBox(isolated, w, h);
+  const profile = measureSilhouetteProfile(isolated, w, h, box);
+  if (!profile) return fallback;
+
+  const hole = detectHandleHole(isolated, w, h, options);
+  // h/D của THÂN: dùng khoảng cao đã cắt và bán kính lớn nhất (không dùng bbox
+  // vì quai làm rộng khung bao).
+  const heightRatio = profile.spanRows / Math.max(1e-6, profile.maxR * 2);
+  // Vành miệng của THÂN: bán kính lớn nhất trong dải 70–92% chiều cao.
+  //
+  // Ảnh chụp ngang tầm mắt làm miệng bát thành ELIP dẹt: hàng trên cùng luôn hẹp
+  // (đo được 0.40–0.54 max trên 3 ảnh bát) nên nếu dùng nó thì bát bị xếp thành
+  // bình. Lấy max trong dải 70–92% thì bát ra 0.97–1.00, bình cổ thắt ra 0.72–0.95.
+  const rimRatio = profile.upperBandRatio;
+
+  // Ngưỡng h/D tách bát khỏi bình bè — đo trên 16 ảnh dùng được:
+  //   đĩa 0.44 / 0.44  |  bát 0.51 / 0.68 / 0.72  |  bình bè 0.91 / 0.98
+  //   bình cổ 1.32–2.21.
+  // Ngưỡng đĩa là 0.47 (giữa 0.44 và 0.51) chứ không phải 0.42: cao độ ở đây
+  // tính từ khoảng ĐÃ CẮT, nên đĩa chụp góc chéo (plate-001, vase-005) đo được
+  // 0.44 thay vì 0.22 nếu lấy nguyên bbox có bóng đổ.
+  // Đây là trục DUY NHẤT tách được bát với bình bè: cả hai đều có bụng tròn và
+  // miệng rộng nên rim không phân biệt. Sai nhãn ở đây chỉ đổi bề dày thành
+  // (0.048R vs 0.080R) chứ không đổi silhouette.
+  const PLATE_MAX_HEIGHT_RATIO = 0.47;
+  const BOWL_MAX_HEIGHT_RATIO = 0.75;
+  const BOWL_MIN_RIM_RATIO = 0.88;
+
+  let type;
+  if (hole.hasHandle) type = 'mug';
+  else if (heightRatio < PLATE_MAX_HEIGHT_RATIO) type = 'plate';
+  else if (rimRatio >= BOWL_MIN_RIM_RATIO && heightRatio < BOWL_MAX_HEIGHT_RATIO) type = 'bowl';
+  else type = 'vase';
+
+  return {
+    type,
+    hasHandle: hole.hasHandle,
+    holePixels: hole.holePixels,
+    holeBox: hole.box,
+    metrics: {
+      heightRatio,
+      rimRatio,
+      spanRows: profile.spanRows,
+      maxRadius: profile.maxR,
+    },
+  };
+}
+
 /**
  * Trích xuất đường cong tiết diện đối xứng từ ảnh (Symmetric Half-Profile).
  *
- * Pipeline chất lượng cao (thay cho bản cũ chỉ 40 mẫu + vành/lòng tự chế):
- *  1. Lấy bán kính trung bình trên nhiều hàng con mỗi mức Y (khử răng cưa mask).
- *  2. Lọc đối xứng: bỏ bên bị quai tay/bóng đổ làm phình (lệch > 25%).
- *  3. Moving-average + resample spline ~56 điểm ⇒ thành ngoài mượt, đạo hàm liên tục.
- *  4. Dựng tiết diện KHÉP KÍN bằng `buildClosedProfileFromOuter` của ceramicProfile
- *     ⇒ có foot ring, thành trong dày đúng chuẩn, vành bo tròn, kết thúc trên trục.
+ * Pipeline (đo trên 24 ảnh mẫu thật):
+ *  1. Mỗi hàng lấy dải liên tục rộng nhất (thân, bỏ quai/bóng rời).
+ *  2. Trục = TRUNG VỊ tâm các hàng đủ rộng ⇒ quai không kéo lệch trục.
+ *  3. Bán kính hàng = Math.min(trái, phải) ⇒ quai/bóng không bơm phồng thân.
+ *  4. Trung vị cửa sổ 5 rồi moving-average 2 lượt ⇒ hết răng cưa.
+ *  5. Cắt hàng đầu/cuối chỉ còn bóng đổ/núm, tính cao độ từ khoảng đã cắt.
+ *  6. Vành chân = trung vị 6% hàng thấp nhất ⇒ không còn "mũi nhọn" dưới đáy.
+ *  7. Khép kín bằng `buildClosedProfileFromOuter` với `footRadius` đo được.
  *
  * @param {Uint8Array} mask
  * @param {number} w
  * @param {number} h
  * @param {{minX:number,maxX:number,minY:number,maxY:number}} bbox
- * @param {object} options { modelType?, samples?, smoothPasses? }
- * @returns {Array<{x:number,y:number}>} lathePoints khép kín, y trong target space của dáng
- *   (mang thêm metadata `profileSpace = 'normalized'`)
+ * @param {object} options { modelType?, samples?, smoothPasses?, aspectRatio? }
+ * @returns {Array<{x:number,y:number}>} lathePoints khép kín, y trong scene space
  */
 export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options = {}) {
   if (!mask || !w || !h) return [];
@@ -471,136 +809,147 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
   if (!Number.isFinite(minX) || !Number.isFinite(minY) || !Number.isFinite(maxX) || !Number.isFinite(maxY)) {
     return [];
   }
-  const workingMask = isolated;
 
-  const spanY = Math.max(1, maxY - minY);
-  const centerX = (minX + maxX) / 2;
   const modelType = options.modelType || 'vase';
-  // Bán kính scene KHÔNG phụ thuộc nhãn dáng: một ảnh đĩa bị xếp nhãn "vase"
-  // vẫn phải ra đúng hình đĩa với cùng kích thước. Nhãn chỉ còn dùng cho
-  // trang trí (quai cốc) và bề dày thành.
-  const SILHOUETTE_MAX_RADIUS = 1.30;
   const numSamples = Math.max(24, Math.floor(options.samples ?? 56));
 
-  // 1) Bán kính thô theo từng mức Y (từ đáy lên miệng)
-  const rawRadii = [];
-  for (let i = 0; i <= numSamples; i++) {
-    const t = i / numSamples;
-    const sampleY = Math.round(maxY - t * spanY);
-    const sub = [];
-    for (let dy = -1; dy <= 1; dy++) {
-      const y = Math.min(h - 1, Math.max(0, sampleY + dy));
-      let left = -1;
-      let right = -1;
-      for (let x = 0; x < w; x++) {
-        if (workingMask[y * w + x]) { left = x; break; }
+  const profile = measureSilhouetteProfile(isolated, w, h, workingBox);
+  if (!profile) return [];
+
+  const { trimmed, maxR, spanRows, footR } = profile;
+  const sceneScale = SILHOUETTE_MAX_RADIUS / Math.max(1e-6, maxR);
+
+  // Quai cầm ĐO TỪ ẢNH (chỉ cốc). Quai generic (vươn ~1.5R) ngắn hơn quai thật
+  // đo được (1.6–2.1R) nên mug-006 (quai lớn) lệch nặng (IoU 0.49). Lỗ khép kín
+  // (detectHandleHole) cho phía quai; quét mép ngoài cùng phía đó cho độ vươn.
+  // Đo thử 5 cốc: span/tube suy từ lỗ làm IoU GIẢM (0.84→0.79) — chỉ dùng
+  // phía + độ vươn.
+  let handleMeta = null;
+  if (modelType === 'mug') {
+    const hole = detectHandleHole(isolated, w, h, { referenceLongEdge: Math.max(w, h) });
+    if (hole.box) {
+      const hb = hole.box;
+      const axisPx = profile.axis;
+      const outward = (hb.minX + hb.maxX) > 2 * axisPx ? 1 : -1;
+      let maxReachPx = 0;
+      for (let y = hb.minY; y <= hb.maxY; y += 1) {
+        if (outward > 0) {
+          for (let x = w - 1; x > axisPx; x -= 1) {
+            if (isolated[y * w + x]) { maxReachPx = Math.max(maxReachPx, x - axisPx); break; }
+          }
+        } else {
+          for (let x = 0; x < axisPx; x += 1) {
+            if (isolated[y * w + x]) { maxReachPx = Math.max(maxReachPx, axisPx - x); break; }
+          }
+        }
       }
-      for (let x = w - 1; x >= 0; x--) {
-        if (workingMask[y * w + x]) { right = x; break; }
-      }
-      if (left < 0 || right < 0) continue;
-
-      const rLeft = Math.max(1, centerX - left);
-      const rRight = Math.max(1, right - centerX);
-      // Lọc đối xứng: bên phình bất thường (quai/bóng đổ) → lấy bên thon hơn
-      const r = Math.abs(rLeft - rRight) > Math.min(rLeft, rRight) * 0.25
-        ? Math.min(rLeft, rRight)
-        : (rLeft + rRight) / 2;
-      sub.push(r);
+      const reachOverR = maxReachPx / Math.max(1e-6, maxR);
+      handleMeta = {
+        outward,
+        reachRatio: Math.min(2.5, Math.max(1.1, reachOverR)),
+      };
     }
-    rawRadii.push(sub.length ? sub.reduce((a, b) => a + b, 0) / sub.length : null);
   }
 
-  // Điền lỗ hổng (hàng mask trống) bằng nội suy từ lân cận gần nhất
-  const filled = rawRadii.slice();
-  let firstValid = filled.findIndex((v) => v !== null);
-  if (firstValid < 0) return [];
-  for (let i = 0; i < filled.length; i++) {
-    if (filled[i] !== null) continue;
-    const prev = filled.slice(0, i).reverse().find((v) => v !== null);
-    const next = filled.slice(i + 1).find((v) => v !== null);
-    filled[i] = prev !== undefined && next !== undefined
-      ? (prev + next) / 2
-      : (prev !== undefined ? prev : next);
-  }
+  // Resample khoảng đã cắt về numSamples+1 mốc (nội suy tuyến tính).
+  const sampleTrimmed = (t) => {
+    const pos = t * (trimmed.length - 1);
+    const i0 = Math.floor(pos);
+    const i1 = Math.min(trimmed.length - 1, i0 + 1);
+    const f = pos - i0;
+    return trimmed[i0] * (1 - f) + trimmed[i1] * f;
+  };
 
-  // 2) Moving average (giữ 2 đầu để không bóp miệng/chân)
-  const smoothPasses = Math.max(0, Math.floor(options.smoothPasses ?? 2));
-  let smoothed = filled.map((v) => Math.max(1, v));
-  for (let pass = 0; pass < smoothPasses; pass++) {
-    const next = smoothed.slice();
-    for (let i = 1; i < smoothed.length - 1; i++) {
-      next[i] = (smoothed[i - 1] + 2 * smoothed[i] + smoothed[i + 1]) / 4;
-    }
-    smoothed = next;
-  }
-
-  const maxRawR = Math.max(...smoothed);
-  const minRawR = Math.min(...smoothed);
-  // Bán kính không đổi (cốc trụ, lon, ống) vẫn là dáng gốm hợp lệ — chỉ loại
-  // mask suy biến thật sự, không loại hình trụ.
-  if (!(maxRawR > 1)) return [];
-
-  // 3) Resample spline ~numSamples điểm: giữ ĐÚNG tỷ lệ cao/rộng của ảnh.
-  //
-  // Trước đây mọi ảnh đều bị nắn về `ySpan` × `maxRadius` của dáng mẫu, nên
-  // một chiếc bình cao 2.4× đường kính và một chiếc bình bè 0.6× cho ra cùng
-  // một khối 3D. Ở đây dùng một hệ số phóng chung rồi áp CÙNG hệ số đó cho
-  // chiều cao, nhờ vậy tương quan cao/rộng đọc được từ ảnh (hoặc từ kích
-  // thước thật nếu caller truyền `aspectRatio`).
-  // Dùng bán kính LÕI (đã lọc quai/tay cầm ở bước 1) thay vì bbox: quai cốc làm
-  // bbox rộng ra và sẽ khiến một chiếc cốc bị đo thành "bát thấp".
-  const coreWidthPx = maxRawR * 2;
-  const photoAspect = spanY / Math.max(1, coreWidthPx);   // cao / rộng của thân
+  // Cao/rộng đọc từ THÂN đã cắt (không phải bbox: quai làm rộng khung bao).
+  const photoAspect = spanRows / Math.max(1e-6, maxR * 2);
   const desiredAspect = Number.isFinite(options.aspectRatio) && options.aspectRatio > 0
     ? options.aspectRatio
     : photoAspect;
-  const sceneScale = SILHOUETTE_MAX_RADIUS / maxRawR; // px bán kính → world unit
-  const heightUnits = desiredAspect * coreWidthPx * sceneScale;
+  const coreWidthPx = maxR * 2;
+  const rawHeightUnits = desiredAspect * coreWidthPx * sceneScale;
+
+  // Vừa khung scene: `generateOrthographicViews` đặt camera trực giao cố định
+  // (±3.3/2, đĩa ±4.2/2) và KHÔNG tự canh lại. Bình cao 2.2× đường kính (ảnh
+  // thật: vase-006 cao 5.75 đơn vị) sẽ bị cắt mất miệng/đáy nếu giữ nguyên
+  // bán kính 1.30. Thu ĐỀU cả bán kính lẫn chiều cao ⇒ tỷ lệ ảnh vẫn nguyên,
+  // chỉ khác kích thước tuyệt đối (thứ mà sceneScale vốn đã tự quyết định).
+  const SCENE_FIT = 0.92;
+  const sceneBudget = (modelType === 'plate' ? 4.2 : 3.3) * SCENE_FIT;
+  // Quai vươn ngang ra ngoài bán kính thân ⇒ phải tính cả nó khi canh khung, nếu
+  // không quai dài (mug-006: 2.1R) bị camera ±1.65 cắt mất.
+  const handleHalfWidth = SILHOUETTE_MAX_RADIUS * (handleMeta ? Math.max(1, handleMeta.reachRatio) : 1);
+  const fitScale = Math.min(1, sceneBudget / Math.max(1e-6, Math.max(rawHeightUnits, handleHalfWidth * 2)));
+  const heightUnits = rawHeightUnits * fitScale;
+  const radiusUnits = SILHOUETTE_MAX_RADIUS * fitScale;
 
   const outer = [];
   for (let i = 0; i <= numSamples; i++) {
     const t = i / numSamples;
     outer.push({
-      // t = 0 ở đáy, t = 1 ở miệng; y chạy trong [0, heightUnits]
+      // t = 0 ở đáy đã cắt, t = 1 ở miệng; y chạy trong [0, heightUnits]
       y: t * heightUnits,
-      r: (smoothed[i] / maxRawR) * SILHOUETTE_MAX_RADIUS,
+      r: sampleTrimmed(t) * sceneScale * fitScale,
     });
   }
 
-  // 4) Khép kín: thành trong + foot ring + vành bo, cùng hệ target space
+  // Khép kín: thành trong + foot ring + vành bo, cùng hệ target space
   const spec = PROFILE_SPEC[modelType] || PROFILE_SPEC.vase;
   const closed = buildClosedProfileFromOuter(outer, {
     modelType,
     height: heightUnits,
-    maxRadius: SILHOUETTE_MAX_RADIUS,
+    maxRadius: radiusUnits,
     thicknessRatio: spec.thicknessRatio,
     footRatio: spec.footRatio,
     footHeightRatio: spec.footHeightRatio,
     rimRoundRatio: spec.rimRoundRatio,
+    // Vành chân đo từ ảnh: nếu để mặc định outerAt(0), một hai hàng bóng đổ bị
+    // cắt đi sẽ đẩy chân về gần trục và render ra mũi nhọn chĩa xuống.
+    footRadius: footR * sceneScale * fitScale,
     // Mask thật thường mảnh hơn bát/bình chuẩn → tăng mẫu để giữ chi tiết
     outerSamples: numSamples,
     rimSegments: 8,
   });
 
-  // buildClosedProfileFromOuter dựng trong [0, height]; dịch về quanh tâm
-  // Khối đặt đáy ở -heightUnits/2..+heightUnits/2 quanh tâm chứ không dìm xuống
-  // theo minY cố định của dáng mẫu, nếu không bình thấp sẽ lơ lửng trong khung.
+  // buildClosedProfileFromOuter dựng trong [0, heightUnits]; đặt khối quanh tâm.
   const bottomY = -heightUnits / 2;
   const points = closed.map((p) => ({
     x: Number(p.x.toFixed(4)),
     y: Number((p.y + bottomY).toFixed(4)),
   }));
+
+  // Thành ngoài thuần (không foot ring / lòng trong) để đo và so silhouette.
+  const outerProfile = [];
+  for (let i = 0; i <= numSamples; i++) {
+    const t = i / numSamples;
+    outerProfile.push({
+      t,
+      y: Number((t * heightUnits + bottomY).toFixed(4)),
+      r: Number((sampleTrimmed(t) * sceneScale * fitScale).toFixed(4)),
+    });
+  }
+
   // Toạ độ đã ở đúng không gian scene (và đúng tỷ lệ ảnh) ⇒ 'absolute' để
   // normalizeProfile không rescale lại. 'raw' sẽ ép ySpan, 'normalized' sẽ ép
   // bán kính về hằng số của dáng — cả hai đều xoá mất tỷ lệ của ảnh.
   points.profileSpace = 'absolute';
+  points.outerProfile = outerProfile;
   points.meta = {
     ...closed.meta,
     source: 'silhouette',
     modelType,
     photoAspect,
     heightUnits,
+    fitScale,
+    axisX: profile.axis,
+    handle: handleMeta,
+    trim: {
+      startRow: profile.rowStart,
+      endRow: profile.rowEnd,
+      spanRows,
+      maxRowRadius: maxR,
+      footRadiusPx: footR,
+      rimRatio: profile.rimRatio,
+    },
   };
   return points;
 }

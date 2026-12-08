@@ -470,10 +470,23 @@ export function buildClosedProfileFromOuter(outerPoints, options = {}) {
   //    thành ngoài hạ xuống (footR, 0) → chạy vào trong trên mặt bàn tới mép trong
   //    vành tiếp đất (contactR, 0) → lõm cong LÊN tới tâm đáy (0, footHeight).
   //    footRatio = contactR / footR  ⇒ recess luôn nằm trong vành chân.
-  const footR = outerAt(0);
+  // Bán kính vành chân: ưu tiên số ĐO TỪ ẢNH (caller truyền vào). Silhouette
+  // thật thường bị cắt một hai hàng bóng đổ ở đáy, nên `outerAt(0)` có thể nhỏ
+  // hơn bề rộng thật của hàng cuối ⇒ cho phép nới rộng tới 1.35×, và cũng cho
+  // co lại 0.55× khi hàng cuối bị bóng đổ vuốt ra ngoài.
+  const outerBaseR = outerAt(0);
+  const measuredFootR = Number.isFinite(options.footRadius) && options.footRadius > 1e-5
+    ? options.footRadius
+    : null;
+  const footR = measuredFootR === null
+    ? outerBaseR
+    : clamp(measuredFootR, 0.55 * outerBaseR, 1.35 * outerBaseR);
   const contactRatio = Math.min(0.94, Math.max(0.30, footRatio));
   const contactR = footR * contactRatio;
   const recessDepth = footHeight;
+  // Vành chân rộng hơn hàng thành ngoài thấp nhất ⇒ chạy ngang ra trên mặt bàn
+  // tới footR trước khi lõm vào, để đáy là vành khuyên phẳng chứ không hụt.
+  if (footR > outerBaseR + 1e-6) pts.push({ x: footR, y: 0 });
   pts.push({ x: contactR, y: 0 });                      // mép trong vành tiếp đất
   pts.push({ x: contactR * 0.62, y: recessDepth * 0.55 }); // lõm cong lên
   pts.push({ x: contactR * 0.26, y: recessDepth * 0.90 });

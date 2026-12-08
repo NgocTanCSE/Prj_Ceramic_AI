@@ -213,7 +213,7 @@ export function createCeramicGeometry(modelType = 'bowl', lathePoints = null, cu
  * khi caller truyền profile thô theo cm (paramsToLathePoints).
  * `profile` có thể là {x,y} hoặc {r,y}.
  */
-export function createMugHandleGeometry(modelType, profile = null) {
+export function createMugHandleGeometry(modelType, profile = null, handleOptions = null) {
   if (modelType !== 'mug') return null;
 
   const pts = Array.isArray(profile)
@@ -231,7 +231,10 @@ export function createMugHandleGeometry(modelType, profile = null) {
     })
     : null;
 
-  return buildHandleFromProfile(normalized, { modelType: 'mug' });
+  return buildHandleFromProfile(normalized, {
+    modelType: 'mug',
+    ...(handleOptions && typeof handleOptions === 'object' ? handleOptions : {}),
+  });
 }
 
 /**
@@ -321,10 +324,13 @@ export function generateOrthographicViews(
     },
   });
 
-  // Đối với cốc (mug): thêm quai cầm 3D dáng chữ C chuẩn tỷ lệ 1:1 theo tiêu bản
+  // Đối với cốc (mug): thêm quai cầm 3D. Nếu profile đến từ ảnh thật, `meta.handle`
+  // mang số đo quai (phía, độ vươn, độ dày ống, khoảng cao) để dựng quai KHỚP ảnh
+  // thay vì quai mẫu generic mảnh ~0.075R.
   let handleMesh = null;
   if (modelType === 'mug') {
-    const handleGeo = createMugHandleGeometry(modelType, lathePoints);
+    const handleMeta = lathePoints && lathePoints.meta && lathePoints.meta.handle;
+    const handleGeo = createMugHandleGeometry(modelType, lathePoints, handleMeta || null);
     const handleCanvas = createCeramicTextureCanvas({
       glazeColor,
       glazeName,

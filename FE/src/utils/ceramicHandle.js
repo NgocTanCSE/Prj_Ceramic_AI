@@ -132,8 +132,16 @@ export function buildMugHandleGeometry(profile = null, options = {}) {
   }
   const spanY = Math.max(0.3, maxY - minY);
 
-  const yTop = maxY - spanY * 0.20;
-  const yBottom = minY + spanY * 0.26;
+  // Vị trí chân quai tính theo tỉ lệ từ ĐỈNH profile (0 = miệng, 1 = đáy). Mặc
+  // định 0.20/0.74 tái tạo đúng hành vi cũ; ảnh thật đo được 0.10–0.80.
+  const fromTop = (v, dflt) => {
+    const n = Number(v);
+    return Math.min(0.95, Math.max(0.02, Number.isFinite(n) ? n : dflt));
+  };
+  const topFrac = fromTop(options.handleTopFrac, 0.20);
+  const bottomFrac = Math.max(fromTop(options.handleBottomFrac, 0.74), topFrac + 0.08);
+  const yTop = maxY - spanY * topFrac;
+  const yBottom = maxY - spanY * bottomFrac;
 
   const rTop = radiusAtHeight(hasProfile ? profile : null, yTop);
   const rBottom = radiusAtHeight(hasProfile ? profile : null, yBottom);
@@ -153,9 +161,15 @@ export function buildMugHandleGeometry(profile = null, options = {}) {
   const pTop = v3((rTop - sink) * outward, yTop, 0);
   const pBottom = v3((rBottom - sink) * outward, yBottom, 0);
 
-  // Độ vươn ra ngoài của quai: ~50% bán kính thân (tỷ lệ quai cốc thật),
-  // không phình quá xa làm mất cân đối tổng thể.
-  const reach = maxR * 0.42 + handleRadius * 1.4;
+  // Độ vươn ra ngoài của quai. Mặc định ~50% bán kính thân (quai mẫu generic).
+  // Ảnh thật đo được tới ~2× bán kính thân (quai dày, vươn xa) ⇒ cho phép
+  // truyền `reachRatio` = (khoảng cách mép ngoài quai / bán kính thân).
+  const reachRatio = Number.isFinite(options.reachRatio)
+    ? Math.min(2.6, Math.max(1.05, options.reachRatio))
+    : null;
+  const reach = reachRatio !== null
+    ? maxR * (reachRatio - 1)
+    : maxR * 0.42 + handleRadius * 1.4;
   const cTop = v3((rTop + reach * 0.72) * outward, yTop + spanY * 0.07, 0);
   const cBottom = v3((rBottom + reach * 0.62) * outward, yBottom - spanY * 0.04, 0);
   const mid = v3(
