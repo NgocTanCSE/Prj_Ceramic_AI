@@ -6,8 +6,14 @@
  * cùng một khối, dù ảnh khác nhau. Test đo trên 24 ảnh thật trong
  * FE/public/assets/products:
  *
- *  1. `buildProfileFromProductPhoto` phải dựng được 16/24 (8 ảnh chồng vật /
- *     chụp từ trên bị loại đúng lý do).
+ *  1. `buildProfileFromProductPhoto` phải dựng được 14/24; 10 ảnh còn lại không
+ *     phải silhouette của MỘT vật (5 chụp từ trên, 3 đống bát úp, 2 cả bộ nhiều
+ *     vật) nên bị loại đúng lý do và rơi về profile mẫu đúng loại.
+ *
+ *     Con số 14 (không phải 16) là kết quả ĐO: plate-001 (3 đĩa lá) và vase-005
+ *     (6 cốc) trước đây lọt bộ lọc và bị dựng thành "bát"/"đĩa" từ hợp nhiều
+ *     vật. Thêm phép đo "khe hở thông xuống đáy" (`group`) loại đúng 2 ảnh này
+ *     mà không đụng 16 ảnh một vật.
  *  2. Dáng dựng ra phải khớp silhouette ảnh — render IoU trung bình ≥ 0.80, và
  *     phải CAO HƠN profile mẫu cùng loại trên chính ảnh đó.
  *  3. Decal bóc từ ảnh phải có thật: `analyzeAndDeconstructSpecimen(..., {
@@ -162,6 +168,7 @@ const result = await page.evaluate(async (srcs) => {
     out.push({
       name,
       status: sh.status,
+      reason: sh.reason || null,
       type: sh.modelType || null,
       photoIou,
       archIou,
@@ -183,12 +190,21 @@ const wholeDecal = result.filter((r) => r.wholeDecal).length;
 
 console.log(`\nẢnh dựng được: ${ok.length}/${result.length} | bị loại: ${rejected.map((r) => r.name).join(', ') || 'không'}`);
 console.log(`IoU với ảnh: dáng thật ${meanPhoto.toFixed(3)} vs profile mẫu ${meanArch.toFixed(3)}`);
+console.log('Ảnh bị loại → loại + lý do:', rejected.map((r) => `${r.name}(${r.type || '?'}/${r.reason || '?'})`).join(' '));
 console.log(`Decal bóc được: mặc định ${defDecal}/${result.length} · khi nạp phôi ${wholeDecal}/${result.length}\n`);
 
-check('ảnh thư viện dựng được dáng (không còn lệ thuộc category)', ok.length >= 15,
+check('ảnh thư viện dựng được dáng (không còn lệ thuộc category)', ok.length === 14,
   `${ok.length}/${result.length}`);
-check('ảnh chồng vật / chụp từ trên bị loại đúng', rejected.length >= 7 && rejected.length <= 9,
-  `${rejected.length}`);
+// Danh sách chính xác, không phải khoảng: thêm/bớt một ảnh là đổi kết luận đo.
+check(
+  'ảnh chồng vật / chụp từ trên / cả bộ bị loại đúng',
+  JSON.stringify(rejected.map((r) => r.name).sort()) === JSON.stringify([
+    'bowl-001', 'bowl-003', 'bowl-006',
+    'plate-001', 'plate-002', 'plate-003', 'plate-004', 'plate-005', 'plate-006',
+    'vase-005',
+  ]),
+  `${rejected.length}: ${rejected.map((r) => r.name).join(', ')}`
+);
 check('dáng thật khớp silhouette ảnh — IoU trung bình ≥ 0.80', meanPhoto >= 0.80,
   meanPhoto.toFixed(3));
 check('dáng thật khớp ảnh HƠN profile mẫu', meanPhoto > meanArch + 0.05,

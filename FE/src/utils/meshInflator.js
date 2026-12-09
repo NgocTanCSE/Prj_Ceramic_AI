@@ -149,23 +149,119 @@ export function maskBoundingBox(mask, w, h) {
 }
 
 /**
+ * Đo "khe hở thông xuống đáy": dấu hiệu DUY NHẤT tách được ảnh chụp cả BỘ nhiều
+ * vật khỏi ảnh chụp MỘT thân gốm.
+ *
+ * Vì sao không dùng các phép dễ nghĩ:
+ *   - đếm cực trị biên trên/dưới: quai cốc cũng tạo cực trị ⇒ gán sai 4 ảnh một
+ *     vật (mug-002/005/006, vase-001). Đã đo và loại.
+ *   - đếm số "run" sáng trên mỗi hàng: quai, lỗ quai, phản quang đều tạo run
+ *     (mug-006 tới 7 run/hàng) — không phân biệt được gì.
+ *   - độ đặc (solidity) theo bao lồi: bát lòng sâu cũng 0.79–0.85, trùng nhóm.
+ *
+ * Phép đo dưới đây chỉ dựa vào một sự thật hình học: hai vật đặt CẠNH nhau thì
+ * khe giữa chúng là **khoảng trống chạy xuống tận đáy ảnh**; một cái bát lòng
+ * sâu hay vệt phản quang chỉ là lỗ KÍN bên trong thân.
+ *
+ *   Với mỗi hàng: lấy các đoạn mask liên tục có bề rộng ≥ 0.22·bw (một "nửa"
+ *   đủ lớn — mấu quai bao giờ cũng hẹp hơn nhiều). Nếu có ≥ 2 đoạn như vậy và
+ *   khe giữa chúng TRỐNG LIÊN TỤC từ hàng đó XUỐNG TẬN ĐÁY khối (≥ 85% số
+ *   hàng) ⇒ hàng đó là "khe hở thông đáy".
+ *
+ *   Điều kiện "xuống tận đáy" mới là điểm mấu chốt: vệt phản quang trong lòng
+ *   bát cũng là một lỗ, nhưng nó KÍN — bên dưới vẫn có thành bát, nên không
+ *   thông đáy. Đo trên 24 ảnh: bowl-005 (bát có vệt phản quang trắng lớn) = 0.00.
+ *
+ * Đo trên 24 ảnh thư viện ở 3 độ phân giải (192/256/320), lấy max để chắc chắn:
+ *   16 ảnh MỘT vật (kể cả 6 cốc có quai, bát lòng sâu bowl-002/004/005): 0.00
+ *   plate-001 0.09 · bowl-003 0.10 · bowl-006 0.10 · vase-005 0.16 · bowl-001 0.21
+ * Cả một vùng tham số (minRun 0.18–0.28, closeFrac 0.70–0.95) đều giữ được
+ * khoảng trống này ⇒ ngưỡng 0.04 không phải ăn may.
+ */
+const MULTI_VESSEL_MIN_RUN_FRAC = 0.22;
+const MULTI_VESSEL_CLOSE_FRAC = 0.85;
+const MULTI_VESSEL_THRESHOLD = 0.04;
+
+function measureOpenGapShare(mask, w, h, bbox) {
+  const { minX, maxX, minY, maxY } = bbox;
+  const bw = maxX - minX + 1;
+  const bh = maxY - minY + 1;
+  if (!(bw > 8) || !(bh > 8)) return 0;
+  const minRun = Math.max(4, Math.round(bw * MULTI_VESSEL_MIN_RUN_FRAC));
+  let openRows = 0;
+  for (let y = minY; y <= maxY; y++) {
+    // Các đoạn mask liên tục trên hàng này.
+    const runs = [];
+    let start = -1;
+    for (let x = minX; x <= maxX + 1; x++) {
+      const on = x <= maxX && !!mask[y * w + x];
+      if (on && start < 0) start = x;
+      if (!on && start >= 0) { runs.push({ a: start, z: x - 1, len: x - start }); start = -1; }
+    }
+    const big = runs.filter((r) => r.len >= minRun);
+    if (big.length < 2) continue;
+    // Khe giữa hai đoạn lớn phải TRỐNG LIÊN TỤC xuống tận đáy khối ⇒ thông ra đáy.
+    let open = false;
+    for (let k = 1; k < big.length && !open; k++) {
+      const gapA = big[k - 1].z + 2;
+      const gapZ = big[k].a - 2;
+      if (gapZ < gapA) continue;
+      let empty = 0;
+      let total = 0;
+      for (let yy = y; yy <= maxY; yy++) {
+        total += 1;
+        let any = false;
+        for (let xx = gapA; xx <= gapZ; xx++) {
+          if (mask[yy * w + xx]) { any = true; break; }
+        }
+        if (!any) empty += 1;
+      }
+      if (total > 0 && empty / total >= MULTI_VESSEL_CLOSE_FRAC) open = true;
+    }
+    if (open) openRows += 1;
+  }
+  return openRows / bh;
+}
+
+/**
+ * Ảnh này có phải HỢP của nhiều vật đặt cạnh nhau (một bộ sản phẩm) không?
+ *
+ * plate-001 (3 đĩa lá) và vase-005 (6 cốc đứng cạnh nhau) từng LỌT qua bộ lọc
+ * cũ vì ellipseIoU thấp (hợp nhiều lá) và widestAt không thấp — rồi bị dựng
+ * thành "bát" / "đĩa" từ đường viền của cả bộ (IoU 0.699 / 0.788).
+ */
+function detectMultiVessel(mask, w, h, bbox) {
+  const openShare = measureOpenGapShare(mask, w, h, bbox);
+  return {
+    multi: openShare >= MULTI_VESSEL_THRESHOLD,
+    openShare,
+  };
+}
+
+/**
  * Đánh giá mask có dùng được để suy hình khối tròn xoay hay không.
  *
- * Ảnh gốm thật có 3 kiểu chụp, và chỉ kiểu đầu tiên là suy được chiều cao:
- *   - `side`      nhìn ngang, một vật  → dùng được silhouette.
- *   - `top-down`  nhìn từ trên xuống    → ảnh chỉ có MẶT BẰNG, không có thông tin
- *                                        chiều cao. Dựng tròn xoay từ mask này
- *                                        sẽ biến chiếc đĩa thành khối cầu.
- *   - `pile`      nhiều vật xếp chồng   → đường viền là hợp của nhiều vật, không
- *                                        phải biên của một thân gốm.
+ * Ảnh gốm thật có 4 kiểu chụp, và chỉ kiểu đầu tiên là suy được chiều cao:
+ *   - `side`      nhìn ngang, MỘT vật    → dùng được silhouette.
+ *   - `top-down`  nhìn từ trên xuống     → ảnh chỉ có MẶT BẰNG, không có thông
+ *                                         tin chiều cao. Dựng tròn xoay từ mask
+ *                                         này sẽ biến chiếc đĩa thành khối cầu.
+ *   - `pile`      nhiều vật xếp chồng    → đường viền là hợp của nhiều vật,
+ *                                         không phải biên của một thân gốm.
+ *   - `group`     nhiều vật đặt CẠNH nhau (một bộ sản phẩm) → cũng là hợp
+ *                                         nhiều vật; nhận ra bằng khe hở thông
+ *                                         xuống đáy giữa hai nửa đủ lớn.
  *
- * Hai phép đo dưới đây được chọn vì chúng tách sạch trên 24 ảnh mẫu của dự án:
- *   - `ellipseIoU` ≥ 0.90 ⇒ ảnh top-down (5/6 đĩa, 0 ảnh nhìn ngang).
+ * Ba phép đo dưới đây tách sạch trên 24 ảnh mẫu của dự án:
+ *   - `ellipseIoU` ≥ 0.90 ⇒ ảnh top-down (5 ảnh đĩa, 0 ảnh nhìn ngang).
  *   - đỉnh rộng nằm sát đáy (`widestAt` < 0.40) và miệng hẹp (`topRatio` < 0.40)
  *     ⇒ đống nhiều vật (3/3 ảnh đống, 0 dương tính giả).
+ *   - khe hở thông đáy ≥ 4% chiều cao ⇒ bộ nhiều vật (plate-001, vase-005;
+ *     0 dương tính giả trên 16 ảnh một vật).
  *
- * @returns {{usable:boolean, reason:'ok'|'top-down'|'pile'|'degenerate',
- *            metrics:{aspect:number, ellipseIoU:number, widestAt:number, topRatio:number}}}
+ * @returns {{usable:boolean, reason:'ok'|'top-down'|'pile'|'group'|'degenerate',
+ *            metrics:{aspect:number, ellipseIoU:number, widestAt:number, topRatio:number,
+ *                     openGapShare:number}}}
  */
 export function analyzeSilhouetteGeometry(mask, w, h, bbox) {
   const empty = {
@@ -223,10 +319,16 @@ export function analyzeSilhouetteGeometry(mask, w, h, bbox) {
   const topRatio = tail.reduce((sum, value) => sum + value, 0) / Math.max(1, tail.length);
 
   const aspect = bh / bw;
-  const metrics = { aspect, ellipseIoU, widestAt, topRatio };
+  const metrics = { aspect, ellipseIoU, widestAt, topRatio, openGapShare: 0 };
 
   if (ellipseIoU >= 0.9) return { usable: false, reason: 'top-down', metrics };
   if (widestAt < 0.4 && topRatio < 0.4) return { usable: false, reason: 'pile', metrics };
+
+  // Bộ nhiều vật đặt cạnh nhau: khe giữa hai vật thông xuống đáy ảnh.
+  const multi = detectMultiVessel(mask, w, h, box);
+  metrics.openGapShare = multi.openShare;
+  if (multi.multi) return { usable: false, reason: 'group', metrics };
+
   return { usable: true, reason: 'ok', metrics };
 }
 

@@ -65,6 +65,7 @@ const sources = files.map((f) => ({
 const rows = await page.evaluate(async (srcs) => {
   const infl = await import('/src/utils/meshInflator.js');
   const ortho = await import('/src/utils/orthographicRenderer.js');
+  const cp = await import('/src/utils/ceramicProfile.js');
 
   const median = (arr) => {
     const s = Array.from(arr).sort((a, b) => a - b);
@@ -219,7 +220,14 @@ const rows = await page.evaluate(async (srcs) => {
     const handleHole = enclosedHoles(maskData.mask, maskData.w, maskData.h);
 
     if (!geometryCheck.usable) {
-      out.push({ name, usable: false, reason: geometryCheck.reason, aspect, handleHole });
+      out.push({
+        name,
+        usable: false,
+        reason: geometryCheck.reason,
+        aspect,
+        handleHole,
+        type: typeByShape,
+      });
       continue;
     }
 
@@ -346,14 +354,47 @@ console.log('');
   );
 }
 
-// 4) Ảnh không có chiều cao vẫn bị loại.
+// 4) Ảnh không có chiều cao / không phải một vật vẫn bị loại.
 {
   const rejected = rows.filter((r) => r.usable === false).map((r) => r.name).sort();
-  const expected = ['bowl-001', 'bowl-003', 'bowl-006', 'plate-002', 'plate-003', 'plate-004', 'plate-005', 'plate-006'];
+  const expected = [
+    'bowl-001', 'bowl-003', 'bowl-006',
+    'plate-001', 'plate-002', 'plate-003', 'plate-004', 'plate-005', 'plate-006',
+    'vase-005',
+  ];
   check(
-    '8 ảnh chụp từ trên / chồng vật vẫn bị loại',
+    '10 ảnh chụp từ trên / chồng vật / cả bộ vẫn bị loại',
     JSON.stringify(rejected) === JSON.stringify(expected),
     `nhận ${rejected.length}: ${rejected.join(', ')}`
+  );
+}
+
+// 5) Ảnh bị loại KHÔNG dùng dáng suy từ mask (mask là hợp nhiều vật nên
+//    `classifyLatheShape` trên nó vô nghĩa). App giữ `product.category` rồi lấy
+//    profile mẫu của loại đó — xem `DesignContext.selectProductForDesign`:
+//      setModelType(category) … if (shape.status === 'ok') setModelType(shape.modelType)
+//    Nên điều phải đo là: profile mẫu theo category của mọi ảnh bị loại đều dựng
+//    được một thân tròn xoay hợp lệ (đúng loại, kín, tỷ lệ trong khoảng hợp lý).
+{
+  const { buildLatheProfile } = await import(path.join(ROOT, 'FE/src/utils/ceramicProfile.js'));
+  const catOf = (name) => name.split('-')[0];
+  const bad = [];
+  for (const r of rows.filter((x) => x.usable === false)) {
+    const cat = catOf(r.name);
+    if (!['bowl', 'plate', 'vase', 'mug'].includes(cat)) { bad.push(`${r.name}: loại lạ "${cat}"`); continue; }
+    const prof = buildLatheProfile(cat);
+    const ys = prof.map((p) => p.y);
+    const xs = prof.map((p) => p.x);
+    const h = Math.max(...ys) - Math.min(...ys);
+    const d = 2 * Math.max(...xs);
+    const ok = prof.length >= 8 && Number.isFinite(h) && Number.isFinite(d)
+      && h > 0.05 && d > 0.05 && h / d > 0.03 && h / d < 6;
+    if (!ok) bad.push(`${r.name}: profile ${cat} không hợp lệ`);
+  }
+  check(
+    'ảnh bị loại dựng được mô hình mẫu ĐÚNG loại (dùng category)',
+    bad.length === 0,
+    bad.length ? bad.join(', ') : `${rows.filter((x) => x.usable === false).length} ảnh → profile mẫu hợp lệ`
   );
 }
 

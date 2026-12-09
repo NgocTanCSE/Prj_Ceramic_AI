@@ -92,6 +92,37 @@ function sideViewMug() {
   });
 }
 
+/** A group: three separate vessels side by side, with gaps that reach the ground. */
+function rowOfCups() {
+  const w = 240;
+  const h = 150;
+  const cups = [
+    { cx: 62, rx: 40, ry: 34 },
+    { cx: 132, rx: 42, ry: 38 },
+    { cx: 196, rx: 34, ry: 30 },
+  ];
+  return maskOf(w, h, (x, y) => cups.some((c) => {
+    const nx = (x - c.cx) / c.rx;
+    const ny = (y - (h - 20 - c.ry)) / c.ry;
+    return nx * nx + ny * ny <= 1;
+  }));
+}
+
+/** A deep bowl: wide rim up top, narrow foot, and a specular hole inside the well. */
+function deepBowlWithSpecularHole() {
+  const w = 200;
+  const h = 160;
+  return maskOf(w, h, (x, y) => {
+    const t = 1 - y / (h - 1); // 0 at bottom
+    const radius = 26 + 66 * Math.pow(t, 0.5); // narrow foot, wide rim
+    const inside = Math.abs(x - w / 2) <= radius;
+    if (!inside) return false;
+    // bright reflection inside the well -> a CLOSED hole, not a gap to the ground
+    const hole = ((x - w / 2) / 30) ** 2 + ((y - h * 0.30) / 16) ** 2 <= 1;
+    return !hole;
+  });
+}
+
 console.log('1) Ảnh nhìn ngang (dùng được silhouette) phải được chấp nhận');
 
 for (const [label, build] of [['bình nhìn ngang', sideViewVase], ['cốc nhìn ngang', sideViewMug]]) {
@@ -126,7 +157,29 @@ console.log('\n3) Ảnh nhiều vật xếp chồng phải bị loại (viền l
   );
 }
 
-console.log('\n4) Mask rỗng/suy biến không được dựng khối');
+console.log('\n4) Ảnh chụp CẢ BỘ nhiều vật phải bị loại (khe hở thông xuống đáy)');
+{
+  const info = rowOfCups();
+  const result = analyzeSilhouetteGeometry(info.mask, info.w, info.h, info.bbox);
+  check(
+    'hàng 3 cốc cạnh nhau',
+    !result.usable && result.reason === 'group',
+    `reason=${result.reason} openGap=${result.metrics.openGapShare.toFixed(2)}`
+  );
+}
+
+console.log('\n5) Một vật có LỖ KÍN bên trong (phản quang) KHÔNG được coi là nhiều vật');
+{
+  const info = deepBowlWithSpecularHole();
+  const result = analyzeSilhouetteGeometry(info.mask, info.w, info.h, info.bbox);
+  check(
+    'bát sâu có vệt phản quang trong lòng',
+    result.usable && result.reason === 'ok',
+    `reason=${result.reason} openGap=${result.metrics.openGapShare.toFixed(2)}`
+  );
+}
+
+console.log('\n6) Mask rỗng/suy biến không được dựng khối');
 {
   const empty = { mask: new Uint8Array(100), w: 10, h: 10, bbox: { minX: 10, maxX: 0, minY: 10, maxY: 0, count: 0 } };
   const result = analyzeSilhouetteGeometry(empty.mask, empty.w, empty.h, empty.bbox);

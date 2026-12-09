@@ -172,6 +172,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
             const messages = {
               'top-down': 'Ảnh chụp từ trên xuống chỉ thấy mặt bằng nên không dựng được chiều cao phôi. Bạn chụp ngang tầm mắt giúp mình nhé!',
               pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Bạn chụp riêng một vật giúp mình nhé!',
+              group: 'Ảnh chụp cả bộ nhiều vật nên đường viền là hợp nhiều vật. Bạn chụp riêng một vật giúp mình nhé!',
             };
             showToast(
               messages[geometryCheck.reason]

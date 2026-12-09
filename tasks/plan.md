@@ -198,3 +198,36 @@ là **hợp nhiều vật**. Không hướng nào trong 5 hướng dựng lại 
 8/8, xem `fbtype.mjs`. Nên đây là **giới hạn dữ liệu**, không phải lỗi thuật toán.
 
 Muốn vượt giới hạn này cần ảnh thứ hai (nhìn ngang) hoặc ảnh chụp 3/4 thấy được cả miệng và chân.
+
+## plate-001 & vase-005: bộ dò "khe hở thông xuống đáy" (2026-12-10)
+
+Hai ảnh này KHÔNG bị loại mà bị dựng SAI LOẠI: plate-001 (3 đĩa lá) → "bowl",
+vase-005 (6 cốc đứng cạnh nhau) → "plate". Đây là lỗi nặng hơn 8 ảnh bị loại,
+vì người dùng thấy một khối bịa hình mà vẫn tưởng là dáng thật của sản phẩm.
+
+Bốn phép dò "nhiều vật" đã đo và loại:
+- đếm cực trị biên trên/dưới: quai cốc cũng tạo cực trị → gán sai mug-002/005/006, vase-001
+- đếm số "run" sáng mỗi hàng: quai + lỗ quai + phản quang → mug-006 tới 7 run/hàng, vô dụng
+- độ đặc theo bao lồi (solidity): bát lòng sâu 0.79–0.85, trùng nhóm nhiều vật
+- harmonics đường viền mặt bằng: IoU 0.886 → 0.885, không có tín hiệu
+
+Phép dò được chọn — **khe hở thông xuống đáy**: trên mỗi hàng lấy các đoạn mask
+liên tục rộng ≥ 0.22·bw; nếu có ≥ 2 đoạn và khe giữa chúng trống liên tục từ hàng
+đó **xuống tận đáy khối** (≥ 85% số hàng) thì đó là hai vật đặt cạnh nhau.
+
+Điểm mấu chốt: vệt phản quang trong lòng bát cũng là "lỗ" nhưng **kín** — bên dưới
+vẫn có thành bát. Chỉ khe giữa hai vật mới thông xuống đáy.
+
+| ảnh | tỉ lệ hàng khe-thông-đáy (max qua 192/256/320) |
+|---|---|
+| 16 ảnh MỘT vật (6 cốc có quai, bowl-002/004/005 lòng sâu) | **0.00** mọi ảnh |
+| vase-005 (6 cốc) | 0.22 |
+| bowl-001 (8 bát úp) | 0.21 |
+| bowl-003 / bowl-006 | 0.14 / 0.11 |
+| plate-001 (3 đĩa lá) | 0.10 |
+
+Ngưỡng 0.04 nằm giữa 0.00 và 0.10 trong **toàn bộ** vùng tham số minRun 0.18–0.28,
+closeFrac 0.70–0.95 ⇒ không phải chỉnh cho vừa.
+
+Kết quả: 24/24 mô hình hợp lệ, 14 dựng từ ảnh (IoU 0.865 vs mẫu 0.750),
+10 ảnh rơi về profile mẫu ĐÚNG loại theo `product.category`.
