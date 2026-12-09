@@ -113,6 +113,17 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] T13.6: Đo 4 phương án khác đều **tệ hơn** trên ≥2/3 thước đo: lọc trung vị từng bên trước, loại hàng nhiễm bóng theo độ lệch, Savitzky–Golay bậc 2 (giữ miệng tốt nhưng thêm gợn), kẹp cung ellipse miệng (phá vase-006 có cổ thật)
 - [x] T13.7: Kết quả 16 ảnh dựng được: gợn thân **8.20% → 1.41%**, IoU **0.829 → 0.832**, gãy khúc lớn nhất **0.72% → 0.56%**. vase-004 7.89→1.35, mug-003 9.44→3.78, vase-001 3.41→1.17
 
+## T14. Cứu 8 ảnh bị loại (2026-12-10) — đo xong, KHÔNG có hướng nào đạt
+- [x] T14.1: Đo lại ước góc nhìn bằng `rowsBelow/R` trên chính ảnh: ảnh 0° → ước 17°; bát sâu 53–59° ở MỌI góc thật (0→80°); bình/cốc luôn 76°. Sai hệ thống, không dùng để đảo hình chiếu
+- [x] T14.2: Mô hình tham số đĩa ở góc ước được: 0.935–0.975, nhưng **profile mẫu ở cùng góc** đã 0.914–0.984 ⇒ lợi ích ≈ 0.01, là nhiễu chứ không phải dữ liệu ảnh
+- [x] T14.3: Khớp đường viền mặt bằng bằng harmonics k=3..10: IoU 0.886 → **0.885** (không đổi). "Scallop" 0.15–0.60 hoá ra là nhiễu raster, không phải mép có múi
+- [x] T14.4: Cắt bát trên cùng của đống rồi lật thành bát đứng: 0.694/0.610/0.446 (mẫu bát 0.573/0.575/0.314). **Không ổn định**: hàng cắt = 0.41 / 0.60 / 1.00 ở 3 độ phân giải
+- [x] T14.5: Đếm cực trị biên trên/dưới để nhận "nhiều vật": bắt được plate-001 + vase-005 nhưng gán sai 4 ảnh MỘT vật (mug-002/005/006, vase-001) ⇒ **đã revert**, không đưa vào code
+- [x] T14.6: Chốt: 5 ảnh đĩa chỉ có mặt bằng (không có chiều sâu), 3 ảnh đống bát là hợp nhiều vật. Là **giới hạn dữ liệu**, không phải lỗi thuật toán
+- [x] T14.7: Đo lại toàn bộ 24 ảnh qua đúng đường app: **24/24 ra mô hình hợp lệ, 100% đúng LOẠI** (16 dựng từ ảnh, 8 rơi về mẫu đúng loại). Ảnh bị loại không còn ra khối rác
+- [x] T14.8: Cổng xanh sau khi revert: `node --check`, `vite build`, 14/14 tool test, Playwright 63/63
+
+
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
 - [ ] Test tự động `cloudflareService` (mock fetch: 410/429/5xx/timeout)
@@ -129,6 +140,10 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 
 ## Giới hạn đã biết của silhouette 1 ảnh
 Ảnh đơn chỉ cho một **surface of revolution** xấp xỉ:
-- Ảnh chụp thẳng từ trên xuống chỉ có mặt bằng (không có chiều cao) → `analyzeSilhouetteGeometry` trả `top-down`, app dùng dáng chuẩn.
-- Ảnh nhiều vật xếp chồng có viền là hợp nhiều vật → trả `pile`, app dùng dáng chuẩn.
-- Ảnh chụp ngang một vật, nền sáng, không tay che → khớp tốt nhất.
+- Ảnh chụp thẳng từ trên xuống chỉ có mặt bằng (không có chiều cao) → `analyzeSilhouetteGeometry` trả `top-down`, app dùng dáng chuẩn (đúng loại).
+- Ảnh nhiều vật xếp chồng có viền là hợp nhiều vật → trả `pile`, app dùng dáng chuẩn (đúng loại).
+- Ảnh chụp ngang một vật, nền sáng, không tay che → khớp tốt nhất (IoU 0.85 trung bình 16 ảnh).
+
+**5 hướng cứu 8 ảnh bị loại đã đo và đều thất bại** (T14.1–T14.5). Đây là giới hạn THÔNG TIN
+của một ảnh đơn: đĩa chụp từ trên không có chiều sâu; đống bát là hợp nhiều vật. Muốn vượt cần
+thêm ảnh nhìn ngang, ảnh 3/4 thấy miệng + chân, hoặc người dùng chọn dáng.
