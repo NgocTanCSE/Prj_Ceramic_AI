@@ -524,7 +524,7 @@ function rowExtent(mask, w, y) {
  *   rowEnd:number, spanRows:number, maxR:number, rimRatio:number, footR:number,
  *   trimmed:number[]}}
  */
-function measureSilhouetteProfile(mask, w, h, bbox) {
+function measureSilhouetteProfile(mask, w, h, bbox, options = {}) {
   const { minY, maxY } = bbox || {};
   if (!Number.isFinite(minY) || !Number.isFinite(maxY)) return null;
 
@@ -551,31 +551,35 @@ function measureSilhouetteProfile(mask, w, h, bbox) {
   const wideRows = solid.filter((r) => r.coreWidth >= maxCoreWidth * BODY_ROW_KEEP_RATIO);
   const axis = medianOf((wideRows.length ? wideRows : solid).map((r) => r.coreMid));
 
-  // Bán kính hàng = bên THÂN, đo trên BIÊN NGOÀI CÙNG của hàng.
+  // Bán kính hàng = bề rộng THÂN, đo trên biên ngoài của hàng.
   //
-  // TRƯỚC ĐÂY: Math.min(trái, phải) theo TỪNG hàng. Với cốc, bên hẹp đổi qua lại
-  // giữa trái/phải ở từng hàng (nhiễu biên ±1px) ⇒ bán kính nhảy lên xuống 2–10%,
-  // Lathe chia 128 lát dọc biến nó thành các vòng gờ ngang. Đo trên 16 ảnh: dao
-  // động thân 8.2%, mug-003 10.9%, mug-006 11.7%.
+  // Ba cách đã đo trên 16 ảnh thư viện (dao động thân / IoU, σ=6):
+  //   min(trái,phải) từng hàng : nhiễu biên ±1px đổi bên mỗi hàng → vòng gờ ngang
+  //   chọn 1 bên cố định       : hết gờ, nhưng nếu bên đó có bóng đổ thì thân bị
+  //                              HỤT một đoạn → "eo" giả (thấy rõ trên bình trắng)
+  //   trung bình 2 bên         : nhiễu độc lập hai bên triệt được, nhưng hàng có
+  //                              quai bị kéo rộng
   //
-  // NAY: chọn MỘT bên thân cho cả ảnh (bên hẹp hơn ở đa số hàng). Bên kia là
-  // quai/bóng đổ nên bị bỏ; bên được chọn là biên liên tục ⇒ không còn nhảy.
-  const sides = rows.map((r) => {
+  // Lai: hàng lệch hai bên > ASYM thì một bên là quai/bóng (lấy bên hẹp); hàng
+  // cân thì lấy trung bình (triệt nhiễu, không bị hụt thân).
+  const ASYM_RATIO = 0.12;
+  const handleBand = (() => {
+    if (options.modelType !== 'mug') return null;
+    const hole = detectHandleHole(mask, w, h, { referenceLongEdge: Math.max(w, h) });
+    if (!hole.box) return null;
+    return { minY: hole.box.minY - 2, maxY: hole.box.maxY + 2 };
+  })();
+  const radii = rows.map((r) => {
     if (!r) return null;
-    return {
-      left: Math.max(0, axis - r.L),
-      right: Math.max(0, r.R - axis),
-    };
+    const left = Math.max(0, axis - r.L);
+    const right = Math.max(0, r.R - axis);
+    const inHandle = handleBand && r.y >= handleBand.minY && r.y <= handleBand.maxY;
+    const wide = Math.max(left, right);
+    const narrow = Math.min(left, right);
+    const asymmetric = wide > 1e-6 && (wide - narrow) / wide > ASYM_RATIO;
+    if (inHandle || asymmetric) return narrow;
+    return (left + right) / 2;
   });
-  let leftVotes = 0;
-  let rightVotes = 0;
-  for (const s of sides) {
-    if (!s) continue;
-    if (s.left < s.right) leftVotes += 1;
-    else if (s.right < s.left) rightVotes += 1;
-  }
-  const useLeftSide = leftVotes >= rightVotes;
-  const radii = sides.map((s) => (s ? (useLeftSide ? s.left : s.right) : null));
 
   // Điền hàng trống (mask thủng) bằng nội suy giữa hai hàng có dữ liệu
   const filled = radii.slice();
@@ -744,7 +748,9 @@ export function classifyLatheShape(mask, w, h, bbox, options = {}) {
   const box = isolated === mask
     ? bbox
     : maskBoundingBox(isolated, w, h);
-  const profile = measureSilhouetteProfile(isolated, w, h, box);
+  const profile = measureSilhouetteProfile(isolated, w, h, box, {
+    modelType: (options && options.modelType) || 'vase',
+  });
   if (!profile) return fallback;
 
   const hole = detectHandleHole(isolated, w, h, options);
@@ -828,7 +834,7 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
   const modelType = options.modelType || 'vase';
   const numSamples = Math.max(24, Math.floor(options.samples ?? 56));
 
-  const profile = measureSilhouetteProfile(isolated, w, h, workingBox);
+  const profile = measureSilhouetteProfile(isolated, w, h, workingBox, { modelType });
   if (!profile) return [];
 
   const { trimmed, maxR, spanRows, footR } = profile;
@@ -875,14 +881,16 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
   //
   // Làm mượt gaussian trên curve trước khi resample: khử lượng tử 1px và nhiễu
   // biên mask (bậc thang + dao động 1–2% do min(trái,phải)) nhưng vẫn giữ dáng.
-  // Mặc định σ=6. Đo trên 16 ảnh (dao động thân / IoU):
-  //   σ=0 : 4.60% / 0.860      σ=3 : 2.37% / 0.858
-  //   σ=6 : 1.84% / 0.851      σ=10: 0.90% / 0.840
-  // σ=6 là điểm gãy: gờ của bình (ca xấu nhất) 7.69% → 2.64% (-66%) mà IoU chỉ
-  // mất 0.009. σ=10 mượt hơn nhưng ăn vào eo/cổ thật (IoU 0.883 → 0.869).
+  // Mặc định σ=9. Đo trên 16 ảnh thư viện (dao động thân / sai hình thô):
+  //   σ=0 : 5.76% / 6.94%     σ=3 : 3.05% / 4.75%
+  //   σ=6 : 2.00% / 3.06%     σ=9 : 1.10% / 1.46%     σ=12: 0.69% / 0%
+  // (sai hình thô so với bản làm mượt mạnh — proxy cho dáng thật, bỏ qua nhiễu
+  //  biên để không thưởng cho việc bám nhiễu).
+  // σ=9 là điểm cuối còn giữ hình: bình hết "eo" giả (vase-001 3.41% → 1.29%)
+  // mà sai hình chỉ 1.46%; σ=12 bắt đầu bào mòn eo/cổ thật.
   const smoothSigma = Number.isFinite(options.smoothSigma)
     ? Math.max(0, options.smoothSigma)
-    : 6;
+    : 9;
   let curve = trimmed;
   if (smoothSigma > 0.05) {
     const radius = Math.max(1, Math.ceil(smoothSigma * 2.5));
