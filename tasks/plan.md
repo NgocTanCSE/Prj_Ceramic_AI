@@ -177,3 +177,24 @@ cũng hẹp dần đơn điệu — không phân biệt được với ellipse m
 - `for f in tools/test_*.mjs; do node "$f" || break; done` — 14/14 PASS
   (`test_bowl_photo` cần API `:8001`; `test_decal_raster` + `test_real_photo_shape` + `test_product_photo3d` cần dev server `:3101`)
 - `cd FE && npx playwright test` — 63/63 PASS
+
+## 8 ảnh bị loại: đã đo 5 hướng cứu, cả 5 đều không dựng được dáng thật (2026-12-10)
+
+Mục tiêu người dùng: *"bất kỳ mô hình nào vẫn sẽ phải đều được chuyển thành mô hình"*. 8 ảnh còn
+lại bị loại: bowl-001/003/006 (đống bát úp), plate-002..006 (chụp từ trên). Đã đo từng hướng trên
+chính 8 ảnh thật, dùng IoU render (64 lưới) làm thước đo:
+
+| Hướng | Kết quả đo | Kết luận |
+|---|---|---|
+| Ước góc nhìn từ ellipse miệng rồi đảo hình chiếu | Ước 17° khi ảnh 0°; bát sâu 53–59° ở mọi góc thật; đĩa 17→76° lệch 16–30° | sai hệ thống, không dùng được |
+| Mô hình tham số đĩa (chân × độ cong) ở góc ước được | tốt nhất 0.935–0.975 **nhưng** profile mẫu cùng góc đã 0.914–0.984 | lợi ích ≈ 0.01 = nhiễu, không phải dữ liệu ảnh |
+| Khớp đường viền mặt bằng (harmonics k=3..10) | IoU 0.886 → 0.885 (không đổi); "scallop" 0.15–0.60 chỉ là nhiễu raster | không có thông tin dạng sóng thật |
+| Cắt "bát trên cùng" của đống rồi lật úp thành bát đứng | 0.694 / 0.610 / 0.446 (mẫu bát 0.573 / 0.575 / 0.314) | đường cắt không ổn định: 0.41, 0.60, 1.00 ở 3 độ phân giải |
+| Đếm cực trị biên trên/dưới để nhận "nhiều vật" | thêm `group` bắt được plate-001 + vase-005 **nhưng** gán sai 4 ảnh MỘT vật (mug-002/005/006, vase-001) | đã thử và **revert** — làm hỏng ảnh tốt |
+
+Kết luận đo được: 5 ảnh đĩa chụp từ trên chỉ có **mặt bằng**, không có chiều sâu; 3 ảnh đống bát
+là **hợp nhiều vật**. Không hướng nào trong 5 hướng dựng lại đúng dáng như silhouette nhìn ngang
+(0.85). Cái đang làm đúng: ảnh bị loại vẫn ra **đúng LOẠI** (bowl/plate) qua profile mẫu — đã đo
+8/8, xem `fbtype.mjs`. Nên đây là **giới hạn dữ liệu**, không phải lỗi thuật toán.
+
+Muốn vượt giới hạn này cần ảnh thứ hai (nhìn ngang) hoặc ảnh chụp 3/4 thấy được cả miệng và chân.
