@@ -140,6 +140,36 @@ Hai bẫy đã đo và tránh:
 Giới hạn còn lại: vẫn là surface of revolution. Ảnh chụp từ trên / chồng nhiều vật, quai phía sau,
 tiết diện không tròn, chạm lộng thủng — không dựng được từ 1 ảnh.
 
+## Gờ ngang & eo giả trên thân dựng từ ảnh (2026-12-09)
+
+Triệu chứng người dùng thấy: bình trắng dựng từ ảnh bị "chồng vòng" (gờ ngang) và bị **eo** ở
+thân dù ảnh là hũ gần trụ. Hai nguyên nhân đo được, cả hai đều ở bước đọc bán kính:
+
+1. `min(trái, phải)` theo từng hàng — nhiễu biên mask ±1px làm bên hẹp đổi qua lại mỗi hàng,
+   bán kính nhảy 2–11% hàng này sang hàng kia; Lathe chia 128 lát dọc nên mỗi nhảy thành một gờ.
+2. Bán kính đo bằng pixel nguyên ⇒ curve là bậc thang tự thân; lọc trung vị *giữ* cạnh bậc thang.
+
+Đã sửa: **trung bình hai bên** (nhiễu độc lập triệt nhau), riêng hàng trong dải lỗ quai vẫn lấy
+bên hẹp (bên kia là quai); **Gaussian σ=9** trước resample, phản xạ ở hai đầu để không bẹt
+vành miệng/vành chân.
+
+Một phương án trung gian từng thử và **phải bỏ**: "chọn một bên cố định cho cả ảnh". Nó hết gợn
+nhưng bên được chọn bị bóng đổ studio làm hụt, nên bình trắng ra **eo giả + chân loe giả**.
+
+Đo trên 16 ảnh thư viện dựng được:
+
+| | gợn thân | IoU render | gãy khúc lớn nhất |
+|---|---|---|---|
+| min(trái,phải) mỗi hàng | 8.20 % | 0.829 | 0.72 % |
+| **trung bình hai bên + σ9** | **1.41 %** | **0.832** | **0.56 %** |
+
+Theo ảnh: vase-004 7.89→1.35 %, mug-003 9.44→3.78 %, vase-001 3.41→1.17 %.
+
+Các phương án đã đo và loại (tệ hơn trên ≥2/3 thước đo): lọc trung vị từng bên trước khi lấy
+trung bình; loại hàng nhiễm bóng theo ngưỡng lệch; Savitzky–Golay bậc 2 (giữ miệng chính xác
+hơn nhưng thêm gợn); kẹp cung ellipse miệng về hàng rộng nhất (phá vase-006 vì cổ thật của nó
+cũng hẹp dần đơn điệu — không phân biệt được với ellipse miệng).
+
 ## Lệnh verify
 - `node --check API/server.js API/aiService.js API/cloudflareService.js`
 - `cd API && PORT=8077 node server.js` → `curl localhost:8077/api/health`

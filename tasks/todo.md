@@ -104,6 +104,15 @@ Bối cảnh: sau T8.8 decal vẫn còn ba lỗi, cùng triệu chứng "một m
 - [x] T12.7: `createMugHandleGeometry` tự đọc `profile.meta.handle` → quai đo từ ảnh dùng ở mọi đường render, không cần truyền options
 - [x] T12.8: `tools/test_product_photo3d.mjs` — chốt 16/24, IoU ≥ 0.80, tốt hơn mẫu, decal 24/24 khi nạp phôi, mặc định 18/24 không đổi
 
+## T13. Hết gờ ngang + eo giả trên thân dựng từ ảnh (2026-12-09)
+- [x] T13.1: Xác nhận gờ là **geometry**, không phải texture: render màu phẳng cùng geometry vẫn có gờ
+- [x] T13.2: Gốc 1 — bán kính hàng lấy `min(trái, phải)` ⇒ bên hẹp đổi qua lại mỗi hàng do nhiễu biên ±1px. Gốc 2 — bán kính lượng tử theo pixel nên curve là bậc thang
+- [x] T13.3: **Bỏ** luật "chọn một bên cố định": bên đó bị bóng đổ làm hụt ⇒ bình trắng bị **eo giả** + loe chân giả (vase-001/004/006 render thành "hũ" méo)
+- [x] T13.4: Bán kính hàng = **trung bình hai bên** (nhiễu trái/phải độc lập nên triệt nhau), trừ hàng trong dải lỗ quai (ở đó bên hẹp mới là thân)
+- [x] T13.5: Gaussian σ=9 trước resample (phản xạ hai đầu) để khử lượng tử 1px
+- [x] T13.6: Đo 4 phương án khác đều **tệ hơn** trên ≥2/3 thước đo: lọc trung vị từng bên trước, loại hàng nhiễm bóng theo độ lệch, Savitzky–Golay bậc 2 (giữ miệng tốt nhưng thêm gợn), kẹp cung ellipse miệng (phá vase-006 có cổ thật)
+- [x] T13.7: Kết quả 16 ảnh dựng được: gợn thân **8.20% → 1.41%**, IoU **0.829 → 0.832**, gãy khúc lớn nhất **0.72% → 0.56%**. vase-004 7.89→1.35, mug-003 9.44→3.78, vase-001 3.41→1.17
+
 ## Việc đang mở
 - [ ] Rate-limit + cache cho endpoint AI
 - [ ] Test tự động `cloudflareService` (mock fetch: 410/429/5xx/timeout)
