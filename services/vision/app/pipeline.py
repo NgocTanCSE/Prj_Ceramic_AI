@@ -1,3 +1,5 @@
+import math
+
 import cv2
 import numpy as np
 
@@ -119,7 +121,27 @@ def plan_footprint(mask, bbox):
     bh = bbox["maxY"] - bbox["minY"] + 1
     half_width = max(1.0, max(bw, bh) / 2.0)
     scene_scale = C.SILHOUETTE_MAX_RADIUS / half_width
-    return half_width, scene_scale
+    plan = _ellipse_params(mask)
+    ellipse = None
+    if plan is not None:
+        cx, cy, a, b, theta, _ = plan
+        ellipse = {
+            "center": [round(cx, 2), round(cy, 2)],
+            "major": round(2.0 * a, 2),
+            "minor": round(2.0 * b, 2),
+            "angleDeg": round(math.degrees(theta), 2),
+            "aspect": round(a / max(b, 1e-6), 4),
+        }
+    tilt_deg = None
+    if ellipse is not None and ellipse["aspect"] > 1e-6:
+        tilt_deg = round(math.degrees(math.acos(min(1.0, min(1.0, 1.0 / ellipse["aspect"])))), 2)
+    return {
+        "halfWidth": half_width,
+        "sceneScale": scene_scale,
+        "ellipse": ellipse,
+        "tiltDeg": tilt_deg,
+        "note": "footprint đo trên ảnh; khối dựng tròn nên méo nghiêng không được bù",
+    }
 
 
 def reference_section(model_type, half_width, scene_scale):
@@ -184,12 +206,13 @@ def analyze(mask, model_type_hint=None, want_modulation=True):
 
     if status == "partial":
         model_type = model_type_hint if model_type_hint in archetype.PROFILE_SPEC else "plate"
-        half_width, scene_scale = plan_footprint(mask, box)
-        section = reference_section(model_type, half_width, scene_scale)
+        footprint = plan_footprint(mask, box)
+        section = reference_section(model_type, footprint["halfWidth"], footprint["sceneScale"])
         result["modelType"] = model_type
         result["lathePoints"] = section["points"]
         result["latheMeta"] = section["meta"]
         result["shapeSource"] = {"rim": "none", "section": "reference"}
+        result["footprint"] = footprint
         if want_modulation and model_type in ("plate", "bowl"):
             modulation = estimate_modulation(mask)
             result["modulation"] = modulation
@@ -214,9 +237,10 @@ def analyze(mask, model_type_hint=None, want_modulation=True):
     handle = lathe["meta"].get("handle")
     if model_type == "mug" and handle:
         result["handles"] = [{
-            "attachY": 0.55,
+            "attachY": round(handle["attachY"], 4),
             "reach": round(handle["reachRatio"], 4),
             "side": "right" if handle["outward"] > 0 else "left",
+            "holeHeight": round(handle["holeHeight"], 4),
         }]
         result["handleShape"] = {
             "outward": handle["outward"],

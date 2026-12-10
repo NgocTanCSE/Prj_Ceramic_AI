@@ -109,6 +109,7 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         "outerProfile": shape.get("outerProfile") if options.wantProfile else None,
         "modulation": shape["modulation"],
         "handles": shape["handles"],
+        "footprint": shape.get("footprint"),
         "metrics": shape["metrics"],
         "warnings": [shape["reason"]] if shape["reason"] else [],
         "segmentation": seg_source,

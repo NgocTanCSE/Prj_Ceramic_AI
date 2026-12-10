@@ -62,16 +62,18 @@ def apply_modulation(mesh, points, modulation):
 
 def build_handle_sweep(handle, height_units, max_radius):
     reach = float(handle.get("reach") or 1.35)
-    attach_y_ratio = float(handle.get("attachY") or 0.55)
+    attach_y_ratio = float(handle.get("attachY") if handle.get("attachY") is not None else 0.55)
+    hole_height = float(handle.get("holeHeight") or 0.40)
     side = -1.0 if handle.get("side") == "left" else 1.0
     outer_r = max_radius * reach
     inner_r = max_radius * 0.96
     cy = -height_units / 2.0 + attach_y_ratio * height_units
-    half_h = height_units * 0.20
+    half_h = max(height_units * 0.10,
+                 min(height_units * 0.46, height_units * hole_height * 0.62))
 
-    segments = 40
-    tube_segments = 10
-    tube_r = max_radius * 0.075
+    segments = 48
+    tube_segments = 12
+    tube_r = max_radius * 0.062
 
     t = np.linspace(-math.pi / 2.0, math.pi / 2.0, segments)
     centres = np.stack([

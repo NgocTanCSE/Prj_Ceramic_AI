@@ -488,9 +488,13 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
                     if xs.size:
                         max_reach_px = max(max_reach_px, int(axis_px) - int(xs.min()))
             reach_over_r = max_reach_px / max(1e-6, max_r)
+            hole_mid_y = (hb["minY"] + hb["maxY"]) / 2.0
             handle_meta = {
                 "outward": outward,
                 "reachRatio": min(2.5, max(1.1, reach_over_r)),
+                "attachY": max(0.15, min(0.90, (profile["rowStart"] - hole_mid_y)
+                                        / max(1e-6, float(span_rows)))),
+                "holeHeight": (hb["maxY"] - hb["minY"] + 1) / max(1e-6, float(span_rows)),
             }
 
     scene_fit = 0.92
