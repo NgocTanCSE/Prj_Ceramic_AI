@@ -4,8 +4,7 @@
  * Cơ chế:
  *  - Render mô hình 3D (scene đã có sẵn trong CeramicCanvas3D, cùng Material/Men/Decal) từ
  *    góc nhìn trước (orthographic front) sang một WebGLRenderTarget → lấy pixel RGBA.
- *  - Lấy mask silhouette ảnh gốc (dùng extractSilhouetteMaskFromCanvas của meshInflator —
- *    tự động dò màu nền 4 góc) + pixel RGBA ảnh gốc.
+ *  - Lấy mask silhouette ảnh gốc (tự dò màu nền 4 góc) + pixel RGBA ảnh gốc.
  *  - Tính: silhouetteIoU (robust, bất kể ánh sáng) + rgbMse (bắt lệch màu/sắc nét).
  *  - score = 0.65*IoU + 0.35*(1 - MSE/1180). 0..1.
  *
@@ -14,7 +13,54 @@
  * (ứng dụng không bao giờ crash). Chỉ chạy ở trình duyệt (có WebGL + DOM).
  */
 import * as THREE from 'three';
-import { extractSilhouetteMaskFromCanvas } from './meshInflator.js';
+
+/** Mask nhị phân từ ảnh: pixel khác màu nền 4 góc và không trong suốt. */
+export function extractSilhouetteMaskFromCanvas(canvas) {
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const w = canvas.width;
+  const h = canvas.height;
+  const data = ctx.getImageData(0, 0, w, h).data;
+  const corners = [0, (w - 1) * 4, ((h - 1) * w) * 4, ((h - 1) * w + w - 1) * 4];
+  let bgR = 255, bgG = 255, bgB = 255, bgCount = 0;
+  for (const c of corners) {
+    if (data[c + 3] > 20) {
+      bgR += data[c];
+      bgG += data[c + 1];
+      bgB += data[c + 2];
+      bgCount++;
+    }
+  }
+  if (bgCount > 0) {
+    bgR = Math.round(bgR / (bgCount + 1));
+    bgG = Math.round(bgG / (bgCount + 1));
+    bgB = Math.round(bgB / (bgCount + 1));
+  }
+  const mask = new Uint8Array(w * h);
+  let minX = w, maxX = 0, minY = h, maxY = 0;
+  let objectPixels = 0;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const idx = (y * w + x) * 4;
+      const diff = Math.abs(data[idx] - bgR) + Math.abs(data[idx + 1] - bgG)
+        + Math.abs(data[idx + 2] - bgB);
+      if (data[idx + 3] > 30 && diff > 35) {
+        mask[y * w + x] = 1;
+        objectPixels++;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
+        if (y > maxY) maxY = y;
+      }
+    }
+  }
+  return {
+    mask,
+    w,
+    h,
+    bbox: { minX, maxX, minY, maxY, count: objectPixels },
+    isEmpty: objectPixels < 50,
+  };
+}
 
 /** IoU giữa 2 mask nhị phân Uint8Array(0/1) kích thước w*h. */
 export function silhouetteIoU(maskA, maskB, w, h) {

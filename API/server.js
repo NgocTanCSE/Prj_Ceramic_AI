@@ -41,6 +41,7 @@ try {
 
 // Import AI backend — Cloudflare LLaMA (primary) with rule-engine fallback
 import { promptTo3DConcept, imageTo3DConcept, chatWithAdvisor, getAiBackendStatus } from './aiService.js';
+import { photoTo3d, visionHealth } from './visionClient.js';
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -62,6 +63,9 @@ app.use(cors({
 app.options('*', cors({ origin: apiCorsOrigin, credentials: true }));
 app.use(express.json({ limit: '30mb' }));
 app.use(express.urlencoded({ extended: true, limit: '30mb' }));
+app.use('/api/3d/models', express.static(path.resolve(__dirname, 'public/models'), {
+  setHeaders: (res) => res.setHeader('Content-Type', 'model/gltf-binary'),
+}));
 
 // Ceramic Culture & Glaze Knowledge Base
 const ceramicKnowledge = {
@@ -197,18 +201,47 @@ app.post('/api/ai/prompt-to-3d', async (req, res) => {
   }
 });
 
-// 1c. Image → 3D concept (Cloudflare vision → rule engine)
+// 1c. Image → 3D model (Vision service: rembg → OpenCV → trimesh → GLB)
+// Falls back to the Cloudflare vision concept when the vision service is down.
 app.post('/api/ai/image-to-3d', async (req, res) => {
   try {
-    const { imageBase64, prompt } = req.body;
+    const { imageBase64, prompt, productId, modelTypeHint, options } = req.body;
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({ success: false, message: 'Vui lòng tải lên ảnh tiêu bản' });
     }
-    const concept = await imageTo3DConcept(imageBase64, prompt || '');
-    res.json(concept);
+
+    let model = null;
+    try {
+      model = await photoTo3d({
+        imageBase64,
+        productId,
+        modelTypeHint,
+        options: options || {},
+      });
+    } catch (visionErr) {
+      console.warn('[AI Engine] Vision service không khả dụng:', visionErr.message);
+    }
+
+    if (!model) {
+      const concept = await imageTo3DConcept(imageBase64, prompt || '');
+      return res.json({ ...concept, engine: 'cloudflare-concept', vision: false });
+    }
+
+    res.json({
+      ...model,
+      engine: 'vision-3d',
+      vision: true,
+      prompt: prompt || null,
+    });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Lỗi xử lý Ảnh sang 3D', error: error.message });
   }
+});
+
+// 1d. Vision service health (proxy, for ops + FE gating)
+app.get('/api/ai/health', async (req, res) => {
+  const vision = await visionHealth();
+  res.json({ success: true, ai: getAiBackendStatus(), vision });
 });
 
 // 2. AI Co-Creator: 6-View Vector Concept Generator

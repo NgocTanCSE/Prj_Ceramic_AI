@@ -1,6 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
-import ecommerceData from '../data/ecommerce_pottery_products.json';
-import { PRODUCTS, CATEGORY_LABELS } from '../data/products';
+import { BUNDLED_PRODUCTS, loadProducts, CATEGORY_LABELS } from '../data/products';
 import { ProductCard } from '../ui/Card';
 import PageShell, { PageHeader } from '../components/PageShell';
 import { useDesign } from '../contexts/DesignContext';
@@ -11,14 +10,27 @@ import { useReveal } from '../motion';
 export default function GalleryScreen() {
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [isLoading, setIsLoading] = useState(true);
+  const [products, setProducts] = useState(BUNDLED_PRODUCTS);
+  const [categories, setCategories] = useState(['vase', 'mug', 'bowl', 'plate']);
 
   const { selectProductForDesign, setModelType } = useDesign();
   const { setActiveTab } = useNavigation();
   const { showToast } = useToast();
 
   useEffect(() => {
+    let cancelled = false;
     const timer = setTimeout(() => setIsLoading(false), 200);
-    return () => clearTimeout(timer);
+    loadProducts().then((result) => {
+      if (cancelled) return;
+      setProducts(result.products);
+      if (Array.isArray(result.categories) && result.categories.length) {
+        setCategories(result.categories);
+      }
+    });
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
   }, []);
 
   const gridRef = useReveal({ stagger: 55 }, [categoryFilter, isLoading]);
@@ -34,17 +46,16 @@ export default function GalleryScreen() {
   };
 
   const categoryTabs = useMemo(() => {
-    const rawCategories = ecommerceData.categories || [];
     const uniqueCategories = Array.from(
-      new Set([...rawCategories, ...PRODUCTS.map((p) => p.category)])
+      new Set([...categories, ...products.map((p) => p.category)])
     ).filter(Boolean);
 
     const tabs = [
-      { id: 'all', label: 'Toàn bộ phôi thực tế', count: PRODUCTS.length },
+      { id: 'all', label: 'Toàn bộ phôi thực tế', count: products.length },
     ];
 
     uniqueCategories.forEach((catKey) => {
-      const count = PRODUCTS.filter((p) => p.category === catKey).length;
+      const count = products.filter((p) => p.category === catKey).length;
       if (count > 0) {
         tabs.push({
           id: catKey,
@@ -55,12 +66,12 @@ export default function GalleryScreen() {
     });
 
     return tabs;
-  }, []);
+  }, [categories, products]);
 
   const displayItems =
     categoryFilter === 'all'
-      ? PRODUCTS
-      : PRODUCTS.filter((item) => item.category === categoryFilter);
+      ? products
+      : products.filter((item) => item.category === categoryFilter);
 
   return (
     <div ref={gridRef} className="w-full bg-ceramic-paper">

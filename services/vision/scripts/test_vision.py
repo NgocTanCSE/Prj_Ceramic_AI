@@ -1,0 +1,175 @@
+import base64
+import io
+import os
+import sys
+
+import numpy as np
+import trimesh
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import main, mesh as mesh_mod, silhouette
+
+SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "..",
+                       "FE", "src", "data", "processed")
+
+
+def rasterize(vertices, faces, size=256):
+    grid = np.zeros((size, size), dtype=bool)
+    xy = vertices[:, [0, 1]]
+    lo = xy.min(axis=0)
+    hi = xy.max(axis=0)
+    span = np.maximum(hi - lo, 1e-9)
+    scale = (size - 1) / float(span.max())
+    norm = (xy - lo) * scale
+    norm[:, 0] += (size - 1 - span[0] * scale) / 2.0
+    norm[:, 1] += (size - 1 - span[1] * scale) / 2.0
+    norm[:, 1] = (size - 1) - norm[:, 1]
+    tris = norm[faces]
+    for tri in tris:
+        x0 = int(max(0, np.floor(tri[:, 0].min())))
+        x1 = int(min(size - 1, np.ceil(tri[:, 0].max())))
+        y0 = int(max(0, np.floor(tri[:, 1].min())))
+        y1 = int(min(size - 1, np.ceil(tri[:, 1].max())))
+        if x1 < x0 or y1 < y0:
+            continue
+        (ax, ay), (bx, by), (cx, cy) = tri
+        denom = (by - cy) * (ax - cx) + (cx - bx) * (ay - cy)
+        if abs(denom) < 1e-12:
+            continue
+        for y in range(y0, y1 + 1):
+            for x in range(x0, x1 + 1):
+                w1 = ((by - cy) * (x - cx) + (cx - bx) * (y - cy)) / denom
+                w2 = ((cy - ay) * (x - cx) + (ax - cx) * (y - cy)) / denom
+                w3 = 1.0 - w1 - w2
+                if w1 >= -1e-6 and w2 >= -1e-6 and w3 >= -1e-6:
+                    grid[y, x] = True
+    return grid
+
+
+def fit_mask(mask, size=256):
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return np.zeros((size, size), dtype=bool)
+    crop = mask[ys.min():ys.max() + 1, xs.min():xs.max() + 1].astype(bool)
+    h, w = crop.shape
+    scale = (size - 1) / max(h, w)
+    nw = max(1, int(round(w * scale)))
+    nh = max(1, int(round(h * scale)))
+    ys2 = (np.arange(nh) / scale).astype(int).clip(0, h - 1)
+    xs2 = (np.arange(nw) / scale).astype(int).clip(0, w - 1)
+    small = crop[np.ix_(ys2, xs2)]
+    out = np.zeros((size, size), dtype=bool)
+    oy = (size - nh) // 2
+    ox = (size - nw) // 2
+    out[oy:oy + nh, ox:ox + nw] = small
+    return out
+
+
+def front_iou(result):
+    scene = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(result["glbBase64"])),
+        file_type="glb",
+        force="mesh",
+    )
+    mesh_sil = rasterize(scene.vertices, scene.faces)
+    from PIL import Image
+
+    mask = np.asarray(Image.open(io.BytesIO(base64.b64decode(
+        result["maskPng"].split(",", 1)[1])))) > 128
+    photo_sil = fit_mask(mask)
+    union = (mesh_sil | photo_sil).sum()
+    return float((mesh_sil & photo_sil).sum() / union) if union else 0.0
+
+
+def test_lathe_follows_photo_mask():
+    raw = open(os.path.join(SAMPLES, "pottery-vase-006.png"), "rb").read()
+    result = main._process(raw, "pottery-vase-006")
+    assert result["status"] == "ok", result["status"]
+    assert result["modelType"] == "vase", result["modelType"]
+    assert result["mesh"]["watertight"] is True
+    iou = front_iou(result)
+    assert iou >= 0.85, f"front silhouette IoU {iou:.3f} < 0.85"
+
+
+def test_top_down_plate_is_partial_with_measured_rim():
+    raw = open(os.path.join(SAMPLES, "pottery-plate-004.png"), "rb").read()
+    result = main._process(raw, "pottery-plate-004")
+    assert result["status"] == "partial", result["status"]
+    assert result["shapeSource"] == {"rim": "measured", "section": "reference"}, result["shapeSource"]
+    assert result["modulation"]["k"] in (4, 6), result["modulation"]
+    assert 0.01 <= result["modulation"]["amplitude"] <= 0.08, result["modulation"]
+    assert result["uvMode"] == "planar-top", result["uvMode"]
+    assert result["mesh"]["watertight"] is True
+
+
+def test_group_photo_is_rejected():
+    raw = open(os.path.join(SAMPLES, "pottery-vase-005.png"), "rb").read()
+    result = main._process(raw, "pottery-vase-005")
+    assert result["status"] == "rejected", result["status"]
+    assert result["reason"] == "group", result["reason"]
+    assert result["glbBase64"] is None
+
+
+def test_dimensions_never_claim_measured_millimetres():
+    raw = open(os.path.join(SAMPLES, "pottery-mug-003.png"), "rb").read()
+    result = main._process(raw, "pottery-mug-003")
+    assert result["dimensions"]["source"] == "reference", result["dimensions"]
+    assert result["wallThickness"]["source"] == "assumed", result["wallThickness"]
+
+
+def test_handle_only_for_mug():
+    mug = main._process(open(os.path.join(SAMPLES, "pottery-mug-001.png"), "rb").read(), "pottery-mug-001")
+    vase = main._process(open(os.path.join(SAMPLES, "pottery-vase-001.png"), "rb").read(), "pottery-vase-001")
+    assert mug["handles"], "mug phải có quai"
+    assert not vase["handles"], "bình không được gắn quai"
+
+
+def test_glb_has_texture_uv_and_roughness():
+    raw = open(os.path.join(SAMPLES, "pottery-bowl-002.png"), "rb").read()
+    result = main._process(raw, "pottery-bowl-002")
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(result["glbBase64"])),
+        file_type="glb",
+        force="mesh",
+    )
+    assert mesh.visual.uv is not None, "GLB thiếu UV"
+    material = mesh.visual.material
+    assert abs(float(material.roughnessFactor) - 0.15) < 1e-6, material.roughnessFactor
+    assert material.baseColorTexture is not None, "GLB thiếu texture"
+
+
+def test_capacity_is_integrated_not_constant():
+    bowl = main._process(open(os.path.join(SAMPLES, "pottery-bowl-002.png"), "rb").read(), "pottery-bowl-002")
+    mug = main._process(open(os.path.join(SAMPLES, "pottery-mug-003.png"), "rb").read(), "pottery-mug-003")
+    assert bowl["volumeMl"] != mug["volumeMl"], "dung tích phải tính từ mesh, không dùng hằng số"
+    assert 50 < mug["volumeMl"] < 1000, mug["volumeMl"]
+    assert 100 < bowl["volumeMl"] < 2000, bowl["volumeMl"]
+
+
+def test_corner_mask_fallback_matches_rembg_verdict():
+    from PIL import Image
+
+    raw = open(os.path.join(SAMPLES, "pottery-vase-006.png"), "rb").read()
+    rgba = np.array(Image.open(io.BytesIO(raw)).convert("RGBA"))
+    mask = main._segmenter._corner_mask(rgba)
+    assert mask.sum() > 1000, int(mask.sum())
+    geometry = silhouette.analyze_geometry(mask, silhouette.bbox_of(mask))
+    assert geometry["status"] == "ok", geometry["status"]
+
+
+if __name__ == "__main__":
+    tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
+    failed = 0
+    for fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {fn.__name__}")
+        except AssertionError as exc:
+            failed += 1
+            print(f"  FAIL  {fn.__name__} — {exc}")
+    print()
+    if failed:
+        print(f"FAIL — {failed}/{len(tests)}")
+        sys.exit(1)
+    print(f"PASS — {len(tests)} tests")

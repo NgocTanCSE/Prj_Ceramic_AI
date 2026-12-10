@@ -1,47 +1,59 @@
 import { test, expect } from '@playwright/test';
-import { gotoHome, sidebarNav, NAV } from './helpers.js';
+import { gotoHome } from './helpers.js';
 
-/**
- * Shape accuracy — mô hình 3D phải đúng silhouette ảnh đầu vào:
- * vẽ mask tổng hợp (bình/vase) → extractSymmetricLatheProfileFromMask →
- * LatheGeometry → render front view → đo silhouette IoU vs mask gốc.
- *
- * NOTE: dùng đúng hàm `generateOrthographicViews()` của project thay vì dựng
- * WebGL thủ công — vừa kiểm tra shape, vừa kiểm tra view-01 mà user nhìn.
- */
-
-test.describe('Shape accuracy (silhouette từ ảnh)', () => {
+test.describe('Shape accuracy (silhouette dựng ra)', () => {
   test.beforeEach(async ({ page }) => {
     await gotoHome(page);
   });
 
-  test('lathe từ mask bình → view front khớp silhouette IoU ≥ 0.85', async ({ page }) => {
+  test('lathe từ mặt cắt bình → view front khớp silhouette IoU ≥ 0.85', async ({ page }) => {
     const iou = await page.evaluate(async () => {
-      const infl = await import('/src/utils/meshInflator.js');
+      const mdl = await import('/src/utils/renderFidelity.js');
+      const cp = await import('/src/utils/ceramicProfile.js');
       const ortho = await import('/src/utils/orthographicRenderer.js');
 
-      // 1) Mask tổng hợp: thân bình đối xứng (W=120,H=160 trong frame 160×200)
-      const W = 160, H = 200;
+      const W = 160;
+      const H = 200;
       const cnv = document.createElement('canvas');
-      cnv.width = W; cnv.height = H;
+      cnv.width = W;
+      cnv.height = H;
       const ctx = cnv.getContext('2d');
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#333';
-      // bình: chân rộng 60, thân bầu 100, cổ 44, miệng loe 52 (y từ 30→170)
       ctx.beginPath();
-      ctx.moveTo(50, 170); ctx.lineTo(110, 170);          // chân
-      ctx.quadraticCurveTo(112, 130, 128, 110);           // vai phải
-      ctx.quadraticCurveTo(112, 70, 102, 60);             // eo phải
-      ctx.lineTo(102, 40); ctx.lineTo(58, 40);            // cổ
+      ctx.moveTo(50, 170); ctx.lineTo(110, 170);
+      ctx.quadraticCurveTo(112, 130, 128, 110);
+      ctx.quadraticCurveTo(112, 70, 102, 60);
+      ctx.lineTo(102, 40); ctx.lineTo(58, 40);
       ctx.lineTo(58, 60);
       ctx.quadraticCurveTo(48, 70, 32, 110);
       ctx.quadraticCurveTo(48, 130, 50, 170);
       ctx.closePath(); ctx.fill();
 
-      const { mask, w, h, bbox } = infl.extractSilhouetteMaskFromCanvas(cnv);
-      const lathe = infl.extractSymmetricLatheProfileFromMask(mask, w, h, bbox);
+      const { mask, w, h, bbox } = mdl.extractSilhouetteMaskFromCanvas(cnv);
 
-      // 2) Dùng đúng pipeline project: men trắng để tách silhouette khỏi nền
+      const rows = [];
+      for (let y = bbox.maxY; y >= bbox.minY; y--) {
+        let lo = -1;
+        let hi = -1;
+        for (let x = 0; x < w; x++) if (mask[y * w + x]) { lo = x; break; }
+        for (let x = w - 1; x >= 0; x--) if (mask[y * w + x]) { hi = x; break; }
+        rows.push({ r: lo < 0 ? 0 : (hi - lo) / 2 });
+      }
+      const maxR = Math.max(...rows.map((r) => r.r), 1e-6);
+      const scale = 1.3 / maxR;
+      const outer = rows.map((row, index) => ({ y: index * scale, r: Math.max(0.5, row.r * scale) }));
+      const height = rows.length * scale;
+      const lathe = cp.buildClosedProfileFromOuter(outer, {
+        modelType: 'vase',
+        height,
+        maxRadius: 1.3,
+        outerSamples: 56,
+      });
+      for (const p of lathe) p.y -= height / 2;
+      lathe.profileSpace = 'absolute';
+
       const views = ortho.generateOrthographicViews(
         null, 'vase', '#FFFFFF', 0.9, lathe, 'none', '', 'Men Trắng', null, 'none'
       );
@@ -54,18 +66,17 @@ test.describe('Shape accuracy (silhouette từ ảnh)', () => {
       const rctx = rc.getContext('2d');
       rctx.drawImage(img, 0, 0, S, S);
       const rd = rctx.getImageData(0, 0, S, S).data;
-      // nền 6-view: #F8F7F4 (248,247,244) — object tối hơn nền
       let rMinX = S, rMaxX = -1, rMinY = S, rMaxY = -1;
       for (let y = 0; y < S; y++)
         for (let x = 0; x < S; x++) {
           const i = (y * S + x) * 4;
           const lum = (rd[i] + rd[i + 1] + rd[i + 2]) / 3;
-          if (lum < 235) { // pixel thuộc thân men trắng phản chiếu ánh sáng
+          if (lum < 235) {
             if (x < rMinX) rMinX = x; if (x > rMaxX) rMaxX = x;
             if (y < rMinY) rMinY = y; if (y > rMaxY) rMaxY = y;
           }
         }
-      const G = 64; // lưới so sánh chuẩn
+      const G = 64;
       const grid = (test, bx0, by0, bx1, by1) => {
         const g = new Uint8Array(G * G);
         for (let gy = 0; gy < G; gy++)
@@ -91,35 +102,56 @@ test.describe('Shape accuracy (silhouette từ ảnh)', () => {
       return union ? inter / union : 0;
     });
 
-    // Silhouette phải khớp ảnh: ngưỡng 0.85 cho mask tổng hợp sạch.
     expect(iou, `silhouette IoU=${iou.toFixed(3)}`).toBeGreaterThanOrEqual(0.85);
   });
 
-  test('lathe từ mask bát → view front khớp silhouette IoU ≥ 0.85', async ({ page }) => {
+  test('lathe từ mặt cắt bát → view front khớp silhouette IoU ≥ 0.85', async ({ page }) => {
     const iou = await page.evaluate(async () => {
-      const infl = await import('/src/utils/meshInflator.js');
+      const mdl = await import('/src/utils/renderFidelity.js');
+      const cp = await import('/src/utils/ceramicProfile.js');
       const ortho = await import('/src/utils/orthographicRenderer.js');
 
-      // 1) Mask tổng hợp: bát cơm miệng loe (frame 200×140)
-      const W = 200, H = 140;
+      const W = 200;
+      const H = 140;
       const cnv = document.createElement('canvas');
-      cnv.width = W; cnv.height = H;
+      cnv.width = W;
+      cnv.height = H;
       const ctx = cnv.getContext('2d');
-      ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, W, H);
       ctx.fillStyle = '#333';
       ctx.beginPath();
-      ctx.moveTo(60, 120); ctx.lineTo(140, 120);      // chân đế
-      ctx.quadraticCurveTo(140, 100, 170, 80);        // thân phải loe
-      ctx.lineTo(185, 40);                            // miệng phải
-      ctx.lineTo(15, 40);                             // miệng trái
+      ctx.moveTo(60, 120);
+      ctx.quadraticCurveTo(140, 100, 170, 80);
+      ctx.lineTo(185, 40);
+      ctx.lineTo(15, 40);
       ctx.lineTo(30, 80);
       ctx.quadraticCurveTo(60, 100, 60, 120);
       ctx.closePath(); ctx.fill();
 
-      const { mask, w, h, bbox } = infl.extractSilhouetteMaskFromCanvas(cnv);
-      const lathe = infl.extractSymmetricLatheProfileFromMask(mask, w, h, bbox);
+      const { mask, w, h, bbox } = mdl.extractSilhouetteMaskFromCanvas(cnv);
 
-      // 2) Pipeline project, men trắng phân tách silhouette
+      const rows = [];
+      for (let y = bbox.maxY; y >= bbox.minY; y--) {
+        let lo = -1;
+        let hi = -1;
+        for (let x = 0; x < w; x++) if (mask[y * w + x]) { lo = x; break; }
+        for (let x = w - 1; x >= 0; x--) if (mask[y * w + x]) { hi = x; break; }
+        rows.push({ r: lo < 0 ? 0 : (hi - lo) / 2 });
+      }
+      const maxR = Math.max(...rows.map((r) => r.r), 1e-6);
+      const scale = 1.3 / maxR;
+      const outer = rows.map((row, index) => ({ y: index * scale, r: Math.max(0.5, row.r * scale) }));
+      const height = rows.length * scale;
+      const lathe = cp.buildClosedProfileFromOuter(outer, {
+        modelType: 'bowl',
+        height,
+        maxRadius: 1.3,
+        outerSamples: 56,
+      });
+      for (const p of lathe) p.y -= height / 2;
+      lathe.profileSpace = 'absolute';
+
       const views = ortho.generateOrthographicViews(
         null, 'bowl', '#FFFFFF', 0.9, lathe, 'none', '', 'Men Trắng', null, 'none'
       );
@@ -128,7 +160,8 @@ test.describe('Shape accuracy (silhouette từ ảnh)', () => {
       await new Promise((res, rej) => { img.onload = res; img.onerror = rej; img.src = front.previewImg; });
       const S = 512;
       const rc = document.createElement('canvas');
-      rc.width = S; rc.height = S;
+      rc.width = S;
+      rc.height = S;
       const rctx = rc.getContext('2d');
       rctx.drawImage(img, 0, 0, S, S);
       const rd = rctx.getImageData(0, 0, S, S).data;

@@ -6,13 +6,14 @@ Dự án nền tảng thương mại điện tử kết hợp trải nghiệm th
 
 ## 🏛 CẤU TRÚC THƯ MỤC CHUẨN YÊU CẦU
 
-Dự án gồm **3 folder bắt buộc** (`FE`, `BE`, `API`), file cấu hình môi trường `.env` và `docker-compose.yml`:
+Dự án gồm **4 service** (`FE`, `BE`, `API`, `services/vision`), file cấu hình môi trường `.env` và `docker-compose.yml`:
 
 ```
 Prj_Ecom_Design/
 ├── .env                  # Biến môi trường hệ thống (Cổng, API keys, endpoints)
 ├── .env.example          # File mẫu biến môi trường
-├── docker-compose.yml    # Docker Compose — 3 services với healthcheck
+├── docker-compose.yml    # Docker Compose — 4 services với healthcheck
+├── services/vision/      # [4] VISION SERVICE (Python: ảnh sản phẩm → .glb)
 ├── FE/                   # [1] FRONTEND (React, Vite, Tailwind CSS, Three.js 3D Studio)
 │   ├── src/
 │   │   ├── ui/          # UI primitives (Button, Card, Input, Badge, RadioGroup)
@@ -27,8 +28,10 @@ Prj_Ecom_Design/
 │   ├── nginx.conf       # nginx config (SPA fallback, gzip, caching)
 │   ├── .dockerignore
 │   └── package.json
-├── BE/                   # [2] BACKEND CORE (Quản lý catalog, đơn hàng, workshop)
+├── BE/                   # [2] BACKEND CORE (nguồn chân lý: catalog, đơn hàng, workshop)
 │   ├── server.js          # Express, in-memory storage (MVP — no DB)
+│   ├── catalog.js         # Đọc BE/data/catalog.json, phục vụ ảnh sản phẩm
+│   ├── data/              # catalog.json + ảnh processed/ (đã chuyển từ FE)
 │   ├── Dockerfile
 │   ├── .dockerignore
 │   └── package.json
@@ -52,7 +55,7 @@ Toàn bộ AI chạy trên **một provider duy nhất là Cloudflare Workers AI
 | `server.js` | Route HTTP + health check trả `aiBackend` và danh sách endpoint AI còn sống. |
 
 **Không có key Cloudflare → toàn bộ chat/3D vẫn chạy bằng rule-engine nội bộ (offline).**
-**Kiến trúc 3 service:** FE (React, cổng 3000) → BE (Express, cổng 5000: catalog/đơn hàng/workshop) + API (Express, cổng 8000: AI engine). FE gọi BE cho nghiệp vụ và gọi thẳng API cho AI.
+**Kiến trúc 4 service:** FE (React, cổng 3000) → BE (Express, 5000: catalog/đơn hàng/workshop) + API (Express, 8000: AI engine) + Vision (FastAPI, 8100: ảnh → `.glb`). FE gửi ảnh cho API, API proxy sang Vision, FE chỉ render `.glb` trả về.
 
 ### v1.1 — CPU-only no-LLM rule engine (đã triển khai)
 | Thành phần | Nơi | Chức năng |
@@ -81,17 +84,52 @@ Toàn bộ AI chạy trên **một provider duy nhất là Cloudflare Workers AI
 
 ---
 
-## 🏗 KIẾN TRÚC HỆ THỐNG (Monolith MVP)
+## 🏗 KIẾN TRÚC HỆ THỐNG (4 services)
 
-Dự án áp dụng **kiến trúc monolith 3 service** — không có Database, mỗi service dùng bộ nhớ trong (in-memory):
+Dự án áp dụng **kiến trúc 4 service** — không có Database, mỗi service dùng bộ nhớ trong (in-memory):
 
 | Service | Ngôn ngữ | Framework | Port | Chức năng |
 |---------|----------|-----------|------|-----------|
-| **FE** | JavaScript | React 18 + Vite 6 | 3000 | Giao diện người dùng, 3D WebGL studio |
-| **BE** | JavaScript | Express 4 | 5000 | Quản lý sản phẩm, đơn hàng, đặt workshop |
-| **API** | JavaScript | Express 4 | 8000 | AI Chatbot, 6-view vector generation (CPU-only Sharp rule engine), feasibility scoring |
+| **FE** | JavaScript | React 18 + Vite 6 | 3000 | Giao diện người dùng, 3D WebGL studio (viewer) |
+| **BE** | JavaScript | Express 4 | 5000 | Nguồn chân lý: catalog + ảnh sản phẩm, đơn hàng, đặt workshop |
+| **API** | JavaScript | Express 4 | 8000 | AI Chatbot, 6-view vector, feasibility scoring; proxy sang Vision |
+| **VISION** | **Python** | FastAPI + uvicorn | 8100 | Ảnh sản phẩm → `.glb`: rembg/ONNX → OpenCV → trimesh → Pillow UV/PBR |
 
 **CORS**: BE & API chỉ chấp nhận origin từ `FE_ORIGIN` (mặc định `http://localhost:3000`)
+
+### Pipeline ảnh → GLB (Vision, 4 bước)
+
+| Bước | Thư viện | Việc làm |
+|---|---|---|
+| **B1** | `rembg` + ONNX Runtime (`u2netp` ~4MB) | Tách nền → mask nhị phân; fallback dò nền 4 góc khi thiếu model |
+| **B2** | OpenCV + NumPy | Biên dạng, trục đối xứng Y, phân loại `ok` / `partial` / `rejected` (`pile`, `group`), vành `M(θ)` bằng FFT |
+| **B3** | NumPy + trimesh | Khối tròn xoay **kín** (thành trong + vành + foot), biến điệu vành, quai `sweep` cho cốc |
+| **B4** | Pillow + trimesh | UV trụ (hoặc planar cho mặt bằng), PBR roughness 0.15, texture = **mask họa tiết** đã bóc → `.glb` nhị phân |
+
+Ba trạng thái trả về, tất cả đều dán nhãn nguồn qua `shapeSource`:
+
+| status | ý nghĩa | ảnh thư viện |
+|---|---|---|
+| `ok` | dựng hoàn toàn từ tiết diện đo được | 14/24 |
+| `partial` | vành đo từ ảnh, tiết diện dọc lấy dáng mẫu (ảnh mặt bằng) | 5/24 |
+| `rejected` | hợp nhiều vật, không có chiều sâu | 5/24 |
+
+`dimensions.source` và `wallThickness.source` luôn nói rõ số nào đo, số nào giả định/reference — không in cm như số đo thật khi chưa có tham chiếu xưởng.
+
+### Chạy Vision riêng (không Docker)
+
+```bash
+cd services/vision
+pip install -r requirements.txt
+uvicorn app.main:app --host 0.0.0.0 --port 8100
+```
+
+```bash
+# kiểm 24 ảnh thật + 8 test pipeline
+python3 services/vision/scripts/golden24.py
+python3 services/vision/scripts/test_vision.py
+python3 -m pytest services/vision/tests/test_pipeline.py -q
+```
 
 ---
 
@@ -107,6 +145,7 @@ Sau khi khởi chạy thành công:
 * **Frontend (FE):** [http://localhost:3000](http://localhost:3000) — nginx serving static build
 * **Backend Core (BE):** [http://localhost:5000/api/health](http://localhost:5000/api/health)
 * **AI Generative Engine (API):** [http://localhost:8000/api/health](http://localhost:8000/api/health)
+* **Vision (ảnh → GLB):** [http://localhost:8100/internal/health](http://localhost:8100/internal/health)
 
 Mỗi service đều có **healthcheck tự động** và `restart: unless-stopped`.
 

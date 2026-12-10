@@ -1,0 +1,114 @@
+import fs from 'fs/promises';
+import path from 'path';
+import { fileURLToPath } from 'url';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+
+const VISION_URL = (process.env.VISION_SERVICE_URL || 'http://localhost:8100').replace(/\/$/, '');
+const VISION_TIMEOUT_MS = Number(process.env.VISION_TIMEOUT_MS) || 60000;
+const MODEL_DIR = path.resolve(__dirname, 'public/models');
+const PUBLIC_PREFIX = '/api/3d/models';
+
+export function visionServiceUrl() {
+  return VISION_URL;
+}
+
+async function postVision(route, body, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`${VISION_URL}${route}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const text = await res.text().catch(() => '');
+      throw new Error(`vision ${res.status}: ${text.slice(0, 200)}`);
+    }
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchVisionGlb(glbUrl) {
+  const url = new URL(glbUrl, `${VISION_URL}/`);
+  const res = await fetch(url, { signal: AbortSignal.timeout(VISION_TIMEOUT_MS) });
+  if (!res.ok) throw new Error(`vision glb ${res.status}`);
+  return Buffer.from(await res.arrayBuffer());
+}
+
+async function persistGlb(buffer) {
+  await fs.mkdir(MODEL_DIR, { recursive: true });
+  const name = `${Date.now()}-${buffer.length}.glb`;
+  await fs.writeFile(path.join(MODEL_DIR, name), buffer);
+  return `${PUBLIC_PREFIX}/${name}`;
+}
+
+export async function photoTo3d({ imageBase64, productId, modelTypeHint, options = {} }) {
+  const payload = await postVision('/internal/photo-to-glb', {
+    imageBase64,
+    productId: productId || null,
+    modelTypeHint: modelTypeHint || null,
+    options: {
+      wantGlb: options.wantGlb !== false,
+      wantMask: options.wantMask !== false,
+      bakeTexture: options.bakeTexture !== false,
+      roughness: Number.isFinite(options.roughness) ? options.roughness : 0.15,
+      longEdge: Number.isFinite(options.longEdge) ? options.longEdge : 256,
+    },
+  }, VISION_TIMEOUT_MS);
+
+  let glbUrl = null;
+  if (payload.glbUrl) {
+    const buffer = await fetchVisionGlb(payload.glbUrl);
+    glbUrl = await persistGlb(buffer);
+  }
+
+  return {
+    success: payload.success !== false,
+    status: payload.status,
+    reason: payload.reason,
+    modelType: payload.modelType,
+    shapeSource: payload.shapeSource,
+    dimensions: payload.dimensions || null,
+    volumeMl: payload.volumeMl ?? null,
+    wallThickness: payload.wallThickness || null,
+    lathePoints: payload.lathePoints || null,
+    outerProfile: payload.outerProfile || null,
+    modulation: payload.modulation || null,
+    handles: payload.handles || [],
+    maskPng: payload.maskPng || null,
+    glbUrl,
+    mesh: payload.mesh || null,
+    texture: payload.texture || null,
+    uvMode: payload.uvMode || null,
+    segmentation: payload.segmentation || null,
+    metrics: payload.metrics || null,
+    timings: payload.timings || null,
+    warnings: payload.warnings || [],
+  };
+}
+
+export async function analyzePhoto({ imageBase64, modelTypeHint }) {
+  const payload = await postVision('/internal/analyze', {
+    imageBase64,
+    modelTypeHint: modelTypeHint || null,
+  }, VISION_TIMEOUT_MS);
+  return { success: true, ...payload };
+}
+
+export async function visionHealth() {
+  try {
+    const res = await fetch(`${VISION_URL}/internal/health`, {
+      signal: AbortSignal.timeout(4000),
+    });
+    if (!res.ok) return { ok: false, status: res.status };
+    return { ok: true, ...(await res.json()) };
+  } catch (err) {
+    return { ok: false, error: err.message };
+  }
+}

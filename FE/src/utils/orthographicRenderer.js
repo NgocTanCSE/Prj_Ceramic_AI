@@ -105,7 +105,7 @@ export function createCeramicGeometry(modelType = 'bowl', lathePoints = null, cu
   const segments = Math.max(16, Math.floor(options.segments ?? 128));
 
   // Cờ không gian profile TƯỜNG MINH, không đoán theo biên độ Y.
-  // Ưu tiên: options.profileSpace → metadata trên mảng (meshInflator) → 'raw'.
+  // Ưu tiên: options.profileSpace → metadata trên mảng → 'raw'.
   const profileSpace = options.profileSpace
     || (Array.isArray(lathePoints) ? lathePoints.profileSpace : null)
     || 'raw';

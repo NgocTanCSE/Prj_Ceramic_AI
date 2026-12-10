@@ -1,0 +1,565 @@
+import math
+
+import numpy as np
+
+from . import constants as C
+from .archetype import PROFILE_SPEC, build_closed_profile_from_outer
+
+
+def bbox_of(mask):
+    ys, xs = np.nonzero(mask)
+    if len(xs) == 0:
+        return {"minX": 0, "maxX": 0, "minY": 0, "maxY": 0, "count": 0}
+    return {
+        "minX": int(xs.min()),
+        "maxX": int(xs.max()),
+        "minY": int(ys.min()),
+        "maxY": int(ys.max()),
+        "count": int(len(xs)),
+    }
+
+
+def _label_components(mask):
+    h, w = mask.shape
+    labels = np.zeros((h, w), dtype=np.int32)
+    current = 0
+    for sy in range(h):
+        for sx in range(w):
+            if not mask[sy, sx] or labels[sy, sx]:
+                continue
+            current += 1
+            stack = [(sy, sx)]
+            labels[sy, sx] = current
+            while stack:
+                y, x = stack.pop()
+                if x > 0 and mask[y, x - 1] and not labels[y, x - 1]:
+                    labels[y, x - 1] = current
+                    stack.append((y, x - 1))
+                if x + 1 < w and mask[y, x + 1] and not labels[y, x + 1]:
+                    labels[y, x + 1] = current
+                    stack.append((y, x + 1))
+                if y > 0 and mask[y - 1, x] and not labels[y - 1, x]:
+                    labels[y - 1, x] = current
+                    stack.append((y - 1, x))
+                if y + 1 < h and mask[y + 1, x] and not labels[y + 1, x]:
+                    labels[y + 1, x] = current
+                    stack.append((y + 1, x))
+    return labels, current
+
+
+def isolate_largest_component(mask, min_share=0.02):
+    labels, count = _label_components(mask)
+    if count <= 1:
+        return mask
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0
+    best = int(np.argmax(sizes))
+    total = int(sizes.sum())
+    if total == 0:
+        return mask
+    if sizes[best] / total < 0.34 and count > 4:
+        return mask
+    if sizes[best] < total * min_share:
+        return mask
+    return (labels == best).astype(np.uint8)
+
+
+def _median(values):
+    arr = np.asarray(values, dtype=np.float64)
+    if arr.size == 0:
+        return 0.0
+    return float(np.sort(arr)[arr.size >> 1])
+
+
+def _median_filter(values, radius=2):
+    arr = np.asarray(values, dtype=np.float64)
+    out = np.empty_like(arr)
+    for i in range(arr.size):
+        lo = max(0, i - radius)
+        hi = min(arr.size, i + radius + 1)
+        out[i] = _median(arr[lo:hi])
+    return out
+
+
+def _row_core_span(mask, y, gap_px=0):
+    row = mask[y]
+    groups = []
+    start = -1
+    w = mask.shape[1]
+    for x in range(w):
+        on = bool(row[x])
+        if on and start < 0:
+            start = x
+        if (not on or x == w - 1) and start >= 0:
+            end = x if on else x - 1
+            if groups and start - groups[-1][1] - 1 <= gap_px:
+                groups[-1][1] = max(groups[-1][1], end)
+            else:
+                groups.append([start, end])
+            start = -1
+    if not groups:
+        return None
+    best = groups[0]
+    for g in groups:
+        if g[1] - g[0] > best[1] - best[0]:
+            best = g
+    return best
+
+
+def _row_extent(mask, y):
+    row = mask[y]
+    idx = np.nonzero(row)[0]
+    if idx.size == 0:
+        return None
+    return int(idx.min()), int(idx.max())
+
+
+def measure_open_gap_share(mask, bbox):
+    min_x, max_x = bbox["minX"], bbox["maxX"]
+    min_y, max_y = bbox["minY"], bbox["maxY"]
+    bw = max_x - min_x + 1
+    bh = max_y - min_y + 1
+    if bw <= 8 or bh <= 8:
+        return 0.0
+    min_run = max(4, int(round(bw * C.MULTI_VESSEL_MIN_RUN_FRAC)))
+    open_rows = 0
+    for y in range(min_y, max_y + 1):
+        row = mask[y]
+        runs = []
+        start = -1
+        for x in range(min_x, max_x + 2):
+            on = x <= max_x and bool(row[x])
+            if on and start < 0:
+                start = x
+            if not on and start >= 0:
+                runs.append((start, x - 1, x - start))
+                start = -1
+        big = [r for r in runs if r[2] >= min_run]
+        if len(big) < 2:
+            continue
+        opened = False
+        for k in range(1, len(big)):
+            gap_a = big[k - 1][1] + 2
+            gap_z = big[k][0] - 2
+            if gap_z < gap_a:
+                continue
+            total = 0
+            empty = 0
+            for yy in range(y, max_y + 1):
+                total += 1
+                if not mask[yy, gap_a:gap_z + 1].any():
+                    empty += 1
+            if total and empty / total >= C.MULTI_VESSEL_CLOSE_FRAC:
+                opened = True
+                break
+        if opened:
+            open_rows += 1
+    return open_rows / bh
+
+
+def analyze_geometry(mask, bbox=None):
+    if mask is None or mask.size == 0:
+        return {
+            "usable": False,
+            "reason": "degenerate",
+            "status": "rejected",
+            "metrics": {"aspect": 0.0, "ellipseIoU": 0.0, "widestAt": 0.0, "topRatio": 0.0,
+                        "openGapShare": 0.0},
+        }
+    box = bbox or bbox_of(mask)
+    min_x, max_x = box["minX"], box["maxX"]
+    min_y, max_y = box["minY"], box["maxY"]
+    bw = max_x - min_x + 1
+    bh = max_y - min_y + 1
+    metrics = {"aspect": 0.0, "ellipseIoU": 0.0, "widestAt": 0.0, "topRatio": 0.0, "openGapShare": 0.0}
+    if bw <= 2 or bh <= 2 or box["count"] <= 20:
+        return {"usable": False, "reason": "degenerate", "status": "rejected", "metrics": metrics}
+
+    cx = (min_x + max_x) / 2.0
+    cy = (min_y + max_y) / 2.0
+    rx = max(1.0, bw / 2.0)
+    ry = max(1.0, bh / 2.0)
+
+    sub = mask[min_y:max_y + 1, min_x:max_x + 1].astype(bool)
+    yy, xx = np.mgrid[min_y:max_y + 1, min_x:max_x + 1]
+    nx = (xx - cx) / rx
+    ny = (yy - cy) / ry
+    ellipse = (nx * nx + ny * ny) <= 1.0
+    inter = int(np.count_nonzero(sub & ellipse))
+    union = int(np.count_nonzero(sub | ellipse))
+    ellipse_iou = inter / union if union else 0.0
+
+    samples = 40
+    radii = []
+    for i in range(samples + 1):
+        y = int(round(max_y - (i / samples) * (max_y - min_y)))
+        extent = _row_extent(mask, y)
+        if extent is None:
+            radii.append(0.0)
+        else:
+            left, right = extent
+            radii.append(max(cx - left, right - cx))
+    max_r = max(max(radii), 1e-6)
+    norm = [r / max_r for r in radii]
+    widest_index = int(np.argmax(norm))
+    widest_at = widest_index / samples
+    tail_start = int(math.floor(samples * 0.9))
+    tail = norm[tail_start:]
+    top_ratio = sum(tail) / max(1, len(tail))
+
+    metrics.update({
+        "aspect": bh / max(1e-9, bw),
+        "ellipseIoU": ellipse_iou,
+        "widestAt": widest_at,
+        "topRatio": top_ratio,
+    })
+
+    if widest_at < C.PILE_WIDEST_AT and top_ratio < C.PILE_TOP_RATIO:
+        return {"usable": False, "reason": "pile", "status": "rejected", "metrics": metrics}
+
+    open_share = measure_open_gap_share(mask, box)
+    metrics["openGapShare"] = open_share
+    if open_share >= C.MULTI_VESSEL_THRESHOLD:
+        return {"usable": False, "reason": "group", "status": "rejected", "metrics": metrics}
+
+    if ellipse_iou >= C.ELLIPSE_TOP_DOWN_IOU:
+        return {"usable": True, "reason": "top-down", "status": "partial", "metrics": metrics}
+
+    return {"usable": True, "reason": "ok", "status": "ok", "metrics": metrics}
+
+
+def detect_handle_hole(mask, reference_long_edge=192):
+    h, w = mask.shape
+    empty = {"hasHandle": False, "holePixels": 0, "box": None}
+    reference = max(1, int(reference_long_edge or 192))
+    scale = (max(w, h) / reference) ** 2
+    min_pixels = max(20, C.HANDLE_HOLE_MIN_PX * scale)
+
+    bg = np.zeros((h, w), dtype=bool)
+    stack = []
+
+    def push(y, x):
+        if 0 <= y < h and 0 <= x < w and not mask[y, x] and not bg[y, x]:
+            bg[y, x] = True
+            stack.append((y, x))
+
+    for x in range(w):
+        push(0, x)
+        push(h - 1, x)
+    for y in range(h):
+        push(y, 0)
+        push(y, w - 1)
+    while stack:
+        y, x = stack.pop()
+        push(y - 1, x)
+        push(y + 1, x)
+        push(y, x - 1)
+        push(y, x + 1)
+
+    holes = (~bg) & (~mask.astype(bool))
+    labels, count = _label_components(holes.astype(np.uint8)) if holes.any() else (None, 0)
+    if not count:
+        return empty
+    sizes = np.bincount(labels.ravel())
+    sizes[0] = 0
+    best = int(np.argmax(sizes))
+    if sizes[best] == 0:
+        return empty
+    ys, xs = np.nonzero(labels == best)
+    box = {"minX": int(xs.min()), "maxX": int(xs.max()), "minY": int(ys.min()), "maxY": int(ys.max())}
+    return {
+        "hasHandle": bool(sizes[best] >= min_pixels),
+        "holePixels": int(sizes[best]),
+        "box": box,
+    }
+
+
+def measure_profile(mask, bbox, model_type="vase"):
+    min_y, max_y = bbox["minY"], bbox["maxY"]
+    rows = []
+    for y in range(max_y, min_y - 1, -1):
+        extent = _row_extent(mask, y)
+        if extent is None:
+            rows.append(None)
+            continue
+        core = _row_core_span(mask, y)
+        rows.append({
+            "y": y,
+            "L": extent[0],
+            "R": extent[1],
+            "coreMid": (core[0] + core[1]) / 2.0,
+            "width": extent[1] - extent[0] + 1,
+            "coreWidth": core[1] - core[0] + 1,
+        })
+    solid = [r for r in rows if r]
+    if not solid:
+        return None
+
+    max_core = max(r["coreWidth"] for r in solid)
+    wide_rows = [r for r in solid if r["coreWidth"] >= max_core * C.BODY_ROW_KEEP_RATIO]
+    axis = _median([r["coreMid"] for r in (wide_rows or solid)])
+
+    handle_band = None
+    if model_type == "mug":
+        hole = detect_handle_hole(mask, max(mask.shape))
+        if hole["box"]:
+            handle_band = (hole["box"]["minY"] - 2, hole["box"]["maxY"] + 2)
+
+    radii = []
+    for r in rows:
+        if not r:
+            radii.append(None)
+            continue
+        left = max(0.0, axis - r["L"])
+        right = max(0.0, r["R"] - axis)
+        in_handle = handle_band is not None and handle_band[0] <= r["y"] <= handle_band[1]
+        wide = max(left, right)
+        narrow = min(left, right)
+        asymmetric = wide > 1e-6 and (wide - narrow) / wide > C.ASYM_RATIO
+        radii.append(narrow if (in_handle or asymmetric) else (left + right) / 2.0)
+
+    if all(v is None for v in radii):
+        return None
+
+    filled = list(radii)
+    for i, v in enumerate(filled):
+        if v is not None:
+            continue
+        prev = next((filled[j] for j in range(i - 1, -1, -1) if filled[j] is not None), None)
+        nxt = next((filled[j] for j in range(i + 1, len(filled)) if filled[j] is not None), None)
+        if prev is not None and nxt is not None:
+            filled[i] = (prev + nxt) / 2.0
+        elif prev is not None:
+            filled[i] = prev
+        else:
+            filled[i] = nxt
+
+    smoothed = _median_filter(np.maximum(np.asarray(filled, dtype=np.float64), 0.0), 2)
+    for _ in range(2):
+        nxt = smoothed.copy()
+        nxt[1:-1] = (smoothed[:-2] + 2 * smoothed[1:-1] + smoothed[2:]) / 4.0
+        smoothed = nxt
+
+    max_r = float(smoothed.max())
+    if not (max_r > 1):
+        return None
+
+    keep_floor = max_r * C.BODY_ROW_KEEP_RATIO
+    a = 0
+    z = len(smoothed) - 1
+    while a < z - 3 and smoothed[a] < keep_floor:
+        a += 1
+    while z > a + 3 and smoothed[z] < keep_floor:
+        z -= 1
+
+    trimmed = smoothed[a:z + 1]
+    trim_max_r = float(trimmed.max())
+
+    foot_count = max(2, int(round(len(trimmed) * 0.06)))
+    foot_r = _median(trimmed[:foot_count])
+
+    rim_count = max(2, int(round(len(trimmed) * 0.04)))
+    rim_r = _median(trimmed[-rim_count:])
+
+    band_start = int(round(len(trimmed) * 0.70))
+    band_end = int(round(len(trimmed) * 0.92))
+    upper_band_r = float(trimmed[-1])
+    for i in range(band_start, min(band_end + 1, len(trimmed))):
+        upper_band_r = max(upper_band_r, float(trimmed[i]))
+
+    return {
+        "axis": axis,
+        "rowStart": max_y - a,
+        "rowEnd": max_y - z,
+        "spanRows": int(z - a + 1),
+        "maxR": trim_max_r,
+        "rimRatio": rim_r / max(1e-6, trim_max_r),
+        "upperBandRatio": upper_band_r / max(1e-6, trim_max_r),
+        "footR": float(foot_r),
+        "trimmed": trimmed,
+    }
+
+
+def classify_shape(mask, bbox=None, model_type="vase"):
+    box = bbox or bbox_of(mask)
+    isolated = mask
+    profile = measure_profile(isolated, box, model_type)
+    if profile is None:
+        return {"type": "vase", "hasHandle": False, "holePixels": 0, "holeBox": None,
+                "metrics": {"heightRatio": 0.0, "rimRatio": 0.0, "spanRows": 0, "maxRadius": 0.0}}
+
+    hole = detect_handle_hole(isolated, max(mask.shape))
+    height_ratio = profile["spanRows"] / max(1e-6, profile["maxR"] * 2.0)
+    rim_ratio = profile["upperBandRatio"]
+
+    if hole["hasHandle"]:
+        shape_type = "mug"
+    elif height_ratio < C.PLATE_MAX_HEIGHT_RATIO:
+        shape_type = "plate"
+    elif rim_ratio >= C.BOWL_MIN_RIM_RATIO and height_ratio < C.BOWL_MAX_HEIGHT_RATIO:
+        shape_type = "bowl"
+    else:
+        shape_type = "vase"
+
+    return {
+        "type": shape_type,
+        "hasHandle": hole["hasHandle"],
+        "holePixels": hole["holePixels"],
+        "holeBox": hole["box"],
+        "metrics": {
+            "heightRatio": height_ratio,
+            "rimRatio": rim_ratio,
+            "spanRows": profile["spanRows"],
+            "maxRadius": profile["maxR"],
+        },
+    }
+
+
+def _gaussian_adaptive(values, sigma):
+    arr = np.asarray(values, dtype=np.float64)
+    n = arr.size
+    if sigma <= 0.05 or n < 3:
+        return arr.copy()
+
+    def at(i):
+        if i < 0:
+            return arr[min(n - 1, -i)]
+        if i >= n:
+            return arr[max(0, 2 * n - 2 - i)]
+        return arr[i]
+
+    out = np.empty(n, dtype=np.float64)
+    for i in range(n):
+        edge_distance = min(i, n - 1 - i)
+        local_sigma = max(1.0, min(sigma, edge_distance / 1.5))
+        radius = max(1, int(math.ceil(local_sigma * 2.5)))
+        acc = 0.0
+        ksum = 0.0
+        for k in range(-radius, radius + 1):
+            weight = math.exp(-(k * k) / (2 * local_sigma * local_sigma))
+            acc += at(i + k) * weight
+            ksum += weight
+        out[i] = acc / ksum
+    return out
+
+
+def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ratio=None):
+    box = bbox or bbox_of(mask)
+    num_samples = max(24, int(samples or C.PROFILE_SAMPLES))
+    profile = measure_profile(mask, box, model_type)
+    if profile is None:
+        return None
+
+    trimmed = profile["trimmed"]
+    max_r = profile["maxR"]
+    span_rows = profile["spanRows"]
+    foot_r = profile["footR"]
+
+    scene_scale = C.SILHOUETTE_MAX_RADIUS / max(1e-6, max_r)
+    curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
+
+    def sample_curve(t):
+        pos = t * (curve.size - 1)
+        i0 = int(math.floor(pos))
+        i1 = min(curve.size - 1, i0 + 1)
+        f = pos - i0
+        return float(curve[i0] * (1 - f) + curve[i1] * f)
+
+    photo_aspect = span_rows / max(1e-6, max_r * 2.0)
+    desired_aspect = aspect_ratio if (aspect_ratio and aspect_ratio > 0) else photo_aspect
+    core_width_px = max_r * 2.0
+    raw_height_units = desired_aspect * core_width_px * scene_scale
+
+    handle_meta = None
+    if model_type == "mug":
+        hole = detect_handle_hole(mask, max(mask.shape))
+        if hole["box"]:
+            hb = hole["box"]
+            axis_px = profile["axis"]
+            outward = 1 if (hb["minX"] + hb["maxX"]) > 2 * axis_px else -1
+            max_reach_px = 0
+            for y in range(hb["minY"], hb["maxY"] + 1):
+                if outward > 0:
+                    xs = np.nonzero(mask[y, int(axis_px) + 1:])[0]
+                    if xs.size:
+                        max_reach_px = max(max_reach_px, int(xs.max()) + 1)
+                else:
+                    xs = np.nonzero(mask[y, :int(axis_px)])[0]
+                    if xs.size:
+                        max_reach_px = max(max_reach_px, int(axis_px) - int(xs.min()))
+            reach_over_r = max_reach_px / max(1e-6, max_r)
+            handle_meta = {
+                "outward": outward,
+                "reachRatio": min(2.5, max(1.1, reach_over_r)),
+            }
+
+    scene_fit = 0.92
+    scene_budget = (4.2 if model_type == "plate" else 3.3) * scene_fit
+    handle_half_width = C.SILHOUETTE_MAX_RADIUS * (
+        max(1.0, handle_meta["reachRatio"]) if handle_meta else 1.0
+    )
+    fit_scale = min(1.0, scene_budget / max(1e-6, max(raw_height_units, handle_half_width * 2.0)))
+    height_units = raw_height_units * fit_scale
+
+    outer = []
+    for i in range(num_samples + 1):
+        t = i / num_samples
+        outer.append({
+            "y": t * height_units,
+            "r": sample_curve(t) * scene_scale * fit_scale,
+        })
+
+    spec = PROFILE_SPEC.get(model_type) or PROFILE_SPEC["vase"]
+    closed = build_closed_profile_from_outer(outer, {
+        "model_type": model_type,
+        "height": height_units,
+        "max_radius": C.SILHOUETTE_MAX_RADIUS * fit_scale,
+        "thickness_ratio": spec["thickness_ratio"],
+        "foot_ratio": spec["foot_ratio"],
+        "foot_height_ratio": spec["foot_height_ratio"],
+        "rim_round_ratio": spec["rim_round_ratio"],
+        "foot_radius": foot_r * scene_scale * fit_scale,
+        "outer_samples": num_samples,
+        "rim_segments": 8,
+    })
+
+    bottom_y = -height_units / 2.0
+    points = [
+        {"x": round(p["x"], 4), "y": round(p["y"] + bottom_y, 4)}
+        for p in closed["points"]
+    ]
+
+    outer_profile = []
+    for i in range(num_samples + 1):
+        t = i / num_samples
+        outer_profile.append({
+            "t": t,
+            "y": round(t * height_units + bottom_y, 4),
+            "r": round(sample_curve(t) * scene_scale * fit_scale, 4),
+        })
+
+    meta = dict(closed["meta"])
+    meta.update({
+        "source": "silhouette",
+        "modelType": model_type,
+        "photoAspect": photo_aspect,
+        "heightUnits": height_units,
+        "fitScale": fit_scale,
+        "axisX": profile["axis"],
+        "handle": handle_meta,
+        "trim": {
+            "startRow": profile["rowStart"],
+            "endRow": profile["rowEnd"],
+            "spanRows": span_rows,
+            "maxRowRadius": max_r,
+            "footRadiusPx": foot_r,
+            "rimRatio": profile["rimRatio"],
+        },
+    })
+
+    return {
+        "points": points,
+        "outerProfile": outer_profile,
+        "meta": meta,
+        "profileSpace": "absolute",
+    }

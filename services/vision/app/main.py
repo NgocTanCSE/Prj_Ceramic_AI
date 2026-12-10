@@ -1,0 +1,225 @@
+import base64
+import hashlib
+import os
+import time
+from pathlib import Path
+
+from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse
+from pydantic import BaseModel, Field
+
+from . import constants as C
+from . import glb as glb_mod
+from . import mask as mask_mod
+from . import mesh as mesh_mod
+from . import pipeline
+from . import texture as texture_mod
+
+MODEL_DIR = Path(os.environ.get("VISION_MODEL_DIR", "/tmp/vision-models"))
+MODEL_DIR.mkdir(parents=True, exist_ok=True)
+
+app = FastAPI(title="Ceramic Vision", version="1.0.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_methods=["POST", "GET"],
+    allow_headers=["*"],
+)
+
+_segmenter = mask_mod.Segmenter(os.environ.get("VISION_MODEL", "u2netp"))
+
+
+class Options(BaseModel):
+    wantGlb: bool = True
+    wantMask: bool = True
+    wantProfile: bool = False
+    bakeTexture: bool = True
+    wallThicknessMm: float = C.WALL_THICKNESS_MM
+    roughness: float = C.GLB_ROUGHNESS
+    longEdge: int = C.MEASURE_RESOLUTION
+
+
+class PhotoRequest(BaseModel):
+    imageBase64: str = Field(min_length=16)
+    productId: str | None = None
+    modelTypeHint: str | None = None
+    options: Options = Field(default_factory=Options)
+
+
+def _decode(data_url):
+    if data_url.strip().lower().startswith("data:") and "," in data_url:
+        data_url = data_url.split(",", 1)[1]
+    try:
+        return base64.b64decode(data_url, validate=False)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"invalid base64: {exc}") from exc
+
+
+def _digest(raw):
+    return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _empty_result(seg_source, timings):
+    return {
+        "success": True,
+        "status": "rejected",
+        "reason": "degenerate",
+        "modelType": None,
+        "shapeSource": {"rim": "none", "section": "reference"},
+        "lathePoints": None,
+        "outerProfile": None,
+        "modulation": None,
+        "handles": [],
+        "metrics": {"ellipseIoU": 0.0, "widestAt": 0.0, "topRatio": 0.0, "openGapShare": 0.0},
+        "warnings": ["degenerate"],
+        "segmentation": seg_source,
+        "maskPng": None,
+        "glbUrl": None,
+        "glbBase64": None,
+        "timings": timings,
+    }
+
+
+def _process(raw, product_id=None, model_type_hint=None, options=None):
+    options = options or Options()
+    timings = {"segmentMs": 0, "shapeMs": 0, "meshMs": 0, "glbMs": 0}
+
+    started = time.time()
+    mask, seg_source = _segmenter.alpha_mask(raw)
+    timings["segmentMs"] = int((time.time() - started) * 1000)
+
+    if int(mask.sum()) < 50:
+        return _empty_result(seg_source, timings)
+
+    started = time.time()
+    hint = model_type_hint or (product_id or "").replace("pottery-", "").split("-")[0] or None
+    shape = pipeline.analyze(mask, hint)
+    timings["shapeMs"] = int((time.time() - started) * 1000)
+
+    fallback_type = hint if hint in ("vase", "mug", "bowl", "plate") else None
+    result = {
+        "success": True,
+        "status": shape["status"],
+        "reason": shape["reason"],
+        "modelType": shape["modelType"] or fallback_type,
+        "shapeSource": shape["shapeSource"],
+        "lathePoints": shape["lathePoints"] if options.wantProfile else None,
+        "lathePointCount": len(shape["lathePoints"] or []),
+        "outerProfile": shape.get("outerProfile") if options.wantProfile else None,
+        "modulation": shape["modulation"],
+        "handles": shape["handles"],
+        "metrics": shape["metrics"],
+        "warnings": [shape["reason"]] if shape["reason"] else [],
+        "segmentation": seg_source,
+        "maskPng": mask_mod.mask_to_data_url(mask) if options.wantMask else None,
+        "glbUrl": None,
+        "glbBase64": None,
+        "timings": timings,
+    }
+
+    if shape["status"] == "rejected" or not shape["lathePoints"]:
+        return result
+
+    meta = shape.get("latheMeta") or {}
+    started = time.time()
+    mesh = mesh_mod.build_mesh(
+        shape["lathePoints"],
+        shape["modulation"],
+        shape["handles"],
+        shape["modelType"],
+        height_units=meta.get("heightUnits"),
+        max_radius=meta.get("maxRadius"),
+    )
+    timings["meshMs"] = int((time.time() - started) * 1000)
+
+    if mesh is None:
+        result["warnings"].append("mesh-build-failed")
+        return result
+
+    result["mesh"] = {
+        "vertices": int(len(mesh.vertices)),
+        "faces": int(len(mesh.faces)),
+        "watertight": bool(mesh.is_watertight),
+        "windingConsistent": bool(mesh.is_winding_consistent),
+        "volumeUnits": round(abs(float(mesh.volume)), 4),
+    }
+    if not mesh.is_watertight:
+        result["warnings"].append("mesh-not-watertight")
+
+    if not options.wantGlb:
+        return result
+
+    if options.bakeTexture:
+        texture_image, texture_meta = texture_mod.build_texture(raw, mask)
+        planar = shape["status"] == "partial"
+        glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=planar)
+        result["texture"] = texture_meta
+        result["uvMode"] = "planar-top" if planar else "cylindrical"
+
+    started = time.time()
+    payload = glb_mod.export_glb(mesh)
+    glb_path = MODEL_DIR / f"{_digest(raw)}.glb"
+    glb_path.write_bytes(payload)
+    timings["glbMs"] = int((time.time() - started) * 1000)
+
+    result["glbBytes"] = len(payload)
+    result["glbBase64"] = base64.b64encode(payload).decode("ascii")
+    result["glbUrl"] = f"/internal/models/{glb_path.name}"
+
+    width, height = mask.shape[1], mask.shape[0]
+    observed_aspect = meta.get("heightUnits", 0.0) / max(1e-6, 2.0 * meta.get("maxRadius", 1.0))
+    result["dimensions"] = mesh_mod.describe_dimensions(shape["modelType"], observed_aspect)
+    result["volumeMl"] = mesh_mod.capacity_ml(shape["lathePoints"], result["dimensions"]["heightMm"])
+    result["wallThickness"] = {"mm": 4.0, "source": "assumed"}
+    return result
+
+
+@app.get("/internal/health")
+def health():
+    status = _segmenter.status()
+    return {
+        "ok": True,
+        "service": "ceramic-vision",
+        "version": "1.0.0",
+        "models": {status["model"]: status["available"]},
+        "segmentationError": status["error"],
+    }
+
+
+@app.get("/internal/models/{name}")
+def get_model(name: str):
+    path = MODEL_DIR / os.path.basename(name)
+    if not path.exists():
+        raise HTTPException(status_code=404, detail="model not found")
+    return FileResponse(path, media_type="model/gltf-binary")
+
+
+@app.post("/internal/photo-to-glb")
+async def photo_to_glb(payload: Request):
+    body = await payload.json()
+    if not isinstance(body, dict) or not isinstance(body.get("imageBase64"), str):
+        raise HTTPException(status_code=400, detail="imageBase64 required")
+    raw = _decode(body["imageBase64"])
+    options = Options(**{k: v for k, v in (body.get("options") or {}).items() if k in Options.model_fields})
+    if body.get("options", {}).get("longEdge"):
+        _segmenter.long_edge = int(body["options"]["longEdge"])
+    started = time.time()
+    result = _process(raw, body.get("productId"), body.get("modelTypeHint"), options)
+    result["timings"]["totalMs"] = int((time.time() - started) * 1000)
+    if result.get("glbUrl"):
+        result["glbUrl"] = str(payload.base_url).rstrip("/") + result["glbUrl"]
+    return JSONResponse(content=result)
+
+
+@app.post("/internal/analyze")
+async def analyze_only(payload: Request):
+    body = await payload.json()
+    if not isinstance(body, dict) or not isinstance(body.get("imageBase64"), str):
+        raise HTTPException(status_code=400, detail="imageBase64 required")
+    raw = _decode(body["imageBase64"])
+    mask, seg_source = _segmenter.alpha_mask(raw)
+    shape = pipeline.analyze(mask, body.get("modelTypeHint"))
+    shape["segmentation"] = seg_source
+    shape["maskPng"] = mask_mod.mask_to_data_url(mask)
+    return JSONResponse(content=shape)

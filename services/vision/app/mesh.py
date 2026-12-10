@@ -1,0 +1,220 @@
+import math
+
+import numpy as np
+import trimesh
+
+from . import archetype
+from . import constants as C
+
+
+def _polygon_from_points(points):
+    return np.array([[max(0.0, float(p["x"])), float(p["y"])] for p in points], dtype=np.float64)
+
+
+def _revolve(points, sections):
+    poly = _polygon_from_points(points)
+    if len(poly) < 3:
+        return None, poly
+    mesh = trimesh.creation.revolve(poly, sections=sections, cap=False)
+    if mesh is None or len(mesh.vertices) == 0:
+        return None, poly
+    return mesh, poly
+
+
+def _smoothstep(x):
+    x = min(1.0, max(0.0, x))
+    return x * x * (3.0 - 2.0 * x)
+
+
+def _modulation_curve(theta, modulation):
+    if not modulation or modulation.get("source") == "none" or not modulation.get("k"):
+        return np.ones_like(theta)
+    k = int(modulation["k"])
+    amp = float(modulation["amplitude"])
+    phase = float(modulation["phase"])
+    return 1.0 + amp * np.cos(k * theta + phase)
+
+
+def apply_modulation(mesh, points, modulation):
+    if not modulation or modulation.get("source") == "none" or not modulation.get("k"):
+        return mesh
+    poly = _polygon_from_points(points)
+    y_min = float(poly[:, 1].min())
+    y_max = float(poly[:, 1].max())
+    span = max(1e-6, y_max - y_min)
+
+    verts = mesh.vertices.copy()
+    x = verts[:, 0]
+    y = verts[:, 1]
+    z = verts[:, 2]
+    theta = np.arctan2(y, x)
+    radius = np.hypot(x, y)
+    height_t = (z - y_min) / span
+    weight = np.clip(
+        np.vectorize(_smoothstep)(np.clip((height_t - 0.25) / 0.60, 0.0, 1.0)), 0.0, 1.0
+    )
+    factor = 1.0 + weight * (_modulation_curve(theta, modulation) - 1.0)
+    scale = np.where(radius > 1e-6, factor, 1.0)
+    verts[:, 0] = x * scale
+    verts[:, 1] = y * scale
+    return trimesh.Trimesh(vertices=verts, faces=mesh.faces.copy(), process=True)
+
+
+def build_handle_sweep(handle, height_units, max_radius):
+    reach = float(handle.get("reach") or 1.35)
+    attach_y_ratio = float(handle.get("attachY") or 0.55)
+    side = -1.0 if handle.get("side") == "left" else 1.0
+    outer_r = max_radius * reach
+    inner_r = max_radius * 0.96
+    cy = -height_units / 2.0 + attach_y_ratio * height_units
+    half_h = height_units * 0.20
+
+    segments = 40
+    tube_segments = 10
+    tube_r = max_radius * 0.075
+
+    t = np.linspace(-math.pi / 2.0, math.pi / 2.0, segments)
+    centres = np.stack([
+        side * (inner_r + (outer_r - inner_r) * np.cos(t)),
+        np.zeros_like(t),
+        cy + half_h * np.sin(t),
+    ], axis=1)
+
+    ring = np.linspace(0.0, 2.0 * math.pi, tube_segments, endpoint=False)
+    verts = []
+    for i, c in enumerate(centres):
+        a = centres[max(0, i - 1)]
+        b = centres[min(len(centres) - 1, i + 1)]
+        tangent = b - a
+        norm = np.linalg.norm(tangent)
+        tangent = tangent / norm if norm > 1e-9 else np.array([0.0, 1.0, 0.0])
+        ref = np.array([0.0, 1.0, 0.0])
+        if abs(float(np.dot(tangent, ref))) > 0.9:
+            ref = np.array([1.0, 0.0, 0.0])
+        n1 = np.cross(tangent, ref)
+        n1 = n1 / max(1e-9, float(np.linalg.norm(n1)))
+        n2 = np.cross(tangent, n1)
+        for ang in ring:
+            verts.append(c + tube_r * (math.cos(ang) * n1 + math.sin(ang) * n2))
+
+    faces = []
+    for i in range(segments - 1):
+        for j in range(tube_segments):
+            a = i * tube_segments + j
+            b = i * tube_segments + (j + 1) % tube_segments
+            c = (i + 1) * tube_segments + j
+            d = (i + 1) * tube_segments + (j + 1) % tube_segments
+            faces.append([a, b, d])
+            faces.append([a, d, c])
+
+    start_center = len(verts)
+    verts.append(centres[0])
+    end_center = len(verts)
+    verts.append(centres[-1])
+    last = (segments - 1) * tube_segments
+    for j in range(tube_segments):
+        faces.append([start_center, (j + 1) % tube_segments, j])
+        faces.append([end_center, last + j, last + (j + 1) % tube_segments])
+
+    handle_mesh = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=True)
+    handle_mesh.fix_normals()
+    return handle_mesh
+
+
+def _to_y_up(mesh):
+    rot = trimesh.transformations.rotation_matrix(-math.pi / 2.0, [1.0, 0.0, 0.0])
+    mesh.apply_transform(rot)
+    return mesh
+
+
+def build_mesh(points, modulation=None, handles=None, archetype_type=None, height_units=None,
+               max_radius=None, sections=C.GLB_MESH_THETA_SEGMENTS):
+    mesh, poly = _revolve(points, sections)
+    if mesh is None:
+        return None
+    mesh = apply_modulation(mesh, points, modulation)
+    mesh = _to_y_up(mesh)
+    mesh.fix_normals()
+
+    parts = [mesh]
+    if handles and archetype_type == "mug":
+        span = height_units if height_units is not None else float(np.ptp(poly[:, 1]))
+        radius = max_radius if max_radius is not None else float(poly[:, 0].max())
+        for handle in handles:
+            parts.append(_to_y_up(build_handle_sweep(handle, span, radius)))
+
+    if len(parts) == 1:
+        return parts[0]
+    combined = trimesh.util.concatenate(parts)
+    combined.fix_normals()
+    return combined
+
+
+def scale_to_mm(mesh, height_mm):
+    height_units = float(np.ptp(mesh.vertices[:, 1]))
+    if height_units <= 1e-9:
+        return mesh, 1.0
+    scale = height_mm / height_units
+    scaled = mesh.copy()
+    scaled.apply_scale(scale)
+    return scaled, scale
+
+
+def dims_from_mesh(mesh):
+    verts = mesh.vertices
+    height = float(np.ptp(verts[:, 1]))
+    diameter = float(max(np.ptp(verts[:, 0]), np.ptp(verts[:, 2])))
+    return height, diameter
+
+
+def describe_dimensions(model_type, observed_aspect):
+    ref_h, ref_d = reference_mm(model_type, observed_aspect)
+    aspect_source = "measured" if observed_aspect else "reference"
+    return {
+        "heightMm": round(ref_h, 1),
+        "diameterMm": round(ref_d, 1),
+        "aspect": round(observed_aspect, 4) if observed_aspect else None,
+        "source": "reference",
+        "aspectSource": aspect_source,
+        "label": (
+            "tỉ lệ H/D đo từ ảnh, kích thước cm lấy theo dáng mẫu của xưởng"
+            if aspect_source == "measured"
+            else "dáng mẫu theo loại — không đo từ ảnh"
+        ),
+    }
+
+
+def capacity_ml(points, height_mm):
+    poly = _polygon_from_points(points)
+    if len(poly) < 4:
+        return None
+    rim_index = int(np.argmax(poly[:, 1]))
+    cavity = poly[: rim_index + 1]
+    if cavity[-1][0] < 1e-6:
+        cavity = cavity[:-1]
+    if len(cavity) < 3:
+        return None
+    cavity = np.vstack([cavity, [[0.0, cavity[-1][1]]]])
+    try:
+        solid = trimesh.creation.revolve(cavity, sections=96, cap=False)
+        if solid is None or not solid.is_watertight:
+            return None
+    except Exception:
+        return None
+    height_units = float(np.ptp(poly[:, 1]))
+    if height_units <= 1e-9:
+        return None
+    units_per_mm = height_units / height_mm
+    volume_mm3 = abs(float(solid.volume)) / (units_per_mm ** 3)
+    return round(volume_mm3 / 1000.0, 1)
+
+
+def reference_mm(model_type, observed_aspect=None):
+    meta = archetype.PROFILE_META.get(model_type) or archetype.PROFILE_META["vase"]
+    ref_h = meta["height_mm"]
+    ref_d = meta["diameter_mm"]
+    if observed_aspect and observed_aspect > 1e-6:
+        if observed_aspect >= 1.0:
+            return ref_h, ref_h / observed_aspect
+        return ref_d * observed_aspect, ref_d
+    return ref_h, ref_d

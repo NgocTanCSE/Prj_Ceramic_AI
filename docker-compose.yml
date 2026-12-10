@@ -61,9 +61,14 @@ services:
       - CLOUDFLARE_MODEL=${CLOUDFLARE_MODEL:-@cf/meta/llama-3.1-8b-instruct-fp8}
       - CLOUDFLARE_VISION_MODEL=${CLOUDFLARE_VISION_MODEL:-@cf/meta/llama-3.2-11b-vision-instruct}
       - CLOUDFLARE_TIMEOUT_MS=${CLOUDFLARE_TIMEOUT_MS:-25000}
+      - VISION_SERVICE_URL=http://vision:8100
+      - VISION_TIMEOUT_MS=${VISION_TIMEOUT_MS:-60000}
       - FE_ORIGIN=http://localhost:${PORT_FE:-3000}
     volumes:
       - ./FE:/FE:ro
+    depends_on:
+      vision:
+        condition: service_started
     healthcheck:
       test: [ "CMD", "wget", "--spider", "-S", "http://localhost:8000/api/health" ]
       interval: 30s
@@ -71,3 +76,30 @@ services:
       retries: 3
       start_period: 5s
     restart: unless-stopped
+
+  # 4. VISION SERVICE (Python): ảnh sản phẩm → lưới 3D → .glb
+  # rembg/ONNX tách nền → OpenCV biên dạng → trimesh khối kín → Pillow+trimesh UV/PBR/GLB
+  vision:
+    build:
+      context: ./services/vision
+      dockerfile: Dockerfile
+    container_name: ceramic_vision
+    ports:
+      - "${PORT_VISION:-8100}:8100"
+    environment:
+      - VISION_MODEL=${VISION_MODEL:-u2netp}
+      - VISION_MODEL_DIR=/models/out
+      - U2NET_HOME=/models
+      - OMP_NUM_THREADS=${VISION_THREADS:-2}
+    volumes:
+      - vision-models:/models/out
+    healthcheck:
+      test: [ "CMD", "curl", "-fsS", "http://localhost:8100/internal/health" ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    restart: unless-stopped
+
+volumes:
+  vision-models:

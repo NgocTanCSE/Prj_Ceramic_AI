@@ -1,0 +1,5 @@
+node_modules
+public/models
+__pycache__
+*.pyc
+.venv

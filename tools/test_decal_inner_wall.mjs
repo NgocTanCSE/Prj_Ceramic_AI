@@ -7,7 +7,7 @@ import * as THREE from '../FE/node_modules/three/build/three.module.js';
 import { DecalGeometry } from '../FE/node_modules/three/examples/jsm/geometries/DecalGeometry.js';
 import { cullInwardFaces } from '../FE/src/utils/decalGeometry.js';
 import { computeDecalPlacement, getDefaultModelProfile } from '../FE/src/utils/ceramicTextureGenerator.js';
-import { extractSymmetricLatheProfileFromMask } from '../FE/src/utils/meshInflator.js';
+import { buildClosedProfileFromOuter } from '../FE/src/utils/ceramicProfile.js';
 
 let failures = 0;
 const ok = (condition, message) => {
@@ -111,9 +111,24 @@ function sideViewMask() {
 
 {
   const info = sideViewMask();
-  const profile = extractSymmetricLatheProfileFromMask(
-    info.mask, info.w, info.h, info.bbox, { modelType: 'vase' }
-  );
+  const rows = [];
+  for (let y = info.bbox.maxY; y >= info.bbox.minY; y--) {
+    const xs = [];
+    for (let x = 0; x < info.w; x++) if (info.mask[y * info.w + x]) xs.push(x);
+    if (xs.length) rows.push({ mid: (xs[0] + xs[xs.length - 1]) / 2, r: (xs[xs.length - 1] - xs[0]) / 2 });
+  }
+  const outer = rows.map((row, index) => ({ y: index, r: Math.max(1, row.r) }));
+  const maxRadius = Math.max(...outer.map((p) => p.r));
+  const scale = 1.3 / maxRadius;
+  const closed = buildClosedProfileFromOuter(outer, {
+    modelType: 'vase',
+    height: rows.length * scale,
+    maxRadius: 1.3,
+    outerSamples: 56,
+  });
+  const bottom = -(rows.length * scale) / 2;
+  const profile = closed.map((p) => ({ x: p.x, y: p.y + bottom }));
+  profile.profileSpace = 'absolute';
   ok(profile.length >= 8, `silhouette → ${profile.length} điểm tiết diện`);
 
   const body = buildBody(profile);

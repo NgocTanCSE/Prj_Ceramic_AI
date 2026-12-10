@@ -1,0 +1,85 @@
+import os
+import sys
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from app import main
+
+SAMPLES = "FE/src/data/processed"
+
+if __name__ == "__main__":
+    expected_rejected = {
+        "bowl-001": "pile", "bowl-003": "pile", "bowl-006": "pile",
+        "plate-001": "group", "vase-005": "group",
+    }
+    expected_partial = {"plate-002", "plate-003", "plate-004", "plate-005", "plate-006"}
+    expected_ok = {
+        "bowl-002", "bowl-004", "bowl-005",
+        "mug-001", "mug-002", "mug-003", "mug-004", "mug-005", "mug-006",
+        "vase-001", "vase-002", "vase-003", "vase-004", "vase-006",
+    }
+    expected_types = {name: name.split("-")[0]
+                      for name in expected_ok | set(expected_rejected) | expected_partial}
+    expected_types["mug-002"] = "vase"
+
+    rows = []
+    for fn in sorted(os.listdir(SAMPLES)):
+        if not fn.endswith(".png"):
+            continue
+        name = fn.replace("pottery-", "").replace(".png", "")
+        raw = open(os.path.join(SAMPLES, fn), "rb").read()
+        rows.append((name, main._process(raw, "pottery-" + name)))
+
+    failed = [0]
+
+    def check(label, ok, detail=""):
+        if ok:
+            print(f"  PASS  {label}" + (f" — {detail}" if detail else ""))
+        else:
+            failed[0] += 1
+            print(f"  FAIL  {label}" + (f" — {detail}" if detail else ""))
+
+    by_name = dict(rows)
+    ok_names = {n for n, r in rows if r["status"] == "ok"}
+    partial_names = {n for n, r in rows if r["status"] == "partial"}
+    rejected = {n: r["reason"] for n, r in rows if r["status"] == "rejected"}
+
+    check("14 ảnh dựng hoàn toàn từ ảnh", ok_names == expected_ok, f"{len(ok_names)}: {sorted(ok_names)}")
+    check("5 đĩa top-down là partial", partial_names == expected_partial, f"{len(partial_names)}: {sorted(partial_names)}")
+    check("5 ảnh bị loại đúng lý do", rejected == expected_rejected, str(rejected))
+
+    wrong_types = {n: by_name[n]["modelType"] for n in expected_types
+                   if by_name[n]["modelType"] != expected_types[n]}
+    check("mọi ảnh ra đúng loại", not wrong_types, str(wrong_types))
+
+    non_watertight = [n for n, r in rows if r["status"] != "rejected"
+                      and not (r.get("mesh") or {}).get("watertight")]
+    check("mọi GLB watertight", not non_watertight, str(non_watertight))
+
+    missing_glb = [n for n, r in rows if r["status"] != "rejected" and not r.get("glbBase64")]
+    check("mọi ảnh dựng được đều có GLB", not missing_glb, str(missing_glb))
+
+    rim_wrong = []
+    for name in expected_partial:
+        mod = by_name[name]["modulation"]
+        if mod["source"] != "measured" or mod["k"] not in (4, 6) or not (0.01 <= mod["amplitude"] <= 0.08):
+            rim_wrong.append(f"{name}(k={mod['k']},a={mod['amplitude']})")
+    check("đĩa partial có vành đo được", not rim_wrong, str(rim_wrong))
+
+    invented = [n for n, r in rows if r["modulation"]["source"] == "measured"
+                and r["status"] == "ok"]
+    check("ảnh thân tròn không bịa múi", not invented, str(invented))
+
+    sections_wrong = [n for n in expected_partial
+                      if by_name[n]["shapeSource"]["section"] != "reference"]
+    check("partial dán nhãn tiết diện theo mẫu", not sections_wrong, str(sections_wrong))
+
+    dims_wrong = [n for n, r in rows if r["status"] != "rejected"
+                  and (r.get("dimensions") or {}).get("source") != "reference"]
+    check("không in cm như số đo thật", not dims_wrong, str(dims_wrong))
+
+    print()
+    if failed[0]:
+        print(f"FAIL — {failed[0]} kiểm tra không đạt")
+        sys.exit(1)
+    print(f"PASS — 24 ảnh: {len(ok_names)} ok + {len(partial_names)} partial + {len(rejected)} rejected")

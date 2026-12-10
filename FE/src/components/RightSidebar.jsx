@@ -4,7 +4,7 @@ import { PATTERNS } from '../data/patterns';
 import { MODEL_LABELS } from '../data/products';
 import { imageCache, makeImageTransparent } from '../utils/ceramicTextureGenerator';
 import { generateOrthographicViews } from '../utils/orthographicRenderer';
-import { extractSilhouetteMaskFromCanvas, extractSymmetricLatheProfileFromMask, analyzeSilhouetteGeometry, classifyLatheShape } from '../utils/meshInflator';
+import { photoToModel, absoluteModelUrl } from '../utils/visionApi.js';
 import { useDesign } from '../contexts/DesignContext';
 import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
@@ -67,6 +67,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
   const [glazeViewMode, setGlazeViewMode] = useState('list');
   const [customHexInput, setCustomHexInput] = useState(glazeColor);
   const [showDetailTextSliders, setShowDetailTextSliders] = useState(false);
+  const [isUploadingShape, setIsUploadingShape] = useState(false);
 
   // Accordion State
   const [openSections, setOpenSections] = useState({
@@ -138,80 +139,67 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
   };
 
   // Tạo dáng phôi mới từ ảnh tải lên
-  const handleUploadCustomShape = (e) => {
+  const handleUploadCustomShape = async (e) => {
     const file = e.target.files?.[0];
     if (!file) return;
-
-    const reader = new FileReader();
-    reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        // Trích xuất biên dạng đường bao đối xứng tròn xoay thông minh từ ảnh thật
-        // Giữ tỷ lệ ảnh khi vẽ vào canvas đo — kéo vuông sẽ làm sai cả đường
-        // viền lẫn tỷ lệ cao/rộng của phôi.
-        const LONG_EDGE = 256;
-        const ratio = LONG_EDGE / Math.max(img.width, img.height);
-        const canvas = document.createElement('canvas');
-        canvas.width = Math.max(32, Math.round(img.width * ratio));
-        canvas.height = Math.max(32, Math.round(img.height * ratio));
-        const ctx = canvas.getContext('2d');
-        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-        const maskData = extractSilhouetteMaskFromCanvas(canvas);
-
-        let pts = null;
-        if (!maskData.isEmpty) {
-          // Ảnh chụp từ trên xuống hoặc ảnh nhiều vật không có thông tin chiều
-          // cao: nói rõ lý do thay vì đúc ra một khối sai hình.
-          const geometryCheck = analyzeSilhouetteGeometry(
-            maskData.mask,
-            maskData.w,
-            maskData.h,
-            maskData.bbox
-          );
-          if (!geometryCheck.usable) {
-            const messages = {
-              'top-down': 'Ảnh chụp từ trên xuống chỉ thấy mặt bằng nên không dựng được chiều cao phôi. Bạn chụp ngang tầm mắt giúp mình nhé!',
-              pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Bạn chụp riêng một vật giúp mình nhé!',
-              group: 'Ảnh chụp cả bộ nhiều vật nên đường viền là hợp nhiều vật. Bạn chụp riêng một vật giúp mình nhé!',
-            };
-            showToast(
-              messages[geometryCheck.reason]
-                || 'Ảnh không rõ đường viền dáng gốm, vui lòng dùng ảnh có nền sáng hoặc rõ nét hơn!',
-              'error'
-            );
-            return;
-          }
-          pts = extractSymmetricLatheProfileFromMask(
-            maskData.mask,
-            maskData.w,
-            maskData.h,
-            maskData.bbox,
-            // Dáng suy từ mặt cắt + lỗ tay cầm, không từ tỉ lệ khung bao — nếu
-            // không, bình cổ cao bị gắn quai cốc và cốc thật lại mất quai.
-            { modelType: classifyLatheShape(maskData.mask, maskData.w, maskData.h, maskData.bbox).type }
-          );
-        }
-
-        if (!pts || pts.length < 8) {
-          showToast('Ảnh không rõ đường viền dáng gốm, vui lòng dùng ảnh có nền sáng hoặc rõ nét hơn!', 'error');
-          return;
-        }
-
-        const shapeName = file.name.replace(/\.[^/.]+$/, '').slice(0, 18) || 'Dáng Tự Chọn';
-        addCustomShape({
-          name: shapeName,
-          lathePoints: pts,
-          base3DType: 'bowl',
-        });
-        showToast(`Đã tạo thành công dáng phôi 3D "${shapeName}" từ ảnh!`, 'success');
-      };
-      img.onerror = () => {
-        showToast('Không thể đọc file ảnh dáng, vui lòng chọn file khác!', 'error');
-      };
-      img.src = reader.result;
-    };
-    reader.readAsDataURL(file);
     e.target.value = '';
+
+    const shapeName = file.name.replace(/\.[^/.]+$/, '').slice(0, 18) || 'Dáng Tự Chọn';
+    const dataUrl = await new Promise((resolve) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(reader.result);
+      reader.onerror = () => resolve(null);
+      reader.readAsDataURL(file);
+    });
+    if (!dataUrl) {
+      showToast('Không thể đọc file ảnh dáng, vui lòng chọn file khác!', 'error');
+      return;
+    }
+
+    setIsUploadingShape(true);
+    try {
+      const model = await photoToModel(dataUrl, { modelTypeHint: 'bowl' });
+      if (!model) {
+        showToast('Dịch vụ dựng 3D chưa sẵn sàng, vui lòng thử lại sau!', 'error');
+        return;
+      }
+      if (model.status === 'rejected') {
+        const messages = {
+          pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Bạn chụp riêng một vật giúp mình nhé!',
+          group: 'Ảnh chụp cả bộ nhiều vật nên đường viền là hợp nhiều vật. Bạn chụp riêng một vật giúp mình nhé!',
+          degenerate: 'Ảnh không rõ đường viền dáng gốm, vui lòng dùng ảnh có nền sáng hoặc rõ nét hơn!',
+        };
+        showToast(
+          messages[model.reason] || 'Ảnh không rõ đường viền dáng gốm, vui lòng dùng ảnh nền sáng!',
+          'error'
+        );
+        return;
+      }
+
+      const pts = Array.isArray(model.lathePoints) ? model.lathePoints : null;
+      const glbUrl = absoluteModelUrl(model.glbUrl);
+      if ((!pts || pts.length < 8) && !glbUrl) {
+        showToast('Ảnh không rõ đường viền dáng gốm, vui lòng dùng ảnh có nền sáng hoặc rõ nét hơn!', 'error');
+        return;
+      }
+
+      addCustomShape({
+        name: shapeName,
+        lathePoints: pts,
+        glbUrl,
+        base3DType: model.modelType || 'bowl',
+        shapeSource: model.shapeSource,
+      });
+      const partial = model.status === 'partial';
+      showToast(
+        partial
+          ? `Đã dựng "${shapeName}" từ vành đo được; chiều sâu lấy theo dáng mẫu.`
+          : `Đã tạo thành công dáng phôi 3D "${shapeName}" từ ảnh!`,
+        'success'
+      );
+    } finally {
+      setIsUploadingShape(false);
+    }
   };
 
   // Thêm nhanh các dáng gốm độc bản từ thư viện

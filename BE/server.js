@@ -1,8 +1,11 @@
+import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import express from 'express';
 import cors from 'cors';
 import dotenv from 'dotenv';
+
+import { catalog, findProduct, productImagePath } from './catalog.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -13,10 +16,8 @@ dotenv.config({ path: path.resolve(__dirname, '../.env') });
 const app = express();
 const PORT = process.env.PORT || 5000;
 
-// Suppress fingerprinting
 app.disable('x-powered-by');
 
-// Restrictive CORS: reflect FE_ORIGIN (+ localhost dev ports) only; deny all others.
 const BE_ALLOWED_ORIGINS = new Set();
 if (process.env.FE_ORIGIN) BE_ALLOWED_ORIGINS.add(process.env.FE_ORIGIN);
 for (const o of ['http://localhost:3000','http://127.0.0.1:3000','http://localhost:3002','http://127.0.0.1:3002','http://localhost:5173','http://127.0.0.1:5173','http://localhost:8080']) BE_ALLOWED_ORIGINS.add(o);
@@ -29,101 +30,7 @@ app.use(cors({
 }));
 app.options('*', cors({ origin: beCorsOrigin, credentials: true }));
 app.use(express.json({ limit: '10mb' }));
-
-// Initial Seed Data for Ceramic Blanks & Signature Products
-const initialProducts = [
-  {
-    id: 'blank-mug-01',
-    name: 'Cốc Gốm Khắc Chìm Tân Vạn',
-    category: 'blank',
-    type: 'mug',
-    basePrice: 180000,
-    dimensions: '8.5cm x 10.5cm',
-    volume: '380ml',
-    description: 'Phôi cốc đất dẻo trầm tích sông Đồng Nai, bề mặt mịn hoàn hảo cho nghệ thuật khắc chìm (champlevé) và chấm men màu xanh đồng.',
-    image: 'https://images.unsplash.com/photo-1514432324607-a09d9b4aefdd?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất sét xám Tân Vạn pha cao lanh Chơn Thành',
-    firingTemp: '1200°C'
-  },
-  {
-    id: 'blank-vase-01',
-    name: 'Bình Hoa Dáng Khí Khắc Chìm Biên Hòa',
-    category: 'blank',
-    type: 'vase',
-    basePrice: 320000,
-    dimensions: '12cm x 22cm',
-    volume: '1200ml',
-    description: 'Dáng bình mỹ nghệ trường phái Bá Nghệ Biên Hòa 1903, thân bình khoáng đạt để khắc hoa cúc dây chạm lộng, phối men Vert de Biên Hòa trứ danh.',
-    image: 'https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất sét phù sa sông Đồng Nai & cát thạch anh',
-    firingTemp: '1220°C'
-  },
-  {
-    id: 'blank-bowl-01',
-    name: 'Bát Trà Thiền Men Đá Đỏ Bửu Long',
-    category: 'blank',
-    type: 'bowl',
-    basePrice: 210000,
-    dimensions: '13cm x 7.5cm',
-    volume: '450ml',
-    description: 'Dáng bát đầm tay, nung lò rồng giữ trọn độ mộc, tôn vinh sắc men đá đỏ bazan và men tro rơm tự nhiên phương Nam.',
-    image: 'https://images.unsplash.com/photo-1610701596007-11502861dcfa?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất sét pha quặng đá ong Bửu Long',
-    firingTemp: '1200°C'
-  },
-  {
-    id: 'blank-plate-01',
-    name: 'Đĩa Mỹ Nghệ Chạm Lộng Cù Lao Phố',
-    category: 'blank',
-    type: 'plate',
-    basePrice: 260000,
-    dimensions: 'Đường kính 21cm',
-    volume: '-',
-    description: 'Mặt đĩa viền chạm lộng hoa văn rồng mây và cúc dây, thích hợp phối men nhiều màu theo kỹ thuật khảm men thủy tinh truyền thống Biên Hòa.',
-    image: 'https://images.unsplash.com/photo-1603199506016-b9a594b593c0?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất sét xám Tân Vạn tuyển lọc',
-    firingTemp: '1200°C'
-  },
-  {
-    id: 'artisan-don-voi',
-    name: 'Đôn Voi Gốm Men Xanh Đồng (Vert de Biên Hòa)',
-    category: 'signature',
-    type: 'vase',
-    basePrice: 1850000,
-    dimensions: '38cm x 45cm',
-    volume: 'Tác phẩm điêu khắc',
-    description: 'Kiệt tác biểu tượng của gốm Biên Hòa từng đạt Huy chương Vàng Paris 1925. Tạo hình voi dũng mãnh, chạm khắc hoa lá lộng men xanh đồng Vert de Biên Hòa độc bản.',
-    image: 'https://images.unsplash.com/photo-1581783342308-f792dbdd27c5?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất sét xám Tân Vạn & cao lanh Chơn Thành',
-    firingTemp: '1220°C'
-  },
-  {
-    id: 'artisan-vase-cuc-day',
-    name: 'Bình Hoa Khắc Chìm Cúc Dây Lộng Men Màu',
-    category: 'signature',
-    type: 'vase',
-    basePrice: 920000,
-    dimensions: '15cm x 26cm',
-    volume: '1600ml',
-    description: 'Tác phẩm nguyên bản từ truyền nhân Trường Mỹ nghệ Biên Hòa, kỹ thuật khắc chìm phối men xanh đồng, men vàng hoàng yến và men đá đỏ.',
-    image: 'https://images.unsplash.com/photo-1578749556568-bc2c40e68b61?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất trầm tích lưu vực sông Đồng Nai',
-    firingTemp: '1220°C'
-  },
-  {
-    id: 'artisan-choe-rong',
-    name: 'Chóe Rồng Ẩn Mây Men Đá Đỏ Đông Nam Bộ',
-    category: 'signature',
-    type: 'bowl',
-    basePrice: 1250000,
-    dimensions: '22cm x 32cm',
-    volume: '4500ml',
-    description: 'Chóe gốm cổ phong chạm nổi hình tượng rồng mây phương Nam, phủ lớp men đá đỏ bazan óng ánh ánh lửa lò rồng.',
-    image: 'https://images.unsplash.com/photo-1563729784474-d77dbb933a9e?auto=format&fit=crop&w=600&q=80',
-    clayType: 'Đất sét Tân Vạn nung củi truyền thống',
-    firingTemp: '1200°C'
-  }
-];
+app.use('/assets/products', express.static(path.resolve(__dirname, 'data/processed')));
 
 // Newsroom articles — làng nghề gốm Biên Hòa (heritage / workshop / kiln)
 const initialAnnouncements = [
@@ -380,7 +287,7 @@ const initialAnnouncements = [
 
 // In-Memory Data Storage for MVP
 const db = {
-  products: [...initialProducts],
+  products: catalog.products,
   announcements: [...initialAnnouncements],
   designs: [
     {
@@ -468,16 +375,29 @@ app.get('/api/products', (req, res) => {
   res.json({
     success: true,
     total: results.length,
+    categories: catalog.categories,
     data: results
   });
 });
 
 app.get('/api/products/:id', (req, res) => {
-  const product = db.products.find(p => p.id === req.params.id);
+  const product = findProduct(req.params.id);
   if (!product) {
     return res.status(404).json({ success: false, message: 'Không tìm thấy sản phẩm' });
   }
   res.json({ success: true, data: product });
+});
+
+app.get('/api/products/:id/image', (req, res) => {
+  const product = findProduct(req.params.id);
+  if (!product) {
+    return res.status(404).json({ success: false, message: 'Không tìm thấy sản phẩm' });
+  }
+  const file = productImagePath(req.params.id, req.query.variant);
+  if (!fs.existsSync(file)) {
+    return res.status(404).json({ success: false, message: 'Không tìm thấy ảnh sản phẩm' });
+  }
+  res.type('png').sendFile(file);
 });
 
 // Newsroom & announcements
