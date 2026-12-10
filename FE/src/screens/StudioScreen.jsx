@@ -811,6 +811,22 @@ export default function StudioScreen() {
             </div>
           )}
 
+          {isAiDeconstructing && (
+            <div className="absolute inset-0 bg-ceramic-paper/80 backdrop-blur-sm flex items-center justify-center z-30">
+              <div className="text-center space-y-4 max-w-sm px-6">
+                <div className="w-12 h-12 mx-auto text-ceramic-terracotta animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+                <div className="space-y-1.5">
+                  <h4 className="font-editorial text-lg font-bold text-ceramic-charcoal">
+                    Đang đúc phôi 3D từ ảnh
+                  </h4>
+                  <p className="text-xs text-ceramic-slate font-body">
+                    Hệ thị giác đang tách nền, đo biên dạng và áp men thật từ ảnh gốc.
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Thanh công cụ khung nhìn 3D */}
           <div className="absolute bottom-5 right-5 flex flex-wrap items-center gap-1.5 bg-ceramic-paper/92 backdrop-blur-md px-3 py-1.5 rounded-2xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal z-10 max-w-[calc(100%-2.5rem)]">
             <span

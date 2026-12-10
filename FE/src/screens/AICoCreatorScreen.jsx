@@ -46,6 +46,7 @@ export default function AICoCreatorScreen({
   const [activeView, setActiveView] = useState('front');
   const [viewportMode, setViewportMode] = useState('3d'); // Mặc định 3D
   const [isExporting, setIsExporting] = useState(false);
+  const [glbReady, setGlbReady] = useState(false);
 
   // Bộ đếm thời gian khi chờ AI xử lý
   useEffect(() => {
@@ -61,9 +62,14 @@ export default function AICoCreatorScreen({
     return () => clearInterval(timer);
   }, [isLoading]);
 
+  useEffect(() => {
+    setGlbReady(!conceptResult?.glbFileUrl);
+  }, [conceptResult?.glbFileUrl]);
+
   // GLB load xong → chụp lại 6 góc trực giao.
   const handleModelLoaded = (model3D) => {
     if (!model3D) return;
+    setGlbReady(true);
     try {
       const views = generateOrthographicViewsFromObject(model3D, conceptResult?.modelType || conceptResult?.archetype || 'bowl');
       if (views && views.length > 0) {
@@ -649,7 +655,20 @@ try {
 
       {/* Trạng thái 2: bản vẽ & không gian 3D kết quả */}
       {conceptResult && (
-        <div className="px-6 md:px-8 py-3 space-y-2 animate-fade-in flex-1 flex flex-col overflow-hidden">
+        <div className="px-6 md:px-8 py-3 space-y-2 animate-fade-in flex-1 flex flex-col overflow-hidden relative">
+          {(isLoading || (conceptResult.glbFileUrl && !glbReady)) && (
+            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-ceramic-paper/88 backdrop-blur-sm">
+              <div className="w-12 h-12 text-ceramic-terracotta animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+              <div className="font-editorial text-lg font-bold text-ceramic-charcoal">
+                {isLoading ? 'Đang phân tích ảnh mới' : 'Đang nạp mô hình 3D đã đúc'}
+              </div>
+              {isLoading && (
+                <div className="font-mono text-xs text-ceramic-slate">
+                  Đang xử lý: {elapsedSeconds}s (Có thể mất 20s - 45s khi xếp hàng)
+                </div>
+              )}
+            </div>
+          )}
           {/* Top Search Bar (Cho phép gõ lại / tải ảnh mới mà không mất giao diện) */}
           <div className="flex flex-col md:flex-row gap-3 items-center pb-2">
             <button
