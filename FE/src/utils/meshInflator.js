@@ -983,26 +983,23 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
   //
   // Làm mượt gaussian trên curve trước khi resample: khử lượng tử 1px và nhiễu
   // biên mask (bậc thang + dao động 1–2% do min(trái,phải)) nhưng vẫn giữ dáng.
-  // Mặc định σ=9. Đo trên 16 ảnh thư viện (dao động thân / sai hình thô):
-  //   σ=0 : 5.76% / 6.94%     σ=3 : 3.05% / 4.75%
-  //   σ=6 : 2.00% / 3.06%     σ=9 : 1.10% / 1.46%     σ=12: 0.69% / 0%
-  // (sai hình thô so với bản làm mượt mạnh — proxy cho dáng thật, bỏ qua nhiễu
-  //  biên để không thưởng cho việc bám nhiễu).
-  // σ=9 là điểm cuối còn giữ hình: bình hết "eo" giả (vase-001 3.41% → 1.29%)
-  // mà sai hình chỉ 1.46%; σ=12 bắt đầu bào mòn eo/cổ thật.
+  //
+  // σ phải THÍCH NGHI theo khoảng cách tới hai đầu. σ đều lớn (9) xoá luôn những
+  // đặc trưng thật chỉ cao ~8–10 hàng: vành chân loe của vase-006 (bán kính thật
+  // 0.96·max) và miệng loe của nó (0.96·max) đều bị kéo về 0.75/0.83 ⇒ dáng ra
+  // "ly thẳng" thay vì "ly có đế". Đo trên 13 ảnh dựng được, sai số ở 8% hàng
+  // sát biên:
+  //   σ=9 đều      : 7.7–11.3 %   (mất foot/miệng loe)
+  //   σ=5 đều      : 3.0–7.6  %
+  //   σ=9 thích nghi: 0.8–5.5 %   ← độ gợn giữ nguyên 0.1–0.5 ‰
+  //   σ=6 thích nghi: 0.8–5.0 %
+  // Nên dùng σ lớn ở giữa thân (nơi cần triệt bậc thang) và thu về 1 trong ~1.5σ
+  // hàng sát biên (nơi đặc trưng thật nằm).
   const smoothSigma = Number.isFinite(options.smoothSigma)
     ? Math.max(0, options.smoothSigma)
     : 9;
   let curve = trimmed;
   if (smoothSigma > 0.05) {
-    const radius = Math.max(1, Math.ceil(smoothSigma * 2.5));
-    const kernel = [];
-    let ksum = 0;
-    for (let i = -radius; i <= radius; i++) {
-      const w = Math.exp(-(i * i) / (2 * smoothSigma * smoothSigma));
-      kernel.push(w);
-      ksum += w;
-    }
     const n = trimmed.length;
     // Phản xạ tại biên, không kẹp: kẹp lặp giá trị đầu/cuối làm bẹt vành miệng
     // và vành chân (đúng hai chỗ curve đổi dốc mạnh nhất).
@@ -1012,8 +1009,17 @@ export function extractSymmetricLatheProfileFromMask(mask, w, h, bbox, options =
       return trimmed[i];
     };
     curve = trimmed.map((_, i) => {
+      // σ cục bộ: đầy đủ ở giữa thân, thu về 1 trong vùng sát hai đầu.
+      const edgeDistance = Math.min(i, n - 1 - i);
+      const sigma = Math.max(1, Math.min(smoothSigma, edgeDistance / 1.5));
+      const radius = Math.max(1, Math.ceil(sigma * 2.5));
       let acc = 0;
-      for (let k = -radius; k <= radius; k++) acc += at(i + k) * kernel[k + radius];
+      let ksum = 0;
+      for (let k = -radius; k <= radius; k++) {
+        const w = Math.exp(-(k * k) / (2 * sigma * sigma));
+        acc += at(i + k) * w;
+        ksum += w;
+      }
       return acc / ksum;
     });
   }
