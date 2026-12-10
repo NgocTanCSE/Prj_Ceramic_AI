@@ -763,7 +763,11 @@ export default function CeramicCanvas3D({
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (const mat of mats) {
           if (!mat) continue;
-          if (mat.color) mat.color.set(glazeColor);
+          if (mat.map) {
+            if (mat.color) mat.color.set(0xffffff);
+          } else if (mat.color) {
+            mat.color.set(glazeColor);
+          }
           if (mat.metalness !== undefined) mat.metalness = 0.02;
           applySurface(mat);
         }
@@ -1127,14 +1131,14 @@ export default function CeramicCanvas3D({
             if (child.geometry && !child.geometry.attributes.normal) {
               child.geometry.computeVertexNormals();
             }
-            const previous = child.material;
-            if (previous) disposeMaterial(previous);
-            child.material = new THREE.MeshPhysicalMaterial({
-              color: new THREE.Color(glazeColorRef.current),
-              side: THREE.DoubleSide,
-              metalness: 0.02,
-              roughness: glazeRoughnessRef.current,
-            });
+            const mats = Array.isArray(child.material) ? child.material : [child.material];
+            for (const mat of mats) {
+              if (!mat) continue;
+              mat.side = THREE.DoubleSide;
+              if (mat.metalness !== undefined) mat.metalness = 0.02;
+              if (mat.roughness !== undefined) mat.roughness = glazeRoughnessRef.current;
+              mat.needsUpdate = true;
+            }
           });
 
           group.add(model);

@@ -156,7 +156,7 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         planar = shape["status"] == "partial"
         glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=planar)
         result["texture"] = texture_meta
-        result["uvMode"] = "planar-top" if planar else "cylindrical"
+        result["uvMode"] = "planar-top" if planar else "front-projection"
 
     started = time.time()
     payload = glb_mod.export_glb(mesh)

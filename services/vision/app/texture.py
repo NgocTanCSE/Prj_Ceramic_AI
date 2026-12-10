@@ -1,7 +1,7 @@
 import io
 
 import numpy as np
-from PIL import Image, ImageFilter
+from PIL import Image
 
 from . import constants as C
 
@@ -42,35 +42,64 @@ def _glaze_base(rgba, mask):
     return np.median(body[:, :3], axis=0).astype(np.uint8)
 
 
-def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10):
-    img = _resize_to(_to_rgba(image_bytes), size)
-    mask_img = Image.fromarray((mask * 255).astype(np.uint8)).resize((size, size), Image.NEAREST)
+def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10, fade=0.04):
+    img = _to_rgba(image_bytes)
+    full_mask = np.asarray(
+        Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.NEAREST)
+    ) > 128
+    ys, xs = np.nonzero(full_mask)
+    if xs.size:
+        pad = max(2, int(0.02 * max(xs.max() - xs.min(), ys.max() - ys.min())))
+        x0 = max(0, int(xs.min()) - pad)
+        x1 = min(img.width - 1, int(xs.max()) + pad)
+        y0 = max(0, int(ys.min()) - pad)
+        y1 = min(img.height - 1, int(ys.max()) + pad)
+        img = img.crop((x0, y0, x1 + 1, y1 + 1))
+        full_mask = full_mask[y0:y1 + 1, x0:x1 + 1]
+
+    img = _resize_to(img, size)
+    mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.NEAREST)
     alpha = np.asarray(mask_img, dtype=np.uint8) > 128
 
-    rgba = np.asarray(img, dtype=np.uint8)[:, :, :3].copy()
-    base = _glaze_base(np.dstack([rgba, np.full(alpha.shape, 255, np.uint8)]), alpha)
+    rgba = np.asarray(img, dtype=np.uint8)[:, :, :3].astype(np.float64)
+    base = _glaze_base(np.dstack([rgba.astype(np.uint8),
+                                  np.full(alpha.shape, 255, np.uint8)]), alpha)
 
-    gray = np.asarray(img.convert("L"), dtype=np.uint8)
-    edges = _sobel(gray)
-    blurred = Image.fromarray(np.clip(edges * 255.0, 0, 255).astype(np.uint8)).filter(
-        ImageFilter.GaussianBlur(1.0)
-    )
-    edges = np.asarray(blurred, dtype=np.float32) / 255.0
-
-    motif = _dilate(edges > detail_threshold, rounds=3) & alpha
-    keep = float(motif.mean())
-    if keep < 0.01 or keep > 0.85:
+    dist = np.abs(rgba - base.reshape(1, 1, 3)).sum(axis=2)
+    flat = dist[alpha]
+    if flat.size == 0:
         motif = alpha.copy()
+    else:
+        motif = _dilate((dist > 48.0) & alpha, rounds=2)
         keep = float(motif.mean())
+        if keep < 0.02:
+            edges = _sobel(np.asarray(img.convert("L"), dtype=np.uint8))
+            motif = _dilate(edges > detail_threshold, rounds=3) & alpha
+
+    soft = np.clip(dist / 60.0, 0.0, 1.0) if alpha.any() else np.zeros(dist.shape)
 
     out = np.empty((size, size, 3), dtype=np.uint8)
     for channel in range(3):
-        out[:, :, channel] = np.where(motif, rgba[:, :, channel], base[channel])
+        mixed = base[channel] + (rgba[:, :, channel] - base[channel]) * soft
+        out[:, :, channel] = np.where(motif, rgba[:, :, channel], mixed).astype(np.uint8)
     inside = out[alpha].mean(axis=0) if alpha.any() else base.astype(np.float64)
-    out[~alpha] = (inside * 0.82 + 255.0 * 0.18).astype(np.uint8)
+    glaze = (inside * 0.82 + 255.0 * 0.18)
+    out[~alpha] = glaze.astype(np.uint8)
+
+    if fade > 0.0:
+        cols = np.nonzero(alpha.any(axis=0))[0]
+        if cols.size:
+            half = max(1.0, (cols.max() - cols.min()) / 2.0)
+            centre = (cols.max() + cols.min()) / 2.0
+            near_edge = np.abs(np.arange(size) - centre) / half
+            ramp = np.clip((near_edge - (1.0 - fade)) / max(1e-6, fade), 0.0, 1.0)
+            weight = np.repeat((1.0 - ramp * ramp * (3.0 - 2.0 * ramp))[:, None], size, axis=1)
+            weight = weight[:, :, None]
+            out = np.clip(out * weight + glaze.reshape(1, 1, 3) * (1.0 - weight), 0, 255).astype(np.uint8)
 
     texture = Image.fromarray(np.dstack([out, np.full((size, size), 255, np.uint8)]), mode="RGBA")
-    return texture, {"motifShare": round(keep, 4), "baseColor": [int(v) for v in base]}
+    return texture, {"motifShare": round(float(motif.mean()), 4),
+                     "baseColor": [int(v) for v in base]}
 
 
 def encode_png(texture):

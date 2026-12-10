@@ -12,18 +12,21 @@ def _planar_uv(mesh):
     return np.stack([u, v], axis=1).astype(np.float64)
 
 
-def _cylindrical_uv(mesh):
+def _front_uv(mesh):
     verts = mesh.vertices
     x = verts[:, 0]
     y = verts[:, 1]
     z = verts[:, 2]
-    u = (np.arctan2(z, x) / (2.0 * np.pi)) + 0.5
-    v = (y - float(y.min())) / max(1e-9, float(np.ptp(y)))
+
+    half_width = float(np.abs(x).max()) if x.size else 1.0
+    u = 0.5 + 0.5 * (x / max(half_width, 1e-9))
+
+    v = 1.0 - (y - float(y.min())) / max(1e-9, float(np.ptp(y)))
     return np.stack([u, v], axis=1).astype(np.float64)
 
 
 def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=False, name="ceramic"):
-    uv = _planar_uv(mesh) if planar else _cylindrical_uv(mesh)
+    uv = _planar_uv(mesh) if planar else _front_uv(mesh)
     material = trimesh.visual.material.PBRMaterial(
         name=name,
         baseColorTexture=texture_image,
