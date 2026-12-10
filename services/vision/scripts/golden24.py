@@ -59,12 +59,25 @@ if __name__ == "__main__":
     missing_glb = [n for n, r in rows if r["status"] != "rejected" and not r.get("glbBase64")]
     check("mọi ảnh dựng được đều có GLB", not missing_glb, str(missing_glb))
 
+    must_measure = {"plate-003", "plate-005"}
     rim_wrong = []
     for name in expected_partial:
         mod = by_name[name]["modulation"]
-        if mod["source"] != "measured" or mod["k"] not in (4, 6) or not (0.01 <= mod["amplitude"] <= 0.08):
-            rim_wrong.append(f"{name}(k={mod['k']},a={mod['amplitude']})")
-    check("đĩa partial có vành đo được", not rim_wrong, str(rim_wrong))
+        if mod["source"] == "measured":
+            if mod["k"] < 3 or not (0.012 <= mod["amplitude"] <= 0.08):
+                rim_wrong.append(f"{name}(k={mod['k']},a={mod['amplitude']})")
+        elif name in must_measure:
+            rim_wrong.append(f"{name}(không đo được dù phải có)")
+    check("vành: múi thật chỉ nhận khi ổn định (plate-003, plate-005)", not rim_wrong, str(rim_wrong))
+
+    noise_floor = []
+    for name, status in (("plate-002", "measured"), ("plate-004", "none"), ("plate-006", "measured")):
+        mod = by_name[name]["modulation"]
+        if status == "none" and mod["source"] != "none":
+            noise_floor.append(f"{name}=bịa múi a={mod['amplitude']}")
+        if status == "measured" and mod["source"] != "measured":
+            noise_floor.append(f"{name}=mất múi")
+    check("biên độ ~1% bị coi là nhiễu, không bịa múi", not noise_floor, str(noise_floor))
 
     invented = [n for n, r in rows if r["modulation"]["source"] == "measured"
                 and r["status"] == "ok"]

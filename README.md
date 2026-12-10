@@ -102,7 +102,7 @@ Dự án áp dụng **kiến trúc 4 service** — không có Database, mỗi se
 | Bước | Thư viện | Việc làm |
 |---|---|---|
 | **B1** | `rembg` + ONNX Runtime (`u2netp` ~4MB) | Tách nền → mask nhị phân; fallback dò nền 4 góc khi thiếu model |
-| **B2** | OpenCV + NumPy | Biên dạng, trục đối xứng Y, phân loại `ok` / `partial` / `rejected` (`pile`, `group`), vành `M(θ)` bằng FFT |
+| **B2** | OpenCV + NumPy | Biên dạng, trục đối xứng Y, phân loại `ok` / `partial` / `rejected` (`pile`, `group`), vành `M(θ)`: `cv2.fitEllipse` làm baseline, FFT trên **phần dư** so với ellipse, chỉ nhận khi ổn định giữa 2 số tia |
 | **B3** | NumPy + trimesh | Khối tròn xoay **kín** (thành trong + vành + foot), biến điệu vành, quai `sweep` cho cốc |
 | **B4** | Pillow + trimesh | UV trụ (hoặc planar cho mặt bằng), PBR roughness 0.15, texture = **mask họa tiết** đã bóc → `.glb` nhị phân |
 

@@ -3,6 +3,7 @@ import io
 import os
 import sys
 
+import cv2
 import numpy as np
 import trimesh
 
@@ -93,14 +94,29 @@ def test_lathe_follows_photo_mask():
 
 
 def test_top_down_plate_is_partial_with_measured_rim():
+    raw = open(os.path.join(SAMPLES, "pottery-plate-005.png"), "rb").read()
+    result = main._process(raw, "pottery-plate-005")
+    assert result["status"] == "partial", result["status"]
+    assert result["shapeSource"] == {"rim": "measured", "section": "reference"}, result["shapeSource"]
+    assert result["modulation"]["k"] in (3, 4, 6), result["modulation"]
+    assert 0.012 <= result["modulation"]["amplitude"] <= 0.08, result["modulation"]
+    assert result["uvMode"] == "planar-top", result["uvMode"]
+    assert result["mesh"]["watertight"] is True
+
+
+def test_noise_amplitude_is_not_reported_as_petals():
+    from app import pipeline
+
     raw = open(os.path.join(SAMPLES, "pottery-plate-004.png"), "rb").read()
     result = main._process(raw, "pottery-plate-004")
     assert result["status"] == "partial", result["status"]
-    assert result["shapeSource"] == {"rim": "measured", "section": "reference"}, result["shapeSource"]
-    assert result["modulation"]["k"] in (4, 6), result["modulation"]
-    assert 0.01 <= result["modulation"]["amplitude"] <= 0.08, result["modulation"]
-    assert result["uvMode"] == "planar-top", result["uvMode"]
-    assert result["mesh"]["watertight"] is True
+    assert result["modulation"]["source"] == "none", result["modulation"]
+
+    canvas = np.zeros((256, 256), np.uint8)
+    cv2.ellipse(canvas, (128, 128), (90, 70), 12, 0, 360, 255, -1)
+    ellipse = (canvas > 127).astype(np.uint8)
+    mod = pipeline.estimate_modulation(ellipse)
+    assert mod["source"] == "none", mod
 
 
 def test_group_photo_is_rejected():
