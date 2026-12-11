@@ -1,5 +1,6 @@
 import math
 
+import cv2
 import numpy as np
 
 from . import constants as C
@@ -62,6 +63,55 @@ def isolate_largest_component(mask, min_share=0.02):
     if sizes[best] < total * min_share:
         return mask
     return (labels == best).astype(np.uint8)
+
+
+def split_objects(mask):
+    m = (np.asarray(mask) > 0).astype(np.uint8)
+    total = int(m.sum())
+    if total < 32:
+        return []
+    h, w = m.shape
+    max_r = max(2, int(round(min(h, w) * 0.12)))
+    best_markers = None
+    best_count = 1
+    best_seed = -1
+    for r in range(2, max_r + 1, 2):
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (2 * r + 1, 2 * r + 1))
+        eroded = cv2.erode(m, kernel)
+        size = int(eroded.sum())
+        if size < 16:
+            break
+        count, labels = cv2.connectedComponents(eroded, connectivity=8)
+        if count <= 2:
+            continue
+        sizes = np.bincount(labels.ravel())
+        sizes[0] = 0
+        keep = [int(i) for i in np.nonzero(sizes >= 0.08 * size)[0] if i > 0]
+        if len(keep) < 2 or len(keep) > 6:
+            continue
+        if len(keep) > best_count or (len(keep) == best_count and size > best_seed):
+            best_markers = np.zeros((h, w), dtype=np.int32)
+            for k, lab in enumerate(keep, start=1):
+                best_markers[labels == lab] = k
+            best_count = len(keep)
+            best_seed = size
+    if best_markers is None:
+        return []
+    markers = best_markers
+    markers[m == 0] = 1
+    cv2.watershed(cv2.cvtColor(m * 255, cv2.COLOR_GRAY2BGR), markers)
+    regions = []
+    for k in range(2, int(markers.max()) + 1):
+        region = ((markers == k) & (m > 0)).astype(np.uint8)
+        if int(region.sum()) >= 0.05 * total:
+            regions.append(region)
+    regions.sort(key=lambda a: -int(a.sum()))
+    return regions
+
+
+def split_largest_object(mask):
+    regions = split_objects(mask)
+    return regions[0] if regions else None
 
 
 def _median(values):
@@ -352,15 +402,6 @@ def measure_profile(mask, bbox, model_type="vase"):
     while z > a + 3 and smoothed[z] < keep_floor:
         z -= 1
 
-    if model_type == "bowl":
-        widest = int(np.argmax(smoothed))
-        if a + 2 < widest < z:
-            tail = smoothed[widest:z + 1]
-            drop = float(tail[0] - tail[-1])
-            monotone = bool(np.all(np.diff(tail) <= max_r * 0.004))
-            if monotone and drop >= max_r * C.BOWL_RIM_CAP_MIN_DROP:
-                z = widest
-
     trimmed = smoothed[a:z + 1]
     trim_max_r = float(trimmed.max())
 
@@ -452,29 +493,32 @@ def _gaussian_adaptive(values, sigma):
     return out
 
 
-def _stabilize_rim(curve, model_type):
+def _deproject_rim(curve, model_type, max_r_px):
     arr = np.asarray(curve, dtype=np.float64).copy()
     n = arr.size
-    if n < 8 or model_type in ("plate",):
-        return arr
+    if n < 8 or model_type == "plate":
+        return arr, 1.0
     peak_r = float(arr.max())
-    if peak_r <= 1e-6:
-        return arr
+    if peak_r <= 1e-6 or max_r_px <= 1e-6:
+        return arr, 1.0
     near = np.nonzero(arr >= peak_r * C.RIM_TOP_KEEP)[0]
     if near.size == 0:
-        return arr
+        return arr, 1.0
     peak = int(near.max())
-    fall = (n - 1 - peak) / float(n)
+    cap = n - 1 - peak
+    if cap <= 1:
+        return arr, 1.0
     drop = (peak_r - float(arr[-1])) / peak_r
-    band = C.RIM_TOP_BAND_MUG if model_type == "mug" else C.RIM_TOP_BAND
-    if fall > band or drop < C.RIM_TOP_MIN_DROP:
-        return arr
-    held = arr[peak + 1:]
-    if held.size:
-        frac = np.arange(1, held.size + 1, dtype=np.float64) / held.size
-        weight = np.clip(frac / max(1e-6, C.RIM_SMOOTH_BLEND), 0.0, 1.0)
-        arr[peak + 1:] = held * (1.0 - weight) + peak_r * weight
-    return arr
+    if drop < C.RIM_TOP_MIN_DROP:
+        return arr, 1.0
+    cap_frac = cap / float(n)
+    if model_type not in ("bowl", "mug") and cap_frac > C.RIM_CAP_MAX_FRAC_VASE:
+        return arr, 1.0
+    sin_t = cap / max(1e-6, max_r_px)
+    sin_t = min(C.RIM_DEPROJECT_MAX_SIN, max(C.RIM_DEPROJECT_MIN_SIN, sin_t))
+    cos_t = math.sqrt(max(1e-6, 1.0 - sin_t * sin_t))
+    keep = arr[:peak + 1]
+    return keep, 1.0 / cos_t
 
 
 def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ratio=None):
@@ -491,7 +535,7 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
 
     scene_scale = C.SILHOUETTE_MAX_RADIUS / max(1e-6, max_r)
     curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
-    curve = _stabilize_rim(curve, model_type)
+    curve, height_gain = _deproject_rim(curve, model_type, max_r)
 
     def sample_curve(t):
         pos = t * (curve.size - 1)
@@ -501,7 +545,9 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         return float(curve[i0] * (1 - f) + curve[i1] * f)
 
     photo_aspect = span_rows / max(1e-6, max_r * 2.0)
-    desired_aspect = aspect_ratio if (aspect_ratio and aspect_ratio > 0) else photo_aspect
+    rim_frac = (curve.size - 1) / max(1, span_rows)
+    deproj_aspect = photo_aspect * rim_frac * height_gain
+    desired_aspect = aspect_ratio if (aspect_ratio and aspect_ratio > 0) else deproj_aspect
     core_width_px = max_r * 2.0
     raw_height_units = desired_aspect * core_width_px * scene_scale
 

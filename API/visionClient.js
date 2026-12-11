@@ -60,6 +60,7 @@ export async function photoTo3d({ imageBase64, productId, modelTypeHint, options
       roughness: Number.isFinite(options.roughness) ? options.roughness : 0.15,
       longEdge: Number.isFinite(options.longEdge) ? options.longEdge : 256,
       crop: Array.isArray(options.crop) && options.crop.length === 4 ? options.crop : null,
+      autoIsolate: options.autoIsolate === true,
     },
   }, VISION_TIMEOUT_MS);
 

@@ -158,7 +158,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
 
     setIsUploadingShape(true);
     try {
-      const model = await photoToModel(dataUrl, { modelTypeHint: 'bowl' });
+      const model = await photoToModel(dataUrl, { modelTypeHint: 'bowl', options: { autoIsolate: true } });
       if (!model) {
         showToast('Dịch vụ dựng 3D chưa sẵn sàng, vui lòng thử lại sau!', 'error');
         return;

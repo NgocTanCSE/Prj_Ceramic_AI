@@ -18,8 +18,13 @@ NAMES = ["mug-001", "mug-002", "mug-003", "mug-004", "mug-005", "mug-006",
 
 def reference_crop(raw, mask, size):
     img = T._to_rgba(raw)
+    native = np.asarray(mask) > 0
+    trimmed = T._erode(native, rounds=1)
+    if int(trimmed.sum()) >= max(24, int(native.sum() * 0.60)):
+        native = trimmed
+    mask = native.astype(np.asarray(mask).dtype)
     full = np.asarray(
-        Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.NEAREST)
+        Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
     ) > 128
     ys, xs = np.nonzero(full)
     pad = max(2, int(0.02 * max(xs.max() - xs.min(), ys.max() - ys.min())))
@@ -27,7 +32,7 @@ def reference_crop(raw, mask, size):
     y0, y1 = max(0, int(ys.min()) - pad), min(img.height - 1, int(ys.max()) + pad)
     crop = img.crop((x0, y0, x1 + 1, y1 + 1)).convert("RGB").resize((size, size), Image.LANCZOS)
     m = full[y0:y1 + 1, x0:x1 + 1]
-    mm = Image.fromarray((m * 255).astype(np.uint8)).resize((size, size), Image.NEAREST)
+    mm = Image.fromarray((m * 255).astype(np.uint8)).resize((size, size), Image.BILINEAR)
     return crop, np.asarray(mm) > 128
 
 
@@ -42,7 +47,8 @@ if __name__ == "__main__":
         ref, ref_mask = reference_crop(raw, mask, 512)
         a = np.asarray(tex.convert("RGB"), dtype=np.float64)
         b = np.asarray(ref, dtype=np.float64)
-        region = ref_mask & ~((a > 250).all(axis=2) & (b > 250).all(axis=2))
+        inner = T._erode(ref_mask, rounds=3)
+        region = inner & ~((a > 250).all(axis=2) & (b > 250).all(axis=2))
         if region.sum() < 500:
             print(f"{n:<11} no-region")
             continue

@@ -5,6 +5,7 @@ import os
 import time
 from pathlib import Path
 
+import numpy as np
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse
@@ -40,6 +41,7 @@ class Options(BaseModel):
     roughness: float = C.GLB_ROUGHNESS
     longEdge: int = C.MEASURE_RESOLUTION
     crop: list[float] | None = None
+    autoIsolate: bool = False
 
 
 class PhotoRequest(BaseModel):
@@ -123,6 +125,25 @@ def _plate_plan(shape, mask):
     )
 
 
+def _texture_band(shape, mask):
+    trim = ((shape.get("latheMeta") or {}).get("trim") or {})
+    if not trim or mask is None:
+        return None
+    rows = np.nonzero(np.asarray(mask).any(axis=1))[0]
+    if rows.size == 0:
+        return None
+    top = float(rows.min())
+    height_px = max(1.0, float(rows.max()) - top + 1.0)
+    try:
+        rim_row = float(trim["endRow"])
+        foot_row = float(trim["startRow"])
+    except (KeyError, TypeError, ValueError):
+        return None
+    rim_v = 1.0 - (rim_row - top) / height_px
+    foot_v = 1.0 - (foot_row - top) / height_px
+    return (foot_v, rim_v)
+
+
 def _process(raw, product_id=None, model_type_hint=None, options=None):
     options = options or Options()
     timings = {"segmentMs": 0, "shapeMs": 0, "meshMs": 0, "glbMs": 0}
@@ -139,7 +160,7 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
 
     started = time.time()
     hint = model_type_hint or (product_id or "").replace("pottery-", "").split("-")[0] or None
-    shape = pipeline.analyze(mask, hint, cropped=cropped)
+    shape = pipeline.analyze(mask, hint, cropped=cropped, auto_isolate=bool(options.autoIsolate))
     timings["shapeMs"] = int((time.time() - started) * 1000)
 
     fallback_type = hint if hint in ("vase", "mug", "bowl", "plate") else None
@@ -199,10 +220,23 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
     if options.bakeTexture:
         planar = shape["status"] == "partial"
         plan = _plate_plan(shape, mask) if planar else None
-        texture_image, texture_meta = texture_mod.build_texture(raw, mask, plan=plan)
-        glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=planar)
+        tex_mask = shape.get("textureMask")
+        if tex_mask is None:
+            tex_mask = mask
+        texture_image, texture_meta = texture_mod.build_texture(raw, tex_mask, plan=plan)
+        if planar:
+            glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=True)
+            result["uvMode"] = "planar-top"
+        else:
+            lathe_texture, front_frac = texture_mod.build_lathe_texture(
+                texture_image, texture_meta.get("baseColor") or [236, 232, 220]
+            )
+            glb_mod.apply_texture(
+                mesh, lathe_texture, options.roughness,
+                decal=True, front_frac=front_frac, vband=_texture_band(shape, tex_mask),
+            )
+            result["uvMode"] = "lathe-decal"
         result["texture"] = texture_meta
-        result["uvMode"] = "planar-top" if planar else "front-projection"
 
     started = time.time()
     payload = glb_mod.export_glb(mesh)

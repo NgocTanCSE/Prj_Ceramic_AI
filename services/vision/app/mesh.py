@@ -73,27 +73,45 @@ def apply_modulation(mesh, points, modulation):
     return trimesh.Trimesh(vertices=verts, faces=mesh.faces.copy(), process=True)
 
 
-def build_handle_sweep(handle, height_units, max_radius):
-    reach = float(handle.get("reach") or 1.35)
+def build_handle_sweep(handle, height_units, max_radius, radius_at=None):
+    reach = max(1.12, min(2.30, float(handle.get("reach") or 1.35)))
     attach_y_ratio = float(handle.get("attachY") if handle.get("attachY") is not None else 0.55)
-    hole_height = float(handle.get("holeHeight") or 0.40)
+    attach_y_ratio = max(0.28, min(0.82, attach_y_ratio))
+    hole_height = max(0.16, min(0.72, float(handle.get("holeHeight") or 0.40)))
     side = -1.0 if handle.get("side") == "left" else 1.0
-    outer_r = max_radius * reach
-    inner_r = max_radius * 0.96
+
     cy = -height_units / 2.0 + attach_y_ratio * height_units
-    half_h = max(height_units * 0.10,
-                 min(height_units * 0.46, height_units * hole_height * 0.62))
+    half_h = max(height_units * 0.16, min(height_units * 0.44, height_units * hole_height * 0.62))
+    bottom_limit = -height_units / 2.0 + max_radius * 0.10
+    top_limit = height_units / 2.0 - max_radius * 0.10
+    cy = max(bottom_limit + half_h, min(top_limit - half_h, cy))
 
-    segments = 48
-    tube_segments = 12
-    tube_r = max_radius * 0.062
+    segments = 64
+    tube_segments = 14
+    tube_base = max_radius * 0.100
 
-    t = np.linspace(-math.pi / 2.0, math.pi / 2.0, segments)
+    y_bottom = cy - half_h
+    y_top = cy + half_h
+    if radius_at is not None:
+        r_bottom = float(radius_at(y_bottom))
+        r_top = float(radius_at(y_top))
+    else:
+        r_bottom = r_top = max_radius * 0.72
+    x_bottom = max(max_radius * 0.32, r_bottom - tube_base * 0.30)
+    x_top = max(max_radius * 0.32, r_top - tube_base * 0.30)
+
+    outer_r = max(max_radius * reach, max(x_bottom, x_top) + max_radius * 0.38)
+    bulge = outer_r - max(x_bottom, x_top)
+
+    t = np.linspace(0.0, 1.0, segments)
+    ys = y_bottom + (y_top - y_bottom) * t
+    xs = x_bottom + (x_top - x_bottom) * t + bulge * np.sin(np.pi * t)
     centres = np.stack([
-        side * (inner_r + (outer_r - inner_r) * np.cos(t)),
+        side * xs,
         np.zeros_like(t),
-        cy + half_h * np.sin(t),
+        ys,
     ], axis=1)
+    tube_r = tube_base * (1.0 + 0.20 * np.sin(np.pi * t))
 
     ring = np.linspace(0.0, 2.0 * math.pi, tube_segments, endpoint=False)
     verts = []
@@ -109,8 +127,9 @@ def build_handle_sweep(handle, height_units, max_radius):
         n1 = np.cross(tangent, ref)
         n1 = n1 / max(1e-9, float(np.linalg.norm(n1)))
         n2 = np.cross(tangent, n1)
+        tr = float(tube_r[i])
         for ang in ring:
-            verts.append(c + tube_r * (math.cos(ang) * n1 + math.sin(ang) * n2))
+            verts.append(c + tr * (math.cos(ang) * n1 + math.sin(ang) * n2))
 
     faces = []
     for i in range(segments - 1):
@@ -155,8 +174,15 @@ def build_mesh(points, modulation=None, handles=None, archetype_type=None, heigh
     if handles and archetype_type == "mug":
         span = height_units if height_units is not None else float(np.ptp(poly[:, 1]))
         radius = max_radius if max_radius is not None else float(poly[:, 0].max())
+        prof = np.asarray([[p["x"], p["y"]] for p in points], dtype=np.float64)
+        ys_u = np.unique(prof[:, 1])
+        outer_r = np.array([prof[prof[:, 1] == y, 0].max() for y in ys_u])
+
+        def radius_at(yv):
+            return float(np.interp(yv, ys_u, outer_r))
+
         for handle in handles:
-            parts.append(_to_y_up(build_handle_sweep(handle, span, radius)))
+            parts.append(_to_y_up(build_handle_sweep(handle, span, radius, radius_at)))
 
     if len(parts) == 1:
         return parts[0]

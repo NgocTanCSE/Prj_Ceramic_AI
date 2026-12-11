@@ -372,6 +372,24 @@ try {
 
     if (!inferredModelType) inferredModelType = 'bowl';
 
+    // Ảnh nhiều vật: không dựng dáng mẫu thay thế. Mở lại khung khoanh để người
+    // dùng chọn đúng một vật — nhờ vậy mọi ảnh chụp cả bộ đều xử lý được thay vì
+    // trả về một dáng gần đúng không liên quan tới ảnh.
+    if (
+      !crop
+      && imageBase64
+      && (silhouetteRejected === 'pile' || silhouetteRejected === 'group')
+    ) {
+      setUploadCrop({
+        dataUrl: imageBase64,
+        promptText: promptText || 'Tiêu Bản Gốm Sứ',
+        box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 },
+      });
+      setIsLoading(false);
+      showToast('Ảnh có nhiều vật. Hãy khoanh đúng MỘT vật rồi bấm dựng 3D.', 'error');
+      return;
+    }
+
     // Ảnh bị loại → dựng dáng mẫu đúng loại, và nói rõ lý do để người dùng biết
     // cần chụp lại thế nào.
     if (!cleanLathePoints) {

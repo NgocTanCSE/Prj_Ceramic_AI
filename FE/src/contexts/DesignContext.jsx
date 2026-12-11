@@ -190,6 +190,7 @@ export function DesignProvider({ children }) {
       const model = await photoToModel(product.image || product.thumbnail, {
         productId: product.id,
         modelTypeHint: targetType,
+        options: { autoIsolate: true },
       });
 
       if (model && model.status !== 'rejected') {

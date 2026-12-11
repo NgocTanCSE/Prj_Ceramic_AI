@@ -37,11 +37,30 @@ def _dilate(mask, rounds=2):
     return out
 
 
+def _erode(mask, rounds=2):
+    out = mask.astype(bool)
+    for _ in range(rounds):
+        shrunk = out.copy()
+        shrunk[1:, :] &= out[:-1, :]
+        shrunk[:-1, :] &= out[1:, :]
+        shrunk[:, 1:] &= out[:, :-1]
+        shrunk[:, :-1] &= out[:, 1:]
+        out = shrunk
+    return out
+
+
 def _glaze_base(rgba, mask):
     body = rgba[mask]
     if body.size == 0:
         return np.array([236, 232, 220], dtype=np.uint8)
-    return np.median(body[:, :3], axis=0).astype(np.uint8)
+    quant = np.clip(body[:, :3].astype(np.int32) // 16, 0, 15)
+    keys = quant[:, 0] * 256 + quant[:, 1] * 16 + quant[:, 2]
+    counts = np.bincount(keys, minlength=4096)
+    dominant = int(np.argmax(counts))
+    picked = body[keys == dominant][:, :3]
+    if picked.size == 0:
+        return np.median(body[:, :3], axis=0).astype(np.uint8)
+    return np.clip(picked.mean(axis=0), 0, 255).astype(np.uint8)
 
 
 def _fill_outside(out, alpha, base):
@@ -72,9 +91,13 @@ def _deproject(rgba, mask, plan, size):
 
 def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10, fade=0.0, plan=None):
     img = _to_rgba(image_bytes)
+    native = np.asarray(mask) > 0
+    trimmed_mask = _erode(native, rounds=1)
+    if int(trimmed_mask.sum()) >= max(24, int(native.sum() * 0.60)):
+        mask = trimmed_mask.astype(np.asarray(mask).dtype)
     if plan is not None:
         mask_full = np.asarray(
-            Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.NEAREST)
+            Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
         ) > 128
         frame = float(img.width)
         warped, alpha = _deproject(
@@ -87,7 +110,7 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
         rgba = warped.astype(np.float64)
     else:
         full_mask = np.asarray(
-            Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.NEAREST)
+            Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
         ) > 128
         ys, xs = np.nonzero(full_mask)
         if xs.size:
@@ -100,7 +123,7 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
             full_mask = full_mask[y0:y1 + 1, x0:x1 + 1]
 
         img = _resize_to(img, size)
-        mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.NEAREST)
+        mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.BILINEAR)
         alpha = np.asarray(mask_img, dtype=np.uint8) > 128
         rgba = np.asarray(img, dtype=np.uint8)[:, :, :3].astype(np.float64)
     base = _glaze_base(np.dstack([rgba.astype(np.uint8),
@@ -125,7 +148,9 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
         out[:, :, channel] = np.where(motif, rgba[:, :, channel], mixed).astype(np.uint8)
     inside = out[alpha].mean(axis=0) if alpha.any() else base.astype(np.float64)
     glaze = (inside * 0.82 + 255.0 * 0.18)
-    out = _fill_outside(out, alpha, base)
+    blend = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), max(1.0, size / 256.0))
+    blend = np.clip(blend, 0.0, 1.0)[:, :, None]
+    out = np.clip(out.astype(np.float64) * blend + base.reshape(1, 1, 3) * (1.0 - blend), 0, 255).astype(np.uint8)
 
     if fade > 0.0:
         cols = np.nonzero(alpha.any(axis=0))[0]
@@ -141,6 +166,28 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
     texture = Image.fromarray(np.dstack([out, np.full((size, size), 255, np.uint8)]), mode="RGBA")
     return texture, {"motifShare": round(float(motif.mean()), 4),
                      "baseColor": [int(v) for v in base]}
+
+
+def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.14):
+    if size is None:
+        size = front.width
+    size = max(16, int(size))
+    front_frac = float(min(0.94, max(0.55, front_frac)))
+    photo_w = max(8, int(round(size * front_frac)))
+    base = np.clip(np.asarray(base_color, dtype=np.float64).reshape(1, 1, 3), 0.0, 255.0)
+    photo = np.asarray(
+        front.convert("RGB").resize((photo_w, size), Image.LANCZOS), dtype=np.float64
+    )
+    if fade > 0.0:
+        cols = np.arange(photo_w, dtype=np.float64) / max(1, photo_w - 1)
+        edge = np.minimum(cols, 1.0 - cols) / max(1e-6, fade)
+        weight = np.clip(edge, 0.0, 1.0)
+        weight = weight * weight * (3.0 - 2.0 * weight)
+        photo = photo * weight[None, :, None] + base * (1.0 - weight)[None, :, None]
+    out = np.empty((size, size, 3), dtype=np.uint8)
+    out[:, :photo_w, :] = np.clip(photo, 0, 255).astype(np.uint8)
+    out[:, photo_w:, :] = base.astype(np.uint8)
+    return Image.fromarray(out, mode="RGB"), photo_w / float(size)
 
 
 def encode_png(texture):

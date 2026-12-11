@@ -25,7 +25,7 @@ function toDataUrl(source) {
   });
 }
 
-export async function photoToModel(source, { productId, modelTypeHint, timeoutMs } = {}) {
+export async function photoToModel(source, { productId, modelTypeHint, timeoutMs, options } = {}) {
   const imageBase64 = await toDataUrl(source);
   if (!imageBase64) return null;
 
@@ -35,7 +35,7 @@ export async function photoToModel(source, { productId, modelTypeHint, timeoutMs
     const res = await fetch(`${AI_BASE}/api/ai/image-to-3d`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ imageBase64, productId, modelTypeHint }),
+      body: JSON.stringify({ imageBase64, productId, modelTypeHint, options }),
       signal: controller.signal,
     });
     if (!res.ok) return null;

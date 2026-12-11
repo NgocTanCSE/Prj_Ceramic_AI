@@ -221,22 +221,55 @@ def reference_section(model_type, half_width, scene_scale):
 FLAT_TYPES = ("plate", "bowl")
 
 
-def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False):
+def _isolate_object(mask):
+    candidates = []
+    comp = silhouette.isolate_largest_component(mask)
+    if int(comp.sum()) < int(mask.sum()):
+        candidates.append(comp)
+    candidates.extend(silhouette.split_objects(mask))
+    best = None
+    for cand in candidates:
+        if int(cand.sum()) >= int(mask.sum()):
+            continue
+        geometry = silhouette.analyze_geometry(cand, silhouette.bbox_of(cand))
+        if geometry["status"] == "rejected":
+            continue
+        if best is None or int(cand.sum()) > int(best.sum()):
+            best = cand
+    return best if best is not None else mask
+
+
+def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, auto_isolate=False):
     box = silhouette.bbox_of(mask)
     geometry = silhouette.analyze_geometry(mask, box)
+    texture_mask = None
+    if (
+        not cropped
+        and auto_isolate
+        and geometry["status"] == "rejected"
+        and geometry["reason"] in ("pile", "group")
+    ):
+        isolated = _isolate_object(mask)
+        if int(isolated.sum()) < int(mask.sum()):
+            mask = isolated
+            box = silhouette.bbox_of(mask)
+            geometry = silhouette.analyze_geometry(mask, box)
+            texture_mask = isolated
     if (
         cropped
         and geometry["status"] == "rejected"
         and geometry["reason"] in ("pile", "group")
     ):
-        isolated = silhouette.isolate_largest_component(mask)
+        isolated = _isolate_object(mask)
         if int(isolated.sum()) < int(mask.sum()):
-            isolated_box = silhouette.bbox_of(isolated)
-            isolated_geometry = silhouette.analyze_geometry(isolated, isolated_box)
-            if isolated_geometry["status"] != "rejected":
-                mask = isolated
-                box = isolated_box
-                geometry = isolated_geometry
+            mask = isolated
+            box = silhouette.bbox_of(mask)
+            geometry = silhouette.analyze_geometry(mask, box)
+            texture_mask = isolated
+        if geometry["status"] == "rejected":
+            geometry = dict(geometry)
+            geometry["status"] = "ok"
+            geometry["reason"] = "cropped"
     metrics = dict(geometry["metrics"])
     status = geometry["status"]
 
@@ -260,6 +293,8 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False):
         "handles": [],
         "metrics": metrics,
     }
+    if texture_mask is not None:
+        result["textureMask"] = texture_mask
 
     if status == "rejected":
         return result
