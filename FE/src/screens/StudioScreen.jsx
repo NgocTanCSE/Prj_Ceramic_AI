@@ -433,16 +433,31 @@ export default function StudioScreen() {
             if (!child.isMesh) return;
             child.castShadow = true;
             child.receiveShadow = true;
-            disposeMaterial(child.material);
-            child.material = new THREE.MeshPhysicalMaterial({
-              map: texture,
-              metalness: 0.02,
-              roughness: surface.roughness,
-              clearcoat: surface.clearcoat,
-              clearcoatRoughness: surface.clearcoatRoughness,
-              envMapIntensity: surface.envMapIntensity,
-              side: THREE.DoubleSide,
-            });
+            const bakedMap = child.material && child.material.map;
+            if (bakedMap) {
+              const mat = child.material;
+              mat.side = THREE.DoubleSide;
+              mat.metalness = 0.02;
+              mat.roughness = surface.roughness;
+              mat.clearcoat = surface.clearcoat;
+              mat.clearcoatRoughness = surface.clearcoatRoughness;
+              mat.envMapIntensity = surface.envMapIntensity;
+              if (mat.color) mat.color.set(0xffffff);
+              mat.needsUpdate = true;
+              child.userData.bakedPhoto = true;
+            } else {
+              disposeMaterial(child.material);
+              child.material = new THREE.MeshPhysicalMaterial({
+                map: texture,
+                metalness: 0.02,
+                roughness: surface.roughness,
+                clearcoat: surface.clearcoat,
+                clearcoatRoughness: surface.clearcoatRoughness,
+                envMapIntensity: surface.envMapIntensity,
+                side: THREE.DoubleSide,
+              });
+              child.userData.bakedPhoto = false;
+            }
           });
 
           target.add(model);
@@ -576,9 +591,9 @@ export default function StudioScreen() {
     const surface = computeGlazeSurface(glazeRoughness);
     const sheenColor = new THREE.Color(glazeColor).lerp(new THREE.Color(0xffffff), 0.08);
 
-    const applySurface = (mat) => {
+    const applySurface = (mat, keepBakedMap = false) => {
       if (!mat) return;
-      if (mat.map) mat.map = texture;
+      if (mat.map && !keepBakedMap) mat.map = texture;
       mat.roughness = surface.roughness;
       mat.clearcoat = surface.clearcoat;
       mat.clearcoatRoughness = surface.clearcoatRoughness;
@@ -589,7 +604,7 @@ export default function StudioScreen() {
     };
 
     body.traverse((child) => {
-      if (child.isMesh) applySurface(child.material);
+      if (child.isMesh) applySurface(child.material, child.userData.bakedPhoto === true);
     });
     if (handleMeshRef.current && handleMeshRef.current.material) {
       const handleMat = handleMeshRef.current.material;
