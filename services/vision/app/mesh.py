@@ -27,16 +27,29 @@ def _smoothstep(x):
 
 
 def _modulation_curve(theta, modulation):
-    if not modulation or modulation.get("source") == "none" or not modulation.get("k"):
+    if not modulation or modulation.get("source") == "none":
         return np.ones_like(theta)
-    k = int(modulation["k"])
+    series = modulation.get("harmonics") or []
+    if series:
+        out = np.ones_like(theta)
+        for term in series:
+            k = int(term.get("k") or 0)
+            if k <= 0:
+                continue
+            out = out + float(term["amplitude"]) * np.cos(k * theta + float(term["phase"]))
+        return out
+    k = int(modulation.get("k") or 0)
+    if k <= 0:
+        return np.ones_like(theta)
     amp = float(modulation["amplitude"])
     phase = float(modulation["phase"])
     return 1.0 + amp * np.cos(k * theta + phase)
 
 
 def apply_modulation(mesh, points, modulation):
-    if not modulation or modulation.get("source") == "none" or not modulation.get("k"):
+    if not modulation or modulation.get("source") == "none":
+        return mesh
+    if not modulation.get("k") and not modulation.get("harmonics"):
         return mesh
     poly = _polygon_from_points(points)
     y_min = float(poly[:, 1].min())

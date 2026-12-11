@@ -29,20 +29,6 @@ def _ellipse_params(mask):
     return float(cx), float(cy), float(a), float(b), float(theta), contour
 
 
-def _ray_radii(mask, cx, cy, rays):
-    h, w = mask.shape
-    thetas = np.linspace(0.0, 2.0 * np.pi, rays, endpoint=False)
-    steps = np.arange(0.0, float(np.hypot(w, h)), 0.5)
-    xi = np.clip((cx + np.cos(thetas)[:, None] * steps[None, :]).astype(np.int32), 0, w - 1)
-    yi = np.clip((cy + np.sin(thetas)[:, None] * steps[None, :]).astype(np.int32), 0, h - 1)
-    inside = mask[yi, xi] > 0
-    radii = np.zeros(rays)
-    for i in range(rays):
-        outside = np.nonzero(~inside[i])[0]
-        radii[i] = steps[outside[0]] if outside.size else steps[-1]
-    return thetas, radii
-
-
 def _ellipse_radius(thetas, a, b, theta):
     phi = thetas - theta
     c2 = np.cos(phi) ** 2
@@ -50,24 +36,81 @@ def _ellipse_radius(thetas, a, b, theta):
     return (a * b) / np.sqrt(np.maximum(b * b * c2 + a * a * s2, 1e-12))
 
 
-def _dominant_harmonic(signal, rays):
+def _none_modulation(aspect=None, unstable=False):
+    out = {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none", "harmonics": []}
+    if aspect is not None:
+        out["aspect"] = round(aspect, 3)
+    if unstable:
+        out["unstable"] = True
+    return out
+
+
+def _bin_radii(contour, cx, cy, bins):
+    pts = contour.reshape(-1, 2).astype(np.float64)
+    ang = np.arctan2(pts[:, 1] - cy, pts[:, 0] - cx)
+    rad = np.hypot(pts[:, 0] - cx, pts[:, 1] - cy)
+    idx = ((ang % (2.0 * np.pi)) / (2.0 * np.pi) * bins).astype(int) % bins
+    radii = np.zeros(bins)
+    np.maximum.at(radii, idx, rad)
+    seen = np.zeros(bins, dtype=bool)
+    seen[np.unique(idx)] = True
+    return radii, seen, bins
+
+
+def _image_spectrum(mask, bins):
+    plan = _ellipse_params(mask)
+    if plan is None:
+        return None
+    cx, cy, a, b, theta, contour = plan
+    radii, seen, bins = _bin_radii(contour, cx, cy, bins)
+    if seen.sum() < max(8, int(bins * 0.75)):
+        return None
+    grid = np.arange(bins, dtype=np.float64)
+    radii = np.interp(grid, grid[seen], radii[seen])
+    angles = np.linspace(0.0, 2.0 * np.pi, bins, endpoint=False)
+    predicted = np.maximum(_ellipse_radius(angles, a, b, theta), 1e-6)
+    signal = (radii - predicted) / predicted
     spec = np.fft.rfft(signal)
-    amps = np.abs(spec) * 2.0 / rays
-    upper = min(C.MODULATION_MAX_HARMONIC, len(amps) - 1)
-    best_k = 0
-    best_a = 0.0
-    for k in range(C.MODULATION_MIN_HARMONIC, upper + 1):
-        if amps[k] > best_a:
-            best_a = float(amps[k])
-            best_k = k
-    return best_k, best_a, spec
+    amps = np.abs(spec) * 2.0 / bins
+    return {"spec": spec, "amps": amps}
+
+
+def _deprojected_spectrum(mask, bins):
+    plan = _ellipse_params(mask)
+    if plan is None:
+        return None
+    cx, cy, a, b, theta, contour = plan
+    stretch = a / max(b, 1e-6)
+    pts = contour.reshape(-1, 2).astype(np.float64)
+    ca, sa = math.cos(-theta), math.sin(-theta)
+    rel = pts - np.array([cx, cy])
+    rx = rel[:, 0] * ca - rel[:, 1] * sa
+    ry = (rel[:, 0] * sa + rel[:, 1] * ca) * stretch
+    ang = np.arctan2(ry, rx)
+    rad = np.hypot(rx, ry)
+    idx = ((ang + np.pi) / (2.0 * np.pi) * bins).astype(int) % bins
+    radii = np.zeros(bins)
+    np.maximum.at(radii, idx, rad)
+    seen = np.zeros(bins, dtype=bool)
+    seen[np.unique(idx)] = True
+    if seen.sum() < max(8, int(bins * 0.75)):
+        return None
+    grid = np.arange(bins, dtype=np.float64)
+    radii = np.interp(grid, grid[seen], radii[seen])
+    mean_r = float(radii.mean())
+    if mean_r <= 1e-6:
+        return None
+    signal = (radii - mean_r) / mean_r
+    spec = np.fft.rfft(signal)
+    amps = np.abs(spec) * 2.0 / bins
+    return {"spec": spec, "amps": amps, "aspect": stretch}
 
 
 def estimate_modulation(mask, center=None, rays=C.MODULATION_RAYS):
     primary = _modulation_at(mask, center, rays)
     if primary["source"] == "none":
         return primary
-    alt_rays = 256 if rays != 256 else 120
+    alt_rays = C.MODULATION_ALT_RAYS if rays != C.MODULATION_ALT_RAYS else 180
     alternate = _modulation_at(mask, center, alt_rays)
     stable = (
         alternate["source"] == "measured"
@@ -75,44 +118,48 @@ def estimate_modulation(mask, center=None, rays=C.MODULATION_RAYS):
         and abs(alternate["amplitude"] - primary["amplitude"]) <= 0.35 * primary["amplitude"]
     )
     if not stable:
-        return {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none",
-                "aspect": primary.get("aspect"), "unstable": True}
+        return _none_modulation(primary.get("aspect"), unstable=True)
     return primary
 
 
 def _modulation_at(mask, center, rays):
-    plan = _ellipse_params(mask)
-    center = center or _plan_center(mask)
-    if center is None:
-        return {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none"}
+    deproj = _deprojected_spectrum(mask, rays)
+    if deproj is None:
+        return _none_modulation()
+    amps_de = deproj["amps"]
+    aspect = deproj["aspect"]
+    upper = min(C.MODULATION_MAX_HARMONIC, len(amps_de) - 1)
+    if upper < C.MODULATION_MIN_HARMONIC:
+        return _none_modulation(aspect)
 
-    thetas, radii = _ray_radii(mask, center[0], center[1], rays)
-    valid = radii > 0
-    if valid.sum() < rays * 0.5:
-        return {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none"}
+    best_k = max(range(C.MODULATION_MIN_HARMONIC, upper + 1), key=lambda k: amps_de[k])
+    best_a = float(amps_de[best_k])
+    if best_a < C.MODULATION_MIN_AMPLITUDE:
+        return _none_modulation(aspect)
 
-    if plan is not None:
-        _, _, a, b, theta, _ = plan
-        predicted = _ellipse_radius(thetas, a, b, theta)
-        predicted = np.maximum(predicted, 1e-6)
-        signal = (radii - predicted) / predicted
-        aspect = a / max(b, 1e-6)
-    else:
-        mean_r = float(radii[valid].mean())
-        if mean_r <= 1e-6:
-            return {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none"}
-        signal = (radii - mean_r) / mean_r
-        aspect = 1.0
+    image = _image_spectrum(mask, rays)
+    if image is None:
+        return _none_modulation(aspect)
+    phases = np.angle(image["spec"])
 
-    best_k, best_a, spec = _dominant_harmonic(signal * valid, rays)
-    if best_k == 0 or best_a < C.MODULATION_MIN_AMPLITUDE:
-        return {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none", "aspect": round(aspect, 3)}
+    floor = max(C.MODULATION_SERIES_MIN_AMPLITUDE, C.MODULATION_SERIES_RATIO * best_a)
+    terms = [(k, float(amps_de[k])) for k in range(C.MODULATION_MIN_HARMONIC, upper + 1)
+             if amps_de[k] >= floor]
+    terms.sort(key=lambda item: -item[1])
+    terms = terms[:C.MODULATION_SERIES_MAX_TERMS]
+    harmonics = [{
+        "k": int(k),
+        "amplitude": round(min(amp, C.MODULATION_MAX_AMPLITUDE), 4),
+        "phase": round(float(phases[k]), 4),
+    } for k, amp in terms]
+
     return {
         "k": int(best_k),
         "amplitude": round(min(best_a, C.MODULATION_MAX_AMPLITUDE), 4),
-        "phase": round(float(np.angle(spec[best_k])), 4),
+        "phase": round(float(phases[best_k]), 4),
         "source": "measured",
         "aspect": round(aspect, 3),
+        "harmonics": harmonics,
     }
 
 
@@ -196,7 +243,7 @@ def analyze(mask, model_type_hint=None, want_modulation=True):
         "lathePoints": None,
         "outerProfile": None,
         "latheMeta": None,
-        "modulation": {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none"},
+        "modulation": {"k": 0, "amplitude": 0.0, "phase": 0.0, "source": "none", "harmonics": []},
         "handles": [],
         "metrics": metrics,
     }

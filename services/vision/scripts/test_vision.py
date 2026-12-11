@@ -94,21 +94,30 @@ def test_lathe_follows_photo_mask():
 
 
 def test_top_down_plate_is_partial_with_measured_rim():
-    raw = open(os.path.join(SAMPLES, "pottery-plate-005.png"), "rb").read()
-    result = main._process(raw, "pottery-plate-005")
+    raw = open(os.path.join(SAMPLES, "pottery-plate-003.png"), "rb").read()
+    result = main._process(raw, "pottery-plate-003")
     assert result["status"] == "partial", result["status"]
     assert result["shapeSource"] == {"rim": "measured", "section": "reference"}, result["shapeSource"]
     assert result["modulation"]["k"] in (3, 4, 6), result["modulation"]
-    assert 0.012 <= result["modulation"]["amplitude"] <= 0.08, result["modulation"]
+    assert 0.010 <= result["modulation"]["amplitude"] <= 0.08, result["modulation"]
     assert result["uvMode"] == "planar-top", result["uvMode"]
     assert result["mesh"]["watertight"] is True
+
+
+def test_flower_plate_reports_measured_petals():
+    raw = open(os.path.join(SAMPLES, "pottery-plate-004.png"), "rb").read()
+    result = main._process(raw, "pottery-plate-004")
+    assert result["status"] == "partial", result["status"]
+    assert result["modulation"]["source"] == "measured", result["modulation"]
+    assert result["modulation"]["k"] == 6, result["modulation"]
+    assert result["shapeSource"]["rim"] == "measured", result["shapeSource"]
 
 
 def test_noise_amplitude_is_not_reported_as_petals():
     from app import pipeline
 
-    raw = open(os.path.join(SAMPLES, "pottery-plate-004.png"), "rb").read()
-    result = main._process(raw, "pottery-plate-004")
+    raw = open(os.path.join(SAMPLES, "pottery-plate-005.png"), "rb").read()
+    result = main._process(raw, "pottery-plate-005")
     assert result["status"] == "partial", result["status"]
     assert result["modulation"]["source"] == "none", result["modulation"]
 

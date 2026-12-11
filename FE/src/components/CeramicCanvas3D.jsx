@@ -67,7 +67,7 @@ export function computeGlazeSurface(glazeRoughness = 0.18) {
     roughness,
     clearcoat: gloss,
     clearcoatRoughness: 0.06 + roughness * 0.55,
-    envMapIntensity: 0.6 + 0.3 * gloss,
+    envMapIntensity: 0.45 + 0.25 * gloss,
   };
 }
 
@@ -941,18 +941,18 @@ export default function CeramicCanvas3D({
       console.warn('[CeramicCanvas3D] Không tạo được môi trường PBR:', err?.message || err);
     }
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.6);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.38);
     scene.add(ambientLight);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.8);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
     keyLight.position.set(4, 5, 4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xffffff, 0.7);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.45);
     fillLight.position.set(-4, 3, -2);
     scene.add(fillLight);
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.6);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.55);
     rimLight.position.set(0, -3, -4);
     scene.add(rimLight);
 
