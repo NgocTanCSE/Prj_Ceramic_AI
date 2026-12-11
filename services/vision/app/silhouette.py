@@ -352,6 +352,15 @@ def measure_profile(mask, bbox, model_type="vase"):
     while z > a + 3 and smoothed[z] < keep_floor:
         z -= 1
 
+    if model_type == "bowl":
+        widest = int(np.argmax(smoothed))
+        if a + 2 < widest < z:
+            tail = smoothed[widest:z + 1]
+            drop = float(tail[0] - tail[-1])
+            monotone = bool(np.all(np.diff(tail) <= max_r * 0.004))
+            if monotone and drop >= max_r * C.BOWL_RIM_CAP_MIN_DROP:
+                z = widest
+
     trimmed = smoothed[a:z + 1]
     trim_max_r = float(trimmed.max())
 
