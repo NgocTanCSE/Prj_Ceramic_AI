@@ -1,5 +1,6 @@
 import base64
 import hashlib
+import math
 import os
 import time
 from pathlib import Path
@@ -81,6 +82,21 @@ def _empty_result(seg_source, timings):
     }
 
 
+def _plate_plan(shape, mask):
+    footprint = shape.get("footprint") or {}
+    ellipse = footprint.get("ellipse")
+    if not ellipse:
+        return None
+    width = float(mask.shape[1])
+    return (
+        ellipse["center"][0] / width,
+        ellipse["center"][1] / width,
+        (ellipse["major"] / 2.0) / width,
+        (ellipse["minor"] / 2.0) / width,
+        math.radians(ellipse["angleDeg"]),
+    )
+
+
 def _process(raw, product_id=None, model_type_hint=None, options=None):
     options = options or Options()
     timings = {"segmentMs": 0, "shapeMs": 0, "meshMs": 0, "glbMs": 0}
@@ -152,8 +168,9 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         return result
 
     if options.bakeTexture:
-        texture_image, texture_meta = texture_mod.build_texture(raw, mask)
         planar = shape["status"] == "partial"
+        plan = _plate_plan(shape, mask) if planar else None
+        texture_image, texture_meta = texture_mod.build_texture(raw, mask, plan=plan)
         glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=planar)
         result["texture"] = texture_meta
         result["uvMode"] = "planar-top" if planar else "front-projection"
