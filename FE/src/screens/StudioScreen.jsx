@@ -3,7 +3,7 @@ import * as THREE from 'three';
 import { GLTFLoader } from 'three/examples/jsm/loaders/GLTFLoader.js';
 import RightSidebar from '../components/RightSidebar';
 import {
-  createStudioEnvironment, createStudioOrbitControls, computeGlazeSurface,
+  createStudioEnvironment, createStudioOrbitControls, computeGlazeSurface, computePhotoSurface,
   disposeMaterial, disposeObject3D,
 } from '../components/CeramicCanvas3D';
 import { useDesign } from '../contexts/DesignContext';
@@ -436,12 +436,14 @@ export default function StudioScreen() {
             const bakedMap = child.material && child.material.map;
             if (bakedMap) {
               const mat = child.material;
+              const photo = computePhotoSurface();
               mat.side = THREE.DoubleSide;
               mat.metalness = 0.02;
-              mat.roughness = surface.roughness;
-              mat.clearcoat = surface.clearcoat;
-              mat.clearcoatRoughness = surface.clearcoatRoughness;
-              mat.envMapIntensity = surface.envMapIntensity;
+              mat.roughness = photo.roughness;
+              mat.clearcoat = photo.clearcoat;
+              mat.clearcoatRoughness = photo.clearcoatRoughness;
+              mat.envMapIntensity = photo.envMapIntensity;
+              if (mat.sheen !== undefined) mat.sheen = photo.sheen;
               if (mat.color) mat.color.set(0xffffff);
               mat.needsUpdate = true;
               child.userData.bakedPhoto = true;
@@ -594,12 +596,17 @@ export default function StudioScreen() {
     const applySurface = (mat, keepBakedMap = false) => {
       if (!mat) return;
       if (mat.map && !keepBakedMap) mat.map = texture;
-      mat.roughness = surface.roughness;
-      mat.clearcoat = surface.clearcoat;
-      mat.clearcoatRoughness = surface.clearcoatRoughness;
-      mat.envMapIntensity = surface.envMapIntensity;
-      mat.sheen = 0.15;
-      if (mat.sheenColor) mat.sheenColor.copy(sheenColor);
+      const s = keepBakedMap ? computePhotoSurface() : surface;
+      mat.roughness = s.roughness;
+      mat.clearcoat = s.clearcoat;
+      mat.clearcoatRoughness = s.clearcoatRoughness;
+      mat.envMapIntensity = s.envMapIntensity;
+      if (keepBakedMap) {
+        if (mat.sheen !== undefined) mat.sheen = s.sheen;
+      } else {
+        mat.sheen = 0.15;
+        if (mat.sheenColor) mat.sheenColor.copy(sheenColor);
+      }
       mat.needsUpdate = true;
     };
 

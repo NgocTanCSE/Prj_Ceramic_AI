@@ -19,6 +19,8 @@ const DEFAULT_DISTANCE = 4.6;
 // Fixed framing: the camera looks at the ceramic's own centre (recomputed per
 // model) instead of the world origin, so tall shapes never lose their rim.
 const VIEW_ELEVATION = 0.25;
+const VIEW_ELEVATION_FLAT = 0.62;
+const VIEW_ELEVATION_TALL = 0.24;
 const FIT_MARGIN = 1.28;
 const TEXTURE_KEYS = [
   'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap',
@@ -68,6 +70,16 @@ export function computeGlazeSurface(glazeRoughness = 0.18) {
     clearcoat: gloss,
     clearcoatRoughness: 0.06 + roughness * 0.55,
     envMapIntensity: 0.45 + 0.25 * gloss,
+  };
+}
+
+export function computePhotoSurface() {
+  return {
+    roughness: 0.32,
+    clearcoat: 0.10,
+    clearcoatRoughness: 0.42,
+    envMapIntensity: 0.22,
+    sheen: 0,
   };
 }
 
@@ -122,6 +134,7 @@ export function createStudioOrbitControls({
   // orbit the camera; they must not spin the model around its own origin,
   // which used to push tall shapes out of the viewport.
   let elevation = VIEW_ELEVATION;
+  let defaultElevation = VIEW_ELEVATION;
   // Sampled silhouette points of the current model, relative to its own
   // origin. Framing projects these instead of a bounding sphere: a sphere
   // shrinks a tall vase and a wide plate alike, and box corners over-estimate
@@ -416,7 +429,7 @@ export function createStudioOrbitControls({
       dragging = false;
       dragKind = null;
       velocity = { x: 0, y: 0 };
-      elevation = VIEW_ELEVATION;
+      elevation = defaultElevation;
       // Re-frame instead of a fixed distance, so resetting a plate does not
       // leave it as small as a reset flag on a fixed mug-sized camera.
       setDistance(this.fitDistance(), true);
@@ -441,7 +454,10 @@ export function createStudioOrbitControls({
       }
       // Only replace the silhouette samples when a geometry is supplied; the
       // slider/reset paths call this without one and must not forget them.
-      if (geometry) this.setFrameGeometry(geometry);
+      if (geometry) {
+        this.setFrameGeometry(geometry);
+        elevation = defaultElevation;
+      }
       // Callers pass `fit` when the body changed. Resizing the same body must
       // NOT re-fit, otherwise the size slider would look like it does nothing.
       if (fit) setDistance(this.fitDistance(), true);
@@ -500,6 +516,19 @@ export function createStudioOrbitControls({
         }
       }
       framePoints = points.length ? points : null;
+      if (points.length) {
+        let minY = Infinity;
+        let maxY = -Infinity;
+        let maxHalf = 1e-6;
+        for (const p of points) {
+          minY = Math.min(minY, p.y);
+          maxY = Math.max(maxY, p.y);
+          maxHalf = Math.max(maxHalf, Math.abs(p.x), Math.abs(p.z));
+        }
+        const aspect = (maxY - minY) / (2 * maxHalf);
+        const t = clamp(aspect / 1.2, 0, 1);
+        defaultElevation = VIEW_ELEVATION_FLAT + (VIEW_ELEVATION_TALL - VIEW_ELEVATION_FLAT) * t;
+      }
     },
     stopInertia() {
       velocity = { x: 0, y: 0 };
@@ -769,7 +798,17 @@ export default function CeramicCanvas3D({
             mat.color.set(glazeColor);
           }
           if (mat.metalness !== undefined) mat.metalness = 0.02;
-          applySurface(mat);
+          if (mat.map) {
+            const photo = computePhotoSurface();
+            mat.roughness = photo.roughness;
+            mat.clearcoat = photo.clearcoat;
+            mat.clearcoatRoughness = photo.clearcoatRoughness;
+            mat.envMapIntensity = photo.envMapIntensity;
+            if (mat.sheen !== undefined) mat.sheen = photo.sheen;
+            mat.needsUpdate = true;
+          } else {
+            applySurface(mat);
+          }
         }
       });
     } else {
@@ -941,18 +980,18 @@ export default function CeramicCanvas3D({
       console.warn('[CeramicCanvas3D] Không tạo được môi trường PBR:', err?.message || err);
     }
 
-    const ambientLight = new THREE.AmbientLight(0xffffff, 0.38);
+    const ambientLight = new THREE.AmbientLight(0xffffff, 0.22);
     scene.add(ambientLight);
-    const keyLight = new THREE.DirectionalLight(0xffffff, 1.55);
+    const keyLight = new THREE.DirectionalLight(0xffffff, 1.05);
     keyLight.position.set(4, 5, 4);
     keyLight.castShadow = true;
     keyLight.shadow.mapSize.width = 1024;
     keyLight.shadow.mapSize.height = 1024;
     scene.add(keyLight);
-    const fillLight = new THREE.DirectionalLight(0xffffff, 0.45);
+    const fillLight = new THREE.DirectionalLight(0xffffff, 0.32);
     fillLight.position.set(-4, 3, -2);
     scene.add(fillLight);
-    const rimLight = new THREE.DirectionalLight(0xffffff, 0.55);
+    const rimLight = new THREE.DirectionalLight(0xffffff, 0.38);
     rimLight.position.set(0, -3, -4);
     scene.add(rimLight);
 
@@ -1136,7 +1175,17 @@ export default function CeramicCanvas3D({
               if (!mat) continue;
               mat.side = THREE.DoubleSide;
               if (mat.metalness !== undefined) mat.metalness = 0.02;
-              if (mat.roughness !== undefined) mat.roughness = glazeRoughnessRef.current;
+              if (mat.map) {
+                const photo = computePhotoSurface();
+                if (mat.roughness !== undefined) mat.roughness = photo.roughness;
+                mat.clearcoat = photo.clearcoat;
+                mat.clearcoatRoughness = photo.clearcoatRoughness;
+                mat.envMapIntensity = photo.envMapIntensity;
+                if (mat.sheen !== undefined) mat.sheen = photo.sheen;
+                if (mat.color) mat.color.set(0xffffff);
+              } else if (mat.roughness !== undefined) {
+                mat.roughness = glazeRoughnessRef.current;
+              }
               mat.needsUpdate = true;
             }
           });
