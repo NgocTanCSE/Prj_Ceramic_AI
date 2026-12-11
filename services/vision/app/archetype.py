@@ -32,10 +32,10 @@ SHAPE_DEFS = {
     "mug": {
         "height": 1.50,
         "radius": 1.05,
-        "thickness_ratio": 0.105,
+        "thickness_ratio": 0.062,
         "foot_ratio": 0.86,
         "foot_height_ratio": 0.045,
-        "rim_round_ratio": 0.055,
+        "rim_round_ratio": 0.040,
         "anchors": [
             (0.00, 0.78), (0.06, 0.83), (0.20, 0.92), (0.45, 0.99),
             (0.62, 1.00), (0.82, 0.985), (0.94, 0.97), (1.00, 0.965),

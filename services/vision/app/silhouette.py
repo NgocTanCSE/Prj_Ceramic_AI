@@ -452,6 +452,31 @@ def _gaussian_adaptive(values, sigma):
     return out
 
 
+def _stabilize_rim(curve, model_type):
+    arr = np.asarray(curve, dtype=np.float64).copy()
+    n = arr.size
+    if n < 8 or model_type in ("plate",):
+        return arr
+    peak_r = float(arr.max())
+    if peak_r <= 1e-6:
+        return arr
+    near = np.nonzero(arr >= peak_r * C.RIM_TOP_KEEP)[0]
+    if near.size == 0:
+        return arr
+    peak = int(near.max())
+    fall = (n - 1 - peak) / float(n)
+    drop = (peak_r - float(arr[-1])) / peak_r
+    band = C.RIM_TOP_BAND_MUG if model_type == "mug" else C.RIM_TOP_BAND
+    if fall > band or drop < C.RIM_TOP_MIN_DROP:
+        return arr
+    held = arr[peak + 1:]
+    if held.size:
+        frac = np.arange(1, held.size + 1, dtype=np.float64) / held.size
+        weight = np.clip(frac / max(1e-6, C.RIM_SMOOTH_BLEND), 0.0, 1.0)
+        arr[peak + 1:] = held * (1.0 - weight) + peak_r * weight
+    return arr
+
+
 def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ratio=None):
     box = bbox or bbox_of(mask)
     num_samples = max(24, int(samples or C.PROFILE_SAMPLES))
@@ -466,6 +491,7 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
 
     scene_scale = C.SILHOUETTE_MAX_RADIUS / max(1e-6, max_r)
     curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
+    curve = _stabilize_rim(curve, model_type)
 
     def sample_curve(t):
         pos = t * (curve.size - 1)
