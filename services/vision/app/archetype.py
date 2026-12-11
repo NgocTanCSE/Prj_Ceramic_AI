@@ -55,7 +55,7 @@ SHAPE_DEFS = {
         ],
     },
     "plate": {
-        "height": 0.48,
+        "height": 0.32,
         "radius": 1.55,
         "thickness_ratio": 0.048,
         "foot_ratio": 0.66,
