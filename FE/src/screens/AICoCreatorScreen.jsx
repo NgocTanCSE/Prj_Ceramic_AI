@@ -25,6 +25,11 @@ export default function AICoCreatorScreen({
   const [conceptResult, setConceptResult] = useState(null);
   const [error, setError] = useState(null);
   const fileInputRef = useRef(null);
+  // Ảnh người dùng tải lên, kèm khung đánh dấu một vật để cắt trước khi dựng 3D.
+  // aspect = tỉ lệ ảnh gốc để khung khoanh khớp đúng toạ độ khi ảnh không vuông.
+  const [uploadCrop, setUploadCrop] = useState(null); // { dataUrl, promptText, aspect, box: {x0,y0,x1,y1} }
+  const cropBoxRef = useRef(null);
+  const cropDragRef = useRef(null);
 
   const {
     setModelType,
@@ -210,43 +215,104 @@ try {
     }
   };
 
-  // Ảnh phác thảo tải lên → phân tích → dựng 3D.
+  // Ảnh tải lên → mở khung đánh dấu một vật → cắt → dựng 3D.
   const handleUploadSketch = async (file) => {
     if (!file) return;
-    setIsLoading(true);
-    setLoadingMessage('Đang phân tích');
     setError(null);
-
     try {
       const reader = new FileReader();
-      reader.onload = async () => {
-        try {
-          const imageBase64 = reader.result;
-          const promptText = prompt.trim() || file.name.replace(/\.[^/.]+$/, '');
-
-          try {
-            await handleSpecimenFallback(imageBase64, promptText, file);
-          } catch (fbErr) {
-            console.warn('Specimen fallback failed:', fbErr);
-            const userMsg = 'Phân tích ảnh sang 3D thất bại. Vui lòng thử lại với ảnh rõ ràng hơn.';
-            setError(userMsg);
-            showToast(userMsg, 'error');
-          }
-        } catch (err) {
-          setError(err.message);
-          showToast(`Lỗi: ${err.message}`, 'error');
-        } finally {
-          setIsLoading(false);
-        }
+      reader.onload = () => {
+        setStage2D(null);
+        setUploadCrop({
+          dataUrl: reader.result,
+          promptText: prompt.trim() || file.name.replace(/\.[^/.]+$/, ''),
+          box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 },
+        });
+      };
+      reader.onerror = () => {
+        setError('Không đọc được tệp ảnh. Vui lòng thử lại.');
+        showToast('Không đọc được tệp ảnh.', 'error');
       };
       reader.readAsDataURL(file);
     } catch (err) {
       setError(err.message);
+      showToast(`Lỗi: ${err.message}`, 'error');
+    }
+  };
+
+  // Toạ độ con trỏ theo tỉ lệ 0..1 trong khung ảnh đánh dấu.
+  const cropNormPoint = (event) => {
+    const el = cropBoxRef.current;
+    if (!el) return null;
+    const rect = el.getBoundingClientRect();
+    return {
+      x: Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width)),
+      y: Math.min(1, Math.max(0, (event.clientY - rect.top) / rect.height)),
+    };
+  };
+
+  const handleCropPointerDown = (event) => {
+    const p = cropNormPoint(event);
+    if (!p) return;
+    event.currentTarget.setPointerCapture?.(event.pointerId);
+    cropDragRef.current = { start: p };
+    setUploadCrop((c) => (c ? { ...c, box: { x0: p.x, y0: p.y, x1: p.x, y1: p.y } } : c));
+  };
+
+  const handleCropPointerMove = (event) => {
+    if (!cropDragRef.current) return;
+    const p = cropNormPoint(event);
+    if (!p) return;
+    const s = cropDragRef.current.start;
+    setUploadCrop((c) => (c ? {
+      ...c,
+      box: {
+        x0: Math.min(s.x, p.x),
+        y0: Math.min(s.y, p.y),
+        x1: Math.max(s.x, p.x),
+        y1: Math.max(s.y, p.y),
+      },
+    } : c));
+  };
+
+  const handleCropPointerUp = () => {
+    cropDragRef.current = null;
+    setUploadCrop((c) => {
+      if (!c) return c;
+      const { box } = c;
+      if (box.x1 - box.x0 < 0.05 || box.y1 - box.y0 < 0.05) {
+        return { ...c, box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 } };
+      }
+      return c;
+    });
+  };
+
+  const resetCrop = () =>
+    setUploadCrop((c) => (c ? { ...c, box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 } } : c));
+
+  const handleBuildFromCrop = async () => {
+    if (!uploadCrop) return;
+    const { box } = uploadCrop;
+    const coversAll = box.x1 - box.x0 > 0.96 && box.y1 - box.y0 > 0.96;
+    const crop = coversAll ? null : [box.x0, box.y0, box.x1, box.y1];
+    const current = uploadCrop;
+    setIsLoading(true);
+    setLoadingMessage('Đang cắt vùng đã chọn & dựng 3D...');
+    setError(null);
+    try {
+      await handleSpecimenFallback(current.dataUrl, current.promptText, null, crop);
+      setUploadCrop(null);
+    } catch (fbErr) {
+      console.warn('Specimen fallback failed:', fbErr);
+      const userMsg = 'Phân tích ảnh sang 3D thất bại. Vui lòng thử lại với ảnh rõ ràng hơn.';
+      setError(userMsg);
+      showToast(userMsg, 'error');
+    } finally {
       setIsLoading(false);
     }
   };
 
-  const handleSpecimenFallback = async (imageBase64, promptText, file) => {
+  const handleSpecimenFallback = async (imageBase64, promptText, file, crop = null) => {
     // Gửi CHÍNH ẢNH lên Cloudflare Vision để model thực sự "nhìn" tiêu bản và
     // trả về dáng + men + họa tiết. Trước đây luồng này gọi prompt-to-3d (chỉ có
     // chữ), nên AI chưa bao giờ thấy ảnh — mọi thứ suy ra từ keyword.
@@ -257,7 +323,7 @@ try {
       const res = await fetch(`${aiApiBase}/api/ai/image-to-3d`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, prompt: promptText }),
+        body: JSON.stringify({ imageBase64, prompt: promptText, crop: crop || null }),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -319,8 +385,8 @@ try {
         cleanLathePoints = paramsToLathePoints({ archetype: inferredModelType });
       }
       const rejectionMessages = {
-        pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Đang dùng dáng chuẩn — chụp riêng một vật để khớp đúng hình.',
-        group: 'Ảnh chụp cả bộ nhiều vật. Đang dùng dáng chuẩn — chụp riêng một vật để khớp đúng hình.',
+        pile: 'Ảnh có nhiều vật xếp chồng nên đường viền bị gộp. Đang dùng dáng chuẩn — hãy tải lại ảnh và khoanh đúng một vật, hoặc chụp riêng một vật.',
+        group: 'Ảnh chụp cả bộ nhiều vật. Đang dùng dáng chuẩn — hãy tải lại ảnh và khoanh đúng một vật, hoặc chụp riêng một vật.',
       };
       showToast(
         rejectionMessages[silhouetteRejected]
@@ -519,8 +585,82 @@ try {
 
           </div>
 
+          {/* ẢNH TẢI LÊN (BƯỚC 1): khoanh một vật để cắt trước khi dựng 3D */}
+          {uploadCrop && !isLoading && (
+            <div className="w-full max-w-md bg-ceramic-paper rounded-3xl border border-ceramic-border p-5 shadow-card space-y-4 animate-scale-in">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-semibold text-ceramic-terracotta bg-ceramic-cream px-3 py-1 rounded-full border border-ceramic-border">
+                  BƯỚC 1: KHOANH MỘT VẬT
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setUploadCrop(null)}
+                  className="text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono"
+                >
+                  ✕ Đổi ảnh
+                </button>
+              </div>
+
+              <div
+                ref={cropBoxRef}
+                onPointerDown={handleCropPointerDown}
+                onPointerMove={handleCropPointerMove}
+                onPointerUp={handleCropPointerUp}
+                onPointerCancel={handleCropPointerUp}
+                aria-label="Khoanh vùng một vật trong ảnh"
+                style={{ aspectRatio: uploadCrop.aspect || 1 }}
+                className="relative w-full rounded-2xl overflow-hidden bg-ceramic-paper border border-ceramic-border select-none touch-none cursor-crosshair shadow-inner"
+              >
+                <img
+                  src={uploadCrop.dataUrl}
+                  alt="Ảnh tiêu bản cần khoanh vùng"
+                  onLoad={(event) => {
+                    const { naturalWidth, naturalHeight } = event.target;
+                    if (!naturalWidth || !naturalHeight) return;
+                    const aspect = naturalWidth / naturalHeight;
+                    setUploadCrop((c) => (c ? { ...c, aspect } : c));
+                  }}
+                  className="w-full h-full object-contain pointer-events-none"
+                  draggable={false}
+                />
+                <div
+                  className="absolute border-2 border-ceramic-terracotta pointer-events-none"
+                  style={{
+                    left: `${uploadCrop.box.x0 * 100}%`,
+                    top: `${uploadCrop.box.y0 * 100}%`,
+                    width: `${(uploadCrop.box.x1 - uploadCrop.box.x0) * 100}%`,
+                    height: `${(uploadCrop.box.y1 - uploadCrop.box.y0) * 100}%`,
+                    backgroundColor: 'rgba(196, 110, 74, 0.14)',
+                  }}
+                />
+              </div>
+
+              <p className="text-sm font-body text-ceramic-slate text-center px-2">
+                Kéo chuột để khoanh <b>đúng một vật</b> cần dựng. Ảnh bộ đĩa / bát chồng sẽ chỉ dựng vật được khoanh.
+              </p>
+
+              <div className="grid grid-cols-2 gap-3 pt-2">
+                <Button
+                  variant="secondary"
+                  size="md"
+                  onClick={resetCrop}
+                >
+                  Chọn lại vùng
+                </Button>
+                <Button
+                  variant="primary"
+                  size="md"
+                  onClick={handleBuildFromCrop}
+                  className="bg-ceramic-terracotta text-ceramic-paper font-semibold"
+                >
+                  Cắt &amp; dựng 3D →
+                </Button>
+              </div>
+            </div>
+          )}
+
           {/* NẾU ĐÃ CÓ ẢNH 2D (BƯỚC 1.5): Xem ảnh 2D và bấm Dựng 3D */}
-          {stage2D && !isLoading && (
+          {stage2D && !uploadCrop && !isLoading && (
             <div className="w-full max-w-md bg-ceramic-paper rounded-3xl border border-ceramic-border p-5 shadow-card space-y-4 animate-scale-in">
               <div className="flex items-center justify-between">
                 <span className="font-mono text-xs font-semibold text-ceramic-terracotta bg-ceramic-cream px-3 py-1 rounded-full border border-ceramic-border">
@@ -567,8 +707,8 @@ try {
             </div>
           )}
 
-          {/* Ô Chat Trung Tâm khi chưa có stage2D và không loading */}
-          {!stage2D && !isLoading && (
+          {/* Ô Chat Trung Tâm khi chưa có stage2D/ảnh cắt và không loading */}
+          {!stage2D && !uploadCrop && !isLoading && (
             <div className="w-full max-w-2xl bg-ceramic-paper rounded-3xl border border-ceramic-border shadow-card hover:shadow-card focus-within:shadow-card focus-within:border-ceramic-terracotta transition-all p-3 md:p-4">
               <div className="flex items-center gap-3">
                 {/* Nút Upload file ảnh mẫu */}

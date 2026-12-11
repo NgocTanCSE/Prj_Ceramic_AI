@@ -39,6 +39,7 @@ class Options(BaseModel):
     wallThicknessMm: float = C.WALL_THICKNESS_MM
     roughness: float = C.GLB_ROUGHNESS
     longEdge: int = C.MEASURE_RESOLUTION
+    crop: list[float] | None = None
 
 
 class PhotoRequest(BaseModel):
@@ -59,6 +60,31 @@ def _decode(data_url):
 
 def _digest(raw):
     return hashlib.sha256(raw).hexdigest()[:16]
+
+
+def _apply_crop(raw, crop):
+    if not crop or len(crop) != 4:
+        return raw
+    import io
+
+    from PIL import Image
+
+    try:
+        image = Image.open(io.BytesIO(raw)).convert("RGB")
+    except Exception:
+        return raw
+    width, height = image.size
+    left, top, right, bottom = (float(v) for v in crop)
+    left, right = sorted((max(0.0, min(1.0, left)), max(0.0, min(1.0, right))))
+    top, bottom = sorted((max(0.0, min(1.0, top)), max(0.0, min(1.0, bottom))))
+    x0, x1 = int(round(left * width)), int(round(right * width))
+    y0, y1 = int(round(top * height)), int(round(bottom * height))
+    if x1 - x0 < 8 or y1 - y0 < 8:
+        return raw
+    box = image.crop((x0, y0, x1, y1))
+    buffer = io.BytesIO()
+    box.save(buffer, format="PNG")
+    return buffer.getvalue()
 
 
 def _empty_result(seg_source, timings):
@@ -101,6 +127,9 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
     options = options or Options()
     timings = {"segmentMs": 0, "shapeMs": 0, "meshMs": 0, "glbMs": 0}
 
+    cropped = bool(options.crop)
+    raw = _apply_crop(raw, options.crop)
+
     started = time.time()
     mask, seg_source = _segmenter.alpha_mask(raw)
     timings["segmentMs"] = int((time.time() - started) * 1000)
@@ -110,7 +139,7 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
 
     started = time.time()
     hint = model_type_hint or (product_id or "").replace("pottery-", "").split("-")[0] or None
-    shape = pipeline.analyze(mask, hint)
+    shape = pipeline.analyze(mask, hint, cropped=cropped)
     timings["shapeMs"] = int((time.time() - started) * 1000)
 
     fallback_type = hint if hint in ("vase", "mug", "bowl", "plate") else None

@@ -221,9 +221,22 @@ def reference_section(model_type, half_width, scene_scale):
 FLAT_TYPES = ("plate", "bowl")
 
 
-def analyze(mask, model_type_hint=None, want_modulation=True):
+def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False):
     box = silhouette.bbox_of(mask)
     geometry = silhouette.analyze_geometry(mask, box)
+    if (
+        cropped
+        and geometry["status"] == "rejected"
+        and geometry["reason"] in ("pile", "group")
+    ):
+        isolated = silhouette.isolate_largest_component(mask)
+        if int(isolated.sum()) < int(mask.sum()):
+            isolated_box = silhouette.bbox_of(isolated)
+            isolated_geometry = silhouette.analyze_geometry(isolated, isolated_box)
+            if isolated_geometry["status"] != "rejected":
+                mask = isolated
+                box = isolated_box
+                geometry = isolated_geometry
     metrics = dict(geometry["metrics"])
     status = geometry["status"]
 

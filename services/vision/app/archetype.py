@@ -311,13 +311,12 @@ def build_closed_profile_from_outer(outer_points, options=None):
     if measured_foot_r is None or not math.isfinite(measured_foot_r) or measured_foot_r <= 1e-5:
         foot_r = outer_base_r
     else:
-        foot_r = clamp(measured_foot_r, 0.55 * outer_base_r, 1.35 * outer_base_r)
+        foot_r = clamp(measured_foot_r, 0.55 * outer_base_r, outer_base_r)
     contact_ratio = min(0.94, max(0.30, foot_ratio))
     contact_r = foot_r * contact_ratio
     recess_depth = foot_height
 
-    if foot_r > outer_base_r + 1e-6:
-        pts.append({"x": foot_r, "y": 0.0})
+    pts.append({"x": outer_base_r, "y": 0.0})
     pts.append({"x": contact_r, "y": 0.0})
     pts.append({"x": contact_r * 0.62, "y": recess_depth * 0.55})
     pts.append({"x": contact_r * 0.26, "y": recess_depth * 0.90})

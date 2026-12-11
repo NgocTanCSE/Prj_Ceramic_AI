@@ -205,9 +205,14 @@ app.post('/api/ai/prompt-to-3d', async (req, res) => {
 // Falls back to the Cloudflare vision concept when the vision service is down.
 app.post('/api/ai/image-to-3d', async (req, res) => {
   try {
-    const { imageBase64, prompt, productId, modelTypeHint, options } = req.body;
+    const { imageBase64, prompt, productId, modelTypeHint, options, crop } = req.body;
     if (!imageBase64 || typeof imageBase64 !== 'string') {
       return res.status(400).json({ success: false, message: 'Vui lòng tải lên ảnh tiêu bản' });
+    }
+
+    const visionOptions = { ...(options || {}) };
+    if (Array.isArray(crop) && crop.length === 4) {
+      visionOptions.crop = crop;
     }
 
     let model = null;
@@ -216,7 +221,7 @@ app.post('/api/ai/image-to-3d', async (req, res) => {
         imageBase64,
         productId,
         modelTypeHint,
-        options: options || {},
+        options: visionOptions,
       });
     } catch (visionErr) {
       console.warn('[AI Engine] Vision service không khả dụng:', visionErr.message);
