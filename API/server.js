@@ -201,6 +201,20 @@ app.post('/api/ai/prompt-to-3d', async (req, res) => {
   }
 });
 
+// Suy ra dáng từ mô tả/ID khi client không gửi modelTypeHint (luồng tải ảnh + khoanh vật).
+function inferModelTypeHint({ prompt, productId, modelTypeHint }) {
+  const valid = ['vase', 'mug', 'bowl', 'plate', 'vase-narrow-neck'];
+  if (modelTypeHint && valid.includes(modelTypeHint)) {
+    return modelTypeHint;
+  }
+  const text = `${prompt || ''} ${productId || ''}`.toLowerCase();
+  if (/bát|chén|bowl/.test(text)) return 'bowl';
+  if (/đĩa|dĩa|plate/.test(text)) return 'plate';
+  if (/cốc|tách|mug|\bly\b/.test(text)) return 'mug';
+  if (/bình|lọ|chậu|vase/.test(text)) return 'vase';
+  return null;
+}
+
 // 1c. Image → 3D model (Vision service: rembg → OpenCV → trimesh → GLB)
 // Falls back to the Cloudflare vision concept when the vision service is down.
 app.post('/api/ai/image-to-3d', async (req, res) => {
@@ -215,12 +229,14 @@ app.post('/api/ai/image-to-3d', async (req, res) => {
       visionOptions.crop = crop;
     }
 
+    const hintedType = inferModelTypeHint({ prompt, productId, modelTypeHint });
+
     let model = null;
     try {
       model = await photoTo3d({
         imageBase64,
         productId,
-        modelTypeHint,
+        modelTypeHint: hintedType,
         options: visionOptions,
       });
     } catch (visionErr) {

@@ -394,6 +394,7 @@ def measure_profile(mask, bbox, model_type="vase"):
     if not (max_r > 1):
         return None
 
+    solid_rows = int(np.count_nonzero(smoothed >= C.HEIGHT_ROW_MIN_RATIO * max_r))
     keep_floor = max_r * C.BODY_ROW_KEEP_RATIO
     a = 0
     z = len(smoothed) - 1
@@ -422,6 +423,7 @@ def measure_profile(mask, bbox, model_type="vase"):
         "rowStart": max_y - a,
         "rowEnd": max_y - z,
         "spanRows": int(z - a + 1),
+        "solidRows": max(int(z - a + 1), solid_rows),
         "maxR": trim_max_r,
         "rimRatio": rim_r / max(1e-6, trim_max_r),
         "upperBandRatio": upper_band_r / max(1e-6, trim_max_r),
@@ -531,11 +533,21 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     trimmed = profile["trimmed"]
     max_r = profile["maxR"]
     span_rows = profile["spanRows"]
+    solid_rows = profile.get("solidRows") or span_rows
     foot_r = profile["footR"]
 
     scene_scale = C.SILHOUETTE_MAX_RADIUS / max(1e-6, max_r)
-    curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
-    curve, height_gain = _deproject_rim(curve, model_type, max_r)
+    observed_aspect = solid_rows / max(1e-6, max_r * 2.0)
+    base_curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
+    curve, height_gain = _deproject_rim(base_curve, model_type, max_r)
+    photo_aspect = span_rows / max(1e-6, max_r * 2.0)
+    rim_frac = (curve.size - 1) / max(1, span_rows)
+    deproj_aspect = photo_aspect * rim_frac * height_gain
+    if deproj_aspect < observed_aspect:
+        curve = base_curve
+        height_gain = 1.0
+        rim_frac = (curve.size - 1) / max(1, span_rows)
+        deproj_aspect = photo_aspect * rim_frac
 
     def sample_curve(t):
         pos = t * (curve.size - 1)
@@ -544,9 +556,7 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         f = pos - i0
         return float(curve[i0] * (1 - f) + curve[i1] * f)
 
-    photo_aspect = span_rows / max(1e-6, max_r * 2.0)
-    rim_frac = (curve.size - 1) / max(1, span_rows)
-    deproj_aspect = photo_aspect * rim_frac * height_gain
+    deproj_aspect = max(deproj_aspect, observed_aspect)
     desired_aspect = aspect_ratio if (aspect_ratio and aspect_ratio > 0) else deproj_aspect
     core_width_px = max_r * 2.0
     raw_height_units = desired_aspect * core_width_px * scene_scale

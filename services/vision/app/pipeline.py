@@ -222,20 +222,22 @@ FLAT_TYPES = ("plate", "bowl")
 
 
 def _isolate_object(mask):
-    candidates = []
+    total = int(mask.sum())
     comp = silhouette.isolate_largest_component(mask)
-    if int(comp.sum()) < int(mask.sum()):
-        candidates.append(comp)
-    candidates.extend(silhouette.split_objects(mask))
+    if int(comp.sum()) < total:
+        geometry = silhouette.analyze_geometry(comp, silhouette.bbox_of(comp))
+        if geometry["status"] != "rejected":
+            return comp
+    regions = silhouette.split_objects(mask)
+    if len(regions) < 2:
+        return mask
     best = None
-    for cand in candidates:
-        if int(cand.sum()) >= int(mask.sum()):
-            continue
-        geometry = silhouette.analyze_geometry(cand, silhouette.bbox_of(cand))
+    for reg in regions:
+        geometry = silhouette.analyze_geometry(reg, silhouette.bbox_of(reg))
         if geometry["status"] == "rejected":
             continue
-        if best is None or int(cand.sum()) > int(best.sum()):
-            best = cand
+        if best is None or int(reg.sum()) > int(best.sum()):
+            best = reg
     return best if best is not None else mask
 
 
@@ -243,43 +245,52 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
     box = silhouette.bbox_of(mask)
     geometry = silhouette.analyze_geometry(mask, box)
     texture_mask = None
+    isolated = False
     if (
         not cropped
         and auto_isolate
         and geometry["status"] == "rejected"
         and geometry["reason"] in ("pile", "group")
     ):
-        isolated = _isolate_object(mask)
-        if int(isolated.sum()) < int(mask.sum()):
-            mask = isolated
+        split = _isolate_object(mask)
+        if int(split.sum()) < int(mask.sum()):
+            mask = split
             box = silhouette.bbox_of(mask)
             geometry = silhouette.analyze_geometry(mask, box)
-            texture_mask = isolated
+            texture_mask = split
+            isolated = True
     if (
         cropped
         and geometry["status"] == "rejected"
         and geometry["reason"] in ("pile", "group")
     ):
-        isolated = _isolate_object(mask)
-        if int(isolated.sum()) < int(mask.sum()):
-            mask = isolated
+        split = _isolate_object(mask)
+        if int(split.sum()) < int(mask.sum()):
+            mask = split
             box = silhouette.bbox_of(mask)
             geometry = silhouette.analyze_geometry(mask, box)
-            texture_mask = isolated
+            texture_mask = split
+        isolated = True
         if geometry["status"] == "rejected":
             geometry = dict(geometry)
             geometry["status"] = "ok"
             geometry["reason"] = "cropped"
     metrics = dict(geometry["metrics"])
     status = geometry["status"]
+    if cropped:
+        isolated = True
 
+    hint = model_type_hint if model_type_hint in archetype.PROFILE_SPEC else None
+    flat_isolated = isolated and hint in FLAT_TYPES
     plan_view = (
         status == "partial"
         and (model_type_hint in FLAT_TYPES if model_type_hint else True)
-    )
+    ) or flat_isolated
     if status == "partial" and not plan_view:
         status = "ok"
         geometry["reason"] = "ok"
+    if flat_isolated:
+        status = "partial"
 
     result = {
         "status": status,
@@ -299,8 +310,8 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
     if status == "rejected":
         return result
 
-    if status == "partial":
-        model_type = model_type_hint if model_type_hint in archetype.PROFILE_SPEC else "plate"
+    if plan_view:
+        model_type = hint if hint in FLAT_TYPES else "plate"
         footprint = plan_footprint(mask, box)
         section = reference_section(model_type, footprint["halfWidth"], footprint["sceneScale"])
         result["modelType"] = model_type
