@@ -498,6 +498,23 @@ def _gaussian_adaptive(values, sigma):
     return out
 
 
+def _open_form_rim(curve, model_type):
+    if model_type not in ("bowl", "plate"):
+        return curve
+    arr = np.asarray(curve, dtype=np.float64).copy()
+    n = arr.size
+    if n < 8:
+        return arr
+    peak = int(np.argmax(arr))
+    if peak >= n - 3 or peak < n * 0.30:
+        return arr
+    drop = (arr[peak] - arr[-1]) / max(1e-9, arr[peak])
+    if drop < C.RIM_TOP_MIN_DROP:
+        return arr
+    arr[peak + 1:] = arr[peak]
+    return arr
+
+
 def _deproject_rim(curve, model_type, max_r_px):
     arr = np.asarray(curve, dtype=np.float64).copy()
     n = arr.size
@@ -542,6 +559,7 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     scene_scale = C.SILHOUETTE_MAX_RADIUS / max(1e-6, max_r)
     observed_aspect = solid_rows / max(1e-6, max_r * 2.0)
     base_curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
+    base_curve = _open_form_rim(base_curve, model_type)
     curve, height_gain = _deproject_rim(base_curve, model_type, max_r)
     photo_aspect = span_rows / max(1e-6, max_r * 2.0)
     rim_frac = (curve.size - 1) / max(1, span_rows)

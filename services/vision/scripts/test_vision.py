@@ -93,6 +93,18 @@ def test_lathe_follows_photo_mask():
     assert iou >= 0.85, f"front silhouette IoU {iou:.3f} < 0.85"
 
 
+def test_bowl_rim_stays_the_widest_part():
+    raw = open(os.path.join(SAMPLES, "pottery-bowl-004.png"), "rb").read()
+    result = main._process(raw, "pottery-bowl-004",
+                           options=main.Options(wantGlb=False, wantProfile=True))
+    assert result["modelType"] == "bowl", result["modelType"]
+    profile = result["outerProfile"]
+    assert profile, "bowl build should expose its outer profile"
+    radii = np.asarray([p["r"] for p in profile], dtype=float)
+    rim = float(radii[-max(2, len(radii) // 10):].mean())
+    assert rim >= 0.85 * radii.max(), f"bowl rim pinched to {rim / radii.max():.2f} of max"
+
+
 def test_top_down_plate_is_partial_with_measured_rim():
     raw = open(os.path.join(SAMPLES, "pottery-plate-003.png"), "rb").read()
     result = main._process(raw, "pottery-plate-003")
