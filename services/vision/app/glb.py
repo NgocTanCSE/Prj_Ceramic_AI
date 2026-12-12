@@ -42,13 +42,14 @@ def _decal_uv(mesh, front_frac=0.78, vband=None):
     normals = np.asarray(mesh.vertex_normals, dtype=np.float64)
     inward = (normals[:, 0] * radial[:, 0] + normals[:, 2] * radial[:, 2]) / safe
     wall = np.percentile(radius, 99.0) if radius.size else 1.0
-    inner = (inward < -0.15) | (
-        (np.abs(normals[:, 1]) > 0.55) & (radius < 0.90 * max(wall, 1e-9))
-    )
 
     y_min = float(y.min())
     y_span = max(1e-9, float(np.ptp(y)))
     t = (y - y_min) / y_span
+
+    inner = (inward < -0.15) | (
+        (normals[:, 1] > 0.55) & (radius < 0.90 * max(wall, 1e-9)) & (t < 0.62)
+    )
 
     if vband is not None:
         foot_v, rim_v = float(vband[0]), float(vband[1])
