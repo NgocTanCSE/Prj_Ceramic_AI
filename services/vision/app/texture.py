@@ -71,17 +71,6 @@ def _fill_outside(out, alpha, base):
     return filled
 
 
-def _bleed_edges(out, alpha):
-    if not alpha.any() or alpha.all():
-        return out
-    try:
-        from scipy import ndimage
-    except Exception:
-        return out
-    _, idx = ndimage.distance_transform_edt(~alpha, return_indices=True)
-    return out[idx[0], idx[1]]
-
-
 def _deproject(rgba, mask, plan, size):
     cx, cy, a, b, theta = plan
     radius = size / 2.0
@@ -162,7 +151,6 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
     blend = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), max(1.0, size / 256.0))
     blend = np.clip(blend, 0.0, 1.0)[:, :, None]
     out = np.clip(out.astype(np.float64) * blend + base.reshape(1, 1, 3) * (1.0 - blend), 0, 255).astype(np.uint8)
-    out = _bleed_edges(out, alpha)
 
     if fade > 0.0:
         cols = np.nonzero(alpha.any(axis=0))[0]
