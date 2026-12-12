@@ -68,7 +68,7 @@ def render_front(mesh, texture, size=320):
                 depth[py, px] = zz
                 u = w1 * t0[0] + w2 * t1[0] + w3 * t2[0]
                 v = w1 * t0[1] + w2 * t1[1] + w3 * t2[1]
-                ti = int(np.clip(v, 0.0, 1.0) * (th - 1))
+                ti = int(np.clip(1.0 - v, 0.0, 1.0) * (th - 1))
                 tj = int((u % 1.0) * (tw - 1))
                 color[py, px] = tex[ti, tj]
 
