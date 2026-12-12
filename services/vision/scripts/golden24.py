@@ -20,7 +20,7 @@ if __name__ == "__main__":
     }
     expected_types = {name: name.split("-")[0]
                       for name in expected_ok | set(expected_rejected) | expected_partial}
-    expected_types["mug-002"] = "vase"
+    expected_types["mug-002"] = "mug"
 
     rows = []
     for fn in sorted(os.listdir(SAMPLES)):

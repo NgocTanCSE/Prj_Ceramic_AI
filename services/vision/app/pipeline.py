@@ -326,7 +326,7 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
                 result["shapeSource"]["rim"] = "measured"
         return result
 
-    shape = silhouette.classify_shape(mask, box, "vase")
+    shape = silhouette.classify_shape(mask, box, hint or "vase")
     model_type = shape["type"]
     lathe = silhouette.extract_lathe_profile(mask, box, model_type)
     if lathe is None:

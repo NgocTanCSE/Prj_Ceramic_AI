@@ -437,7 +437,7 @@ def classify_shape(mask, bbox=None, model_type="vase"):
     isolated = mask
     profile = measure_profile(isolated, box, model_type)
     if profile is None:
-        return {"type": "vase", "hasHandle": False, "holePixels": 0, "holeBox": None,
+        return {"type": model_type, "hasHandle": False, "holePixels": 0, "holeBox": None,
                 "metrics": {"heightRatio": 0.0, "rimRatio": 0.0, "spanRows": 0, "maxRadius": 0.0}}
 
     hole = detect_handle_hole(isolated, max(mask.shape))
@@ -452,6 +452,9 @@ def classify_shape(mask, bbox=None, model_type="vase"):
         shape_type = "bowl"
     else:
         shape_type = "vase"
+
+    if shape_type == "vase" and model_type == "mug":
+        shape_type = "mug"
 
     return {
         "type": shape_type,

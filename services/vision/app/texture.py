@@ -168,6 +168,34 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
                      "baseColor": [int(v) for v in base]}
 
 
+def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
+                  top_frac=0.22, min_rows=20):
+    body = photo[:, :photo_w, :].astype(np.float64)
+    n = body.shape[0]
+    if n < 16 or photo_w < 2:
+        return None
+    b = base.reshape(3)
+    row_mean = body.mean(axis=1)
+    dev = np.abs(row_mean - b).sum(axis=1)
+    grad = np.abs(np.diff(body, axis=1)).mean(axis=(1, 2))
+    hot = dev > 70.0
+    i = 0
+    while i < n:
+        if not hot[i]:
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and (hot[j + 1] or dev[j + 1] > 45.0):
+            j += 1
+        if i < top_frac * n and (j - i) >= min_rows:
+            lift = float(row_mean[i:j + 1].mean()) - float(b.mean())
+            smooth = float(grad[i:j + 1].mean())
+            if lift > lift_min and smooth < smooth_max:
+                return (i, j)
+        i = j + 1
+    return None
+
+
 def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.14):
     if size is None:
         size = front.width
@@ -187,6 +215,9 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.14
     out = np.empty((size, size, 3), dtype=np.uint8)
     out[:, :photo_w, :] = np.clip(photo, 0, 255).astype(np.uint8)
     out[:, photo_w:, :] = base.astype(np.uint8)
+    rows = _opening_rows(out, base.reshape(3), photo_w)
+    if rows is not None:
+        out[rows[0]:rows[1] + 1, :photo_w, :] = base.astype(np.uint8)
     return Image.fromarray(out, mode="RGB"), photo_w / float(size)
 
 
