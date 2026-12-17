@@ -72,7 +72,14 @@ def _fill_outside(out, alpha, base):
 
 
 def _deproject(rgba, mask, plan, size):
+    """Ép mặt ellipse trong ảnh thành hình tròn của texture.
+
+    `plan` = (cx, cy, a, b, theta) theo **pixel của ảnh gốc** (main đã nhân bề
+    rộng ảnh). Bán trục pixel được chuẩn hoá theo nửa cạnh ảnh đích.
+    """
     cx, cy, a, b, theta = plan
+    if a <= 1e-9 or b <= 1e-9 or size <= 0:
+        return rgba, mask
     radius = size / 2.0
     cos_t, sin_t = math.cos(theta), math.sin(theta)
     rx, ry = a / radius, b / radius
@@ -89,7 +96,8 @@ def _deproject(rgba, mask, plan, size):
     return warped, alpha
 
 
-def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10, fade=0.0, plan=None):
+def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10,
+                  fade=0.0, plan=None, body_center=None, body_half=None):
     img = _to_rgba(image_bytes)
     native = np.asarray(mask) > 0
     trimmed_mask = _erode(native, rounds=1)
@@ -121,6 +129,22 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
             y1 = min(img.height - 1, int(ys.max()) + pad)
             img = img.crop((x0, y0, x1 + 1, y1 + 1))
             full_mask = full_mask[y0:y1 + 1, x0:x1 + 1]
+
+        # R14: dải ảnh dùng cho texture là BỀ MẶT TRÒN XOAY, không phải cả bbox.
+        # Với cốc có quai, bbox rộng hơn thân ~24% (mug-001: bbox 166px, thân
+        # 127px): quai và nền giữa quai–thân nằm ngay trong dải, nên thân bị nén
+        # và phần lớn texture là màu nền phẳng → trên mô hình hiện thành phiến
+        # xám sau lưng cốc.
+        # `body_center`/`body_half` là TỈ LỆ theo bề rộng ảnh (0..1), không phải
+        # pixel: `axisX` bên silhouette đo trên mask 256px còn ảnh gốc 750px,
+        # trộn hai đơn vị này từng làm dải bị cắt lệch hẳn sang một bên.
+        if body_center is not None and body_half is not None:
+            cx_img = x0 + float(body_center) * float(x1 - x0 + 1)
+            half_img = float(body_half) * float(x1 - x0 + 1)
+            bx0 = int(round(max(x0, min(x1 - 2, cx_img - half_img))))
+            bx1 = int(round(max(bx0 + 2, min(x1, cx_img + half_img))))
+            img = img.crop((bx0 - x0, 0, bx1 - x0 + 1, img.height))
+            full_mask = full_mask[:, bx0 - x0:bx1 - x0 + 1]
 
         img = _resize_to(img, size)
         mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.BILINEAR)
@@ -169,12 +193,20 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
 
 
 def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
-                  top_frac=0.22, min_rows=20):
+                  top_frac=0.22, min_rows=20, max_rows_frac=0.45):
     body = photo[:, :photo_w, :].astype(np.float64)
     n = body.shape[0]
     if n < 16 or photo_w < 2:
         return None
     b = base.reshape(3)
+    # R11: ngưỡng `lift_min` phải co theo ĐỘ SÁNG của men. Một chiếc cốc men
+    # trắng (base ≈ [209,201,187]) chỉ có lòng sáng hơn thân ~26 đơn vị — dưới
+    # ngưỡng 55 dành cho men tối — nên vùng miệng bị coi là "không có" và lòng
+    # rơi về dải v mặc định (0.90–0.96), đúng chỗ có đường viền vàng ở mép
+    # miệng → nhìn từ trên thành một đĩa nâu (mug-004, Δ 153). Lấy 10% độ sáng
+    # men và chặn trên bởi ngưỡng cũ: men tối vẫn giữ 55, men sáng dùng ~20.
+    b_mean = float(np.clip(b.mean(), 0.0, 255.0))
+    lift_min = min(float(lift_min), max(12.0, 0.10 * b_mean))
     row_mean = body.mean(axis=1)
     dev = np.abs(row_mean - b).sum(axis=1)
     grad = np.abs(np.diff(body, axis=1)).mean(axis=(1, 2))
@@ -187,7 +219,12 @@ def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
         j = i
         while j + 1 < n and (hot[j + 1] or dev[j + 1] > 45.0):
             j += 1
-        if i < top_frac * n and (j - i) >= min_rows:
+        # R11: một "cửa miệng" không thể cao hơn 45% chiều cao mô hình. vase-006
+        # (bình men tối, hoa vàng) cho một run 15→822 = 79% chiều cao chỉ vì nền
+        # trắng phía trên bình sáng hơn men; run đó được nhận, rồi toàn bộ dải
+        # ảnh bị ghi đè bằng MÀU TRUNG VỊ của nó — texture thành một cột vàng
+        # phẳng, hoa biến mất. Chặn trên là đủ, không cần siết ngưỡng sáng.
+        if i < top_frac * n and (j - i) >= min_rows and (j - i) <= max_rows_frac * n:
             lift = float(row_mean[i:j + 1].mean()) - float(b.mean())
             smooth = float(grad[i:j + 1].mean())
             if lift > lift_min and smooth < smooth_max:
@@ -196,7 +233,7 @@ def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
     return None
 
 
-def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.14):
+def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0):
     if size is None:
         size = front.width
     size = max(16, int(size))
@@ -212,13 +249,36 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.14
         weight = np.clip(edge, 0.0, 1.0)
         weight = weight * weight * (3.0 - 2.0 * weight)
         photo = photo * weight[None, :, None] + base * (1.0 - weight)[None, :, None]
+    # R8: `fade` mặc định 0. Dải ảnh được dùng trọn vẹn vì `u` bây giờ là hàm
+    # liên tục của góc và chạm đúng u=front_frac ở hai mép silhouette — cả dải đều
+    # là bề mặt nhìn thấy. Bản cũ fade 14% mỗi bên, tức là 28% dải ảnh bị thay
+    # bằng màu men phẳng; quai cốc (vật KHÔNG tròn xoay, u trải theo x) rơi đúng
+    # vào vùng bị fade đó và hiện thành một phiến xám. Giữ tham số để còn dùng
+    # khi thật sự cần, nhưng mặc định phải là 0.
     out = np.empty((size, size, 3), dtype=np.uint8)
     out[:, :photo_w, :] = np.clip(photo, 0, 255).astype(np.uint8)
-    out[:, photo_w:, :] = base.astype(np.uint8)
     rows = _opening_rows(out, base.reshape(3), photo_w)
+    mouth_band = None
     if rows is not None:
-        out[rows[0]:rows[1] + 1, :photo_w, :] = base.astype(np.uint8)
-    return Image.fromarray(out, mode="RGB"), photo_w / float(size)
+        # R4: miệng cốc/bình PHẢI giữ màu thật của chính vùng đó trong ảnh.
+        # Trước đây ghi đè bằng màu thân (base) nên miệng trắng thành nắp đen.
+        band = np.asarray(front.convert("RGB").resize((photo_w, size), Image.LANCZOS),
+                          dtype=np.float64)[rows[0]:rows[1] + 1, :photo_w, :]
+        if band.size:
+            mouth = np.median(band.reshape(-1, 3), axis=0)
+            out[rows[0]:rows[1] + 1, :photo_w, :] = np.clip(mouth, 0, 255).astype(np.uint8)
+        # R11: dải v của CHÍNH vùng miệng (đã phát hiện ở trên) là nguồn duy nhất
+        # cho biết lòng cốc/bình màu gì. Trả về theo toạ độ v (0 = đáy texture).
+        mouth_band = (1.0 - (rows[1] + 1.0) / size, 1.0 - float(rows[0]) / size)
+
+    # R12: phần texture ngoài dải ảnh (mặt sau mô hình) KHÔNG được là một mảng
+    # phẳng màu men. Nếu phẳng, vành/bevel ở mặt sau lấy đúng màu men trong khi
+    # mặt trước cùng độ cao lấy màu miệng sáng → nhìn từ trên thấy một cung đen
+    # chạy quanh nửa sau miệng (đã gặp ở mug-002). Nhân bản CỘT CUỐI của ảnh ra
+    # toàn bộ phần còn lại: cột đó đã fade về màu men ở thân và đã mang màu miệng
+    # ở vành, nên mặt sau biến thiên theo độ cao giống hệt mặt trước.
+    out[:, photo_w:, :] = out[:, photo_w - 1:photo_w, :]
+    return Image.fromarray(out, mode="RGB"), photo_w / float(size), mouth_band
 
 
 def encode_png(texture):

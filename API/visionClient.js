@@ -75,7 +75,14 @@ export async function photoTo3d({ imageBase64, productId, modelTypeHint, options
     status: payload.status,
     reason: payload.reason,
     modelType: payload.modelType,
+    // `family` (plate-round/square/scalloped/leaf) là họ dáng do vision đo trên
+    // đường viền mặt bằng. Thiếu nó thì FE không biết đĩa vừa dựng là loại nào
+    // và không hiển thị được cho người dùng.
+    family: payload.family || null,
+    planOutline: payload.planOutline || null,
     shapeSource: payload.shapeSource,
+    viewElevationDeg: payload.viewElevationDeg ?? null,
+    footprint: payload.footprint || null,
     dimensions: payload.dimensions || null,
     volumeMl: payload.volumeMl ?? null,
     wallThickness: payload.wallThickness || null,
@@ -92,6 +99,25 @@ export async function photoTo3d({ imageBase64, productId, modelTypeHint, options
     metrics: payload.metrics || null,
     timings: payload.timings || null,
     warnings: payload.warnings || [],
+  };
+}
+
+/** Đếm vật trong ảnh + tách + phân loại từng vật (bước 1-3 trước khi dựng 3D). */
+export async function listObjects({ imageBase64, modelTypeHint, options = {} }) {
+  const payload = await postVision('/internal/objects', {
+    imageBase64,
+    modelTypeHint: modelTypeHint || null,
+    options: {
+      longEdge: Number.isFinite(options.longEdge) ? options.longEdge : 256,
+      autoIsolate: options.autoIsolate === true,
+      crop: Array.isArray(options.crop) && options.crop.length === 4 ? options.crop : null,
+    },
+  }, VISION_TIMEOUT_MS);
+  return {
+    success: payload.success !== false,
+    count: Number.isFinite(payload.count) ? payload.count : 0,
+    objects: Array.isArray(payload.objects) ? payload.objects : [],
+    segmentation: payload.segmentation || null,
   };
 }
 

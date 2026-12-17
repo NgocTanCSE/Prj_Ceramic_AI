@@ -32,6 +32,9 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
     setGlazeName,
     glazeRoughness,
     setGlazeRoughness,
+    glazeOverride,
+    setGlazeOverride,
+    rememberGlazeForRevert,
     pattern,
     setPattern,
     patternImage,
@@ -125,17 +128,24 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
   const wallThicknessValue = Math.min(1, Math.max(0, (thicknessMm - 4) / 4));
 
   // Handlers chọn men
+  // S4: chọn men = người dùng CHỦ ĐỘNG đổi men, nên phải bật `glazeOverride`.
+  // Với phôi tham số, cờ này không ảnh hưởng; với phôi từ ảnh thật (GLB có
+  // texture nướng sẵn) nó là thứ khiến texture được tô lại theo men đã chọn.
   const handleGlazeSelect = (g) => {
+    rememberGlazeForRevert({ color: glazeColor, name: glazeName, roughness: glazeRoughness });
     setGlazeColor(g.color);
     setGlazeName(g.name);
     setGlazeRoughness(g.roughness);
     setCustomHexInput(g.color);
+    setGlazeOverride(true);
   };
 
   const handleCustomColorChange = (hex) => {
+    rememberGlazeForRevert({ color: glazeColor, name: glazeName, roughness: glazeRoughness });
     setGlazeColor(hex);
     setGlazeName(`Men Tự Chọn (${hex.toUpperCase()})`);
     setCustomHexInput(hex);
+    setGlazeOverride(true);
   };
 
   // Tạo dáng phôi mới từ ảnh tải lên
@@ -508,6 +518,22 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   className="w-full accent-ceramic-terracotta cursor-pointer"
                   aria-label="Điều chỉnh độ bóng men"
                 />
+                {/* S4: phôi dựng từ ảnh thật mang men THẬT của ảnh. Khi người dùng
+                    chọn men khác, texture được tô lại theo men đó (giữ độ sáng,
+                    đổi sắc). Nút này trả về men gốc để không mất bản sắc tiêu bản. */}
+                {glazeOverride && (
+                  <button
+                    type="button"
+                    onClick={() => setGlazeOverride(false)}
+                    title="Trả về đúng màu men của ảnh gốc"
+                    className="w-full mt-1 py-1.5 text-[10px] font-mono rounded-lg border border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta hover:text-ceramic-terracotta text-ceramic-slate transition-all cursor-pointer font-medium flex items-center justify-center gap-1"
+                  >
+                    <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                    </svg>
+                    <span>Men thật từ ảnh gốc</span>
+                  </button>
+                )}
               </div>
 
               {/* Độ dày thành (chỉ đọc — lấy từ profile chuẩn của dáng gốm) */}

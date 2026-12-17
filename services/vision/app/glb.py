@@ -25,7 +25,7 @@ def _front_uv(mesh):
     return np.stack([u, v], axis=1).astype(np.float64)
 
 
-def _decal_uv(mesh, front_frac=0.78, vband=None):
+def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None):
     verts = mesh.vertices
     x = verts[:, 0]
     y = verts[:, 1]
@@ -49,6 +49,13 @@ def _decal_uv(mesh, front_frac=0.78, vband=None):
 
     inner = (inward < -0.15) | (
         (normals[:, 1] > 0.55) & (radius < 0.90 * max(wall, 1e-9)) & (t < 0.62)
+    ) | (
+        # R11: VÀNH MIỆNG (mặt phẳng trên cùng của mô hình tròn xoay) cũng nhìn
+        # thấy từ trên; nếu để nó là "mặt ngoài" thì nó lấy hàng texture v=1.0 —
+        # đúng hàng viền tối của ảnh — và tạo một vòng đen quanh miệng dù lòng
+        # cốc đã trắng. Ảnh chỉ cho biết miệng màu gì qua dải miệng, nên vành
+        # cũng phải lấy dải đó.
+        (normals[:, 1] > 0.55) & (t > 0.85)
     )
 
     if vband is not None:
@@ -56,30 +63,54 @@ def _decal_uv(mesh, front_frac=0.78, vband=None):
         foot_v = min(0.98, max(0.0, foot_v))
         rim_v = min(1.0, max(foot_v + 0.02, rim_v))
         outer_v = foot_v + (rim_v - foot_v) * t
-        inner_top = 0.94 if rim_v < 0.90 else 1.0
-        inner_mid = rim_v + 0.5 * (inner_top - rim_v)
-        inner_y = y[inner]
-        i_min = float(inner_y.min()) if inner_y.size else y_min
-        i_span = max(1e-9, float(y.max()) - i_min)
-        inner_t = np.clip((y - i_min) / i_span, 0.0, 1.0)
-        inner_v = inner_mid + (inner_top - inner_mid) * inner_t
+        # R11: mặt TRONG (thành trong + đáy lòng) lấy màu từ dải v của CHÍNH vùng
+        # miệng (mouth_band do texture phát hiện), không đoán bằng hằng số.
+        # `_texture_band` trả rim_v = 1.0 = hàng trên cùng của ảnh, mà hàng đó là
+        # viền tối của vành chứ không phải lòng cốc → nếu dùng nó thì lòng trắng
+        # hoá đen. Trước đây `inner_low=0.90` cũng rơi vào vùng thân.
+        inner_low = 0.90
+        inner_high = 0.96
+        if vband_mouth is not None:
+            inner_low = min(0.985, max(inner_low, float(vband_mouth[0])))
+            inner_high = min(0.985, max(inner_low + 0.02, float(vband_mouth[1])))
+        inner_v = inner_low + (inner_high - inner_low) * t
         v = np.where(inner, inner_v, outer_v)
     else:
         v = 1.0 - t
 
-    front = u_base * float(front_frac)
-    back = float(front_frac) + 0.5 * (1.0 - float(front_frac))
-    u = np.where((z >= 0.0) | inner, front, back)
+    # R8: u phải khớp ĐÚNG phép chiếu của ảnh, tức theo sin(φ) chứ không theo φ.
+    # Ảnh là phép chiếu trực giao: một điểm ở góc φ có toạ độ màn hình x = R·sinφ,
+    # nên cột ảnh tương ứng là (sinφ+1)/2. Công thức cũ chia đều theo φ nên đẩy
+    # hoa văn ra phía hai mép silhouette: hoa ở chính diện bị kéo ngang gần 1.4 lần
+    # (vase-006: chùm hoa hướng dương thành vệt ngang).
+    #   u = ff·(0.5 + 0.5·sinφ)
+    # Dùng chung một công thức cho cả vòng là LIÊN TỤC: φ=−π/2 → 0, φ=0 → 0.5ff,
+    # φ=π/2 → ff, φ=π → 0.5ff, φ=3π/2 → 0. Nhờ vậy mặt sau là ảnh lật gương của
+    # dải trước (có hoa văn, không phải mảng phẳng) và khớp u ở cả hai mép
+    # silhouette — điều mà công thức ghép hai nửa trước đây phải dựng thủ công.
+    phi = np.arctan2(x, z)
+    u = float(front_frac) * (0.5 + 0.5 * np.sin(phi))
+
+    # R11: mặt trong lấy màu quanh vành miệng. Dùng MỘT u hằng (màu trung bình
+    # của dải miệng) chứ không quét u theo sin(phi): lòng vật không nhìn thấy
+    # trong ảnh nên không có dữ liệu để tái tạo hoa văn ở đó, và quét u sẽ biến
+    # các sọc dọc của dải miệng thành vệt nan hoa trên thành trong (thấy ở
+    # vase-003). Một màu phẳng đúng với những gì ảnh thực sự cho biết.
+    if inner.any():
+        u = np.where(inner, 0.5 * float(front_frac), u)
+
+    u = np.clip(u, 0.0, 0.985)
     v = np.clip(v, 0.012, 0.988)
     return np.stack([u, v], axis=1).astype(np.float64)
 
 
 def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=False,
-                  decal=False, front_frac=0.78, vband=None, name="ceramic"):
+                  decal=False, front_frac=0.78, vband=None, vband_mouth=None,
+                  name="ceramic"):
     if planar:
         uv = _planar_uv(mesh)
     elif decal:
-        uv = _decal_uv(mesh, front_frac, vband=vband)
+        uv = _decal_uv(mesh, front_frac, vband=vband, vband_mouth=vband_mouth)
     else:
         uv = _front_uv(mesh)
     material = trimesh.visual.material.PBRMaterial(

@@ -5,6 +5,8 @@ import numpy as np
 
 from . import archetype
 from . import constants as C
+from . import families
+from . import outline as outline_mod
 from . import silhouette
 
 
@@ -218,27 +220,159 @@ def reference_section(model_type, half_width, scene_scale):
     }
 
 
+def _reference_section_for(family, half_width, scene_scale):
+    """Dựng tiết diện theo HỌ DÁNG (mỗi họ neo riêng), không dùng bảng chung."""
+    return families.build_dish(family, half_width, scene_scale)
+
+
+def describe_objects(mask, model_type_hint=None):
+    """Đếm vật, tách từng vật, và phân loại TỪNG vật riêng.
+
+    Trả danh sách theo thứ tự diện tích giảm dần. Mỗi phần tử có `box` (toạ độ
+    chuẩn hoá 0..1 của ảnh) để FE cắt đúng vùng, `modelType`, `family` và
+    `confidence`. Đây là dữ liệu cho bước "chọn vật nào để dựng 3D", thay vì
+    đoán một vật duy nhất rồi báo `rejected/group` mà không nói được có mấy vật.
+
+    KHÔNG cắt ảnh ở đây: cắt ảnh là việc của FE (nó có ảnh gốc độ phân giải
+    đầy đủ); vision chỉ trả toạ độ. Cắt bằng mask 256px rồi phóng lại sẽ mất nét.
+    """
+    regions = silhouette.split_objects(mask)
+    if len(regions) <= 1:
+        # Một vật: vẫn trả 1 phần tử để phía gọi không phải xử lý hai trường hợp.
+        box = silhouette.bbox_of(mask)
+        w = float(np.asarray(mask).shape[1])
+        h = float(np.asarray(mask).shape[0])
+        # `family` (round/square/scalloped/leaf) chỉ có nghĩa với ĐĨA. Một chiếc
+        # bát không có "họ đĩa": trước đây `FLAT_TYPES` gồm cả bowl nên bát được
+        # gán family='plate-leaf' — nhãn vô nghĩa với người dùng.
+        family = None
+        if model_type_hint == "plate":
+            family = families.classify_dish(outline_mod.plan_outline(mask), model_type_hint)
+        geometry = silhouette.analyze_geometry(mask, box)
+        return [{
+            "index": 0,
+            "box": [round(box["minX"] / w, 4), round(box["minY"] / h, 4),
+                    round((box["maxX"] + 1) / w, 4), round((box["maxY"] + 1) / h, 4)],
+            "areaShare": 1.0,
+            "modelType": model_type_hint,
+            "family": family,
+            "confidence": "metadata" if model_type_hint else "none",
+            # Một vật thì luôn dựng được (không có chuyện "mảnh của chồng").
+            "selectable": True,
+            "status": geometry["status"],
+        }]
+
+    total_area = float(sum(int(r.sum()) for r in regions)) or 1.0
+    w = float(np.asarray(mask).shape[1])
+    h = float(np.asarray(mask).shape[0])
+    # Tách SẠCH hay không: nếu có vùng nào rejected thì các vùng còn lại chỉ là
+    # MẢNH của một chồng, không phải những chiếc rời. Đo được: plate-001 (3 đĩa
+    # rời) cho 3 vùng đều ok; bowl-001/bowl-003/vase-005 cho rejected + ok.
+    # Mời người dùng bấm vào một mảnh chồng sẽ dựng ra bát cao 1.05 (thật 0.49).
+    clean_split = all(
+        silhouette.analyze_geometry(reg, silhouette.bbox_of(reg))["status"] == "ok"
+        for reg in regions
+    )
+    out = []
+    for i, reg in enumerate(regions):
+        box = silhouette.bbox_of(reg)
+        geometry = silhouette.analyze_geometry(reg, box)
+        # Nhãn thư viện (hint) là METADATA, không phải phỏng đoán — phải thắng.
+        # Vì sao: một chiếc đĩa LÁ nằm trên bàn với trục dài thẳng đứng trong ảnh
+        # có silhouette giống hệt một chiếc bình thon: đo được "vase-002" (bình
+        # tròn chụp từ trên, heightRatio 0.473) và "plate-005" (đĩa tròn,
+        # heightRatio 0.467) lệch nhau 0.006 — KHÔNG thể phân biệt bằng hình học.
+        # Trước đây `classify_shape` ghi đè hint nên plate-001 (3 đĩa lá) ra 3
+        # cái "bình". Khi không có hint mới được phép đoán.
+        if model_type_hint in FLAT_TYPES:
+            model_type = model_type_hint
+            confidence = "metadata"
+        else:
+            model_type = silhouette.classify_shape(reg, box, model_type_hint or "vase")["type"]
+            # Không có nhãn thư viện thì đây chỉ là PHỎNG ĐOÁN từ silhouette, và
+            # phép đo hình học chứng minh nó không đáng tin: xoay chính ảnh
+            # plate-001 đi 45°/90° thì cùng một chiếc đĩa lá lần lượt ra
+            # bowl/vase/vase (heightRatio 0.565 → 1.437 → 1.697). Vì vậy phải
+            # nói rõ độ tin cậy thấp để phía gọi không trình bày nó như sự thật.
+            confidence = "low"
+        # Chỉ ĐĨA mới có họ dáng mặt bằng; bát/cốc/bình không có.
+        family = None
+        if model_type == "plate":
+            family = families.classify_dish(outline_mod.plan_outline(reg), model_type)
+        out.append({
+            "index": i,
+            "box": [round(box["minX"] / w, 4), round(box["minY"] / h, 4),
+                    round((box["maxX"] + 1) / w, 4), round((box["maxY"] + 1) / h, 4)],
+            "areaShare": round(float(int(reg.sum())) / total_area, 3),
+            "modelType": model_type,
+            "family": family,
+            "confidence": confidence,
+            # `selectable` = dựng riêng vật này có ra đúng một chiếc không.
+            # Ảnh tách sạch thì mọi vùng chọn được; ảnh chồng thì KHÔNG vùng nào
+            # chọn được (kể cả vùng trông "ok"), vì mọi vùng đều là mảnh của chồng.
+            "selectable": bool(clean_split and geometry["status"] == "ok"),
+            "status": geometry["status"],
+            "reason": geometry.get("reason"),
+        })
+    out.sort(key=lambda o: -o["areaShare"])
+    for rank, obj in enumerate(out):
+        obj["index"] = rank
+    return out
+
+
+def families_elevation(dish_outline, model_type, mask):
+    """Góc nâng của ảnh: đo từ ellipse vành (đĩa) hoặc cung miệng (dáng đứng)."""
+    if model_type in FLAT_TYPES:
+        deg = families.base.elevation_from_ellipse(dish_outline)
+        if deg is not None:
+            return deg
+    measured = silhouette.measure_profile(mask, silhouette.bbox_of(mask), model_type)
+    rad = silhouette.estimate_view_elevation(measured, model_type, mask)
+    return None if rad is None else math.degrees(rad)
+
+
 FLAT_TYPES = ("plate", "bowl")
 
 
-def _isolate_object(mask):
-    total = int(mask.sum())
-    comp = silhouette.isolate_largest_component(mask)
-    if int(comp.sum()) < total:
-        geometry = silhouette.analyze_geometry(comp, silhouette.bbox_of(comp))
-        if geometry["status"] != "rejected":
-            return comp
-    regions = silhouette.split_objects(mask)
-    if len(regions) < 2:
-        return mask
+def _best_region(regions):
+    """Chọn region 'một vật' tốt nhất: ưu tiên region hợp lệ, lớn nhất."""
     best = None
+    best_score = -1.0
     for reg in regions:
-        geometry = silhouette.analyze_geometry(reg, silhouette.bbox_of(reg))
+        box = silhouette.bbox_of(reg)
+        geometry = silhouette.analyze_geometry(reg, box)
         if geometry["status"] == "rejected":
             continue
-        if best is None or int(reg.sum()) > int(best.sum()):
-            best = reg
-    return best if best is not None else mask
+        score = float(reg.sum()) * (1.0 if geometry["status"] == "ok" else 0.5)
+        if score > best_score:
+            best, best_score = reg, score
+    return best
+
+
+def _isolate_object(mask):
+    """Tách đúng MỘT vật. Trả (region, nguồn) hoặc (None, lý do)."""
+    total = int(mask.sum())
+    regions = silhouette.split_objects(mask)
+    if len(regions) >= 2:
+        # Chỉ tách được khi MỌI vùng đều là một vật hợp lệ. Đo được: 3 đĩa rời
+        # (plate-001) cho 3 vùng đều `ok` — tách đúng. Còn chồng bát (bowl-001)
+        # cho 1 rejected(group) + 1 ok: vùng "ok" đó vẫn là MỘT MẢNH của chồng,
+        # không phải một chiếc nguyên vẹn. Trước đây `_best_region` chọn nó và
+        # dựng thành bình. Một mảnh của chồng không có góc nâng xác định (đo ra
+        # 48–77°), nên `1/cos(e)` thổi nó thành cái ống (H/D 2.6 với bát thật 0.49).
+        all_valid = all(
+            silhouette.analyze_geometry(reg, silhouette.bbox_of(reg))["status"] == "ok"
+            for reg in regions
+        )
+        if not all_valid:
+            return None, "group"
+        best = _best_region(regions)
+        return (best, "watershed") if best is not None else (None, "group")
+    comp = silhouette.isolate_largest_component(mask)
+    if int(comp.sum()) < total:
+        if silhouette.count_objects(comp) <= 1:
+            return comp, "component"
+    return None, "group"
 
 
 def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, auto_isolate=False):
@@ -246,42 +380,68 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
     geometry = silhouette.analyze_geometry(mask, box)
     texture_mask = None
     isolated = False
-    if (
-        not cropped
-        and auto_isolate
-        and geometry["status"] == "rejected"
-        and geometry["reason"] in ("pile", "group")
-    ):
-        split = _isolate_object(mask)
-        if int(split.sum()) < int(mask.sum()):
-            mask = split
-            box = silhouette.bbox_of(mask)
-            geometry = silhouette.analyze_geometry(mask, box)
-            texture_mask = split
-            isolated = True
-    if (
-        cropped
-        and geometry["status"] == "rejected"
-        and geometry["reason"] in ("pile", "group")
-    ):
-        split = _isolate_object(mask)
-        if int(split.sum()) < int(mask.sum()):
-            mask = split
-            box = silhouette.bbox_of(mask)
-            geometry = silhouette.analyze_geometry(mask, box)
-            texture_mask = split
-        isolated = True
-        if geometry["status"] == "rejected":
-            geometry = dict(geometry)
-            geometry["status"] = "ok"
-            geometry["reason"] = "cropped"
-    metrics = dict(geometry["metrics"])
-    status = geometry["status"]
-    if cropped:
-        isolated = True
+    if geometry["status"] == "rejected" and geometry["reason"] in ("pile", "group"):
+        # R2: crop/autoIsolate cho phép TÁCH một vật, không cho phép biến
+        # nhiều vật thành một vật. Tách xong vẫn phải kiểm tra lại.
+        if cropped or auto_isolate:
+            split, source = _isolate_object(mask)
+            if split is not None and int(split.sum()) < int(mask.sum()):
+                mask = split
+                box = silhouette.bbox_of(mask)
+                geometry = silhouette.analyze_geometry(mask, box)
+                texture_mask = split
+                isolated = source
+    if geometry["status"] == "rejected" and cropped:
+        # Vẫn còn nhiều vật sau khi tách: báo đúng lý do để FE mở lại khung
+        # khoanh, KHÔNG dựng dáng thay thế (trước đây ép 'ok' gây ra đĩa giả).
+        geometry = dict(geometry)
+        geometry["reason"] = geometry["reason"] or "group"
 
     hint = model_type_hint if model_type_hint in archetype.PROFILE_SPEC else None
-    flat_isolated = isolated and hint in FLAT_TYPES
+    # BẤT BIẾN: pile/group + có nhãn thư viện ⇒ dựng DÁNG MẪU của nhãn đó, không
+    # đo gì từ silhouette.
+    #
+    # Vì sao phải dựng thay vì từ chối: người dùng upload ảnh một bộ bát và
+    # KHÔNG có đường nào đi tiếp — giao diện bảo "chụp riêng một chiếc" nhưng
+    # không có nút nào để dựng cả bộ. Đó là ngõ cụt.
+    #
+    # Vì sao KHÔNG được đo từ mảnh: một MẢNH của chồng không phải một chiếc.
+    # Đo được: dựng mảnh của bowl-001 ra H/D 1.006, bowl-003 ra 2.647, trong khi
+    # bát thật trong chính hai ảnh đó là 0.49–0.73. Nên mọi phép đo (góc nâng,
+    # tiết diện, vành) đều vô nghĩa với ảnh chồng vật. Chỉ dùng DÁNG MẪU.
+    pile_reference = (
+        geometry["status"] == "rejected"
+        and geometry.get("reason") in ("pile", "group")
+        and hint is not None
+    )
+    metrics = dict(geometry["metrics"])
+    if isolated:
+        metrics["isolated"] = str(isolated)
+    if pile_reference:
+        metrics["fromPile"] = True
+    status = geometry["status"]
+    metrics_now = geometry.get("metrics") or {}
+    # Vật phẳng nhìn TỪ TRÊN chỉ khi ảnh thật sự cho thấy mặt bằng: silhouette
+    # gần khớp ellipse fit (>= ELLIPSE_TOP_DOWN_IOU) — hoặc sản phẩm được khai là
+    # đĩa trong thư viện. Trước đây điều kiện chỉ là "đã tách được một vật và
+    # hint thuộc nhóm phẳng", nên một chiếc BÁT chụp NGANG lấy ra từ đống bát
+    # (bowl-001, ellipseIoU 0.869) bị dựng như đĩa nhìn từ trên — và khi có
+    # outline của đĩa, nó bị ép thành hình chiếc lá. Ảnh ngang không có dữ liệu
+    # mặt bằng, không được dùng outline mặt bằng cho nó.
+    top_down = float(metrics_now.get("ellipseIoU") or 0.0) >= C.ELLIPSE_TOP_DOWN_IOU
+    # Danh mục sản phẩm khai là ĐĨA thì mặt bằng của nó chính là hình dạng cần
+    # dựng — kể cả khi ảnh chỉ chứa MỘT chiếc và silhouette đã "ok" (không còn
+    # trạng thái partial). Trước đây điều kiện `status == 'partial'` làm việc cắt
+    # một chiếc đĩa lá khỏi ảnh bộ (plate-001) rơi vào nhánh dáng ĐỨNG, nên chiếc
+    # đĩa lá bị dựng thành BÌNH dù danh mục nói rõ là đĩa.
+    #
+    # Nhưng phải là MỘT vật: ảnh chụp cả bộ 3 chiếc đĩa (plate-001 nguyên ảnh)
+    # cũng mang hint 'plate', và ép mặt bằng cho nó sẽ dựng đường viền HỢP của cả
+    # ba thành một chiếc đĩa khổng lồ (fidelity bắt được: IoU 0.143).
+    single_object = len(silhouette.split_objects(mask)) <= 1
+    flat_isolated = (hint == "plate" and single_object) or (
+        isolated and hint in FLAT_TYPES and top_down
+    )
     plan_view = (
         status == "partial"
         and (model_type_hint in FLAT_TYPES if model_type_hint else True)
@@ -306,29 +466,86 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
     }
     if texture_mask is not None:
         result["textureMask"] = texture_mask
+    # Mask ĐÃ DÙNG để dựng dáng (có thể là một vật đã tách, không phải toàn ảnh).
+    # `main` dùng lại chính mask này cho `maskPng` và cho texture; trước đây nó
+    # trả mask gốc nên với ảnh nhiều vật, mask xuất ra là cả 3 chiếc trong khi
+    # dáng chỉ dựng một chiếc — mọi phép đo/kiểm tra sau đó đều lệch.
+    result["mask"] = mask
 
-    if status == "rejected":
+    if status == "rejected" and not pile_reference:
+        return result
+
+    if pile_reference:
+        # Dáng mẫu của loại trong thư viện. `section: "reference"` là nhãn trung
+        # thực: hình dạng thân lấy từ mẫu, KHÔNG đo từ ảnh.
+        result["modelType"] = hint
+        result["status"] = "partial"
+        result["shapeSource"] = {"rim": "none", "section": "reference"}
+        result["viewElevationDeg"] = None
+        reference = archetype.build_lathe_profile(
+            hint, {"height": archetype.PROFILE_SPEC[hint]["height"],
+                   "max_radius": archetype.PROFILE_SPEC[hint]["radius"]})
+        result["lathePoints"] = reference["points"]
+        # `build_lathe_profile` trả khoá `height`/`maxRadius`; `main` đọc
+        # `heightUnits`/`maxRadius`. Ghi cả hai tên để không phải sửa hai nơi —
+        # nếu chỉ có một tên thì `describe_dimensions` nhận 0 và trả aspect=None.
+        reference_meta = dict(reference["meta"])
+        reference_meta["heightUnits"] = reference_meta.get("height")
+        result["latheMeta"] = reference_meta
+        result["outerProfile"] = None
+        if hint == "plate":
+            footprint = plan_footprint(mask, box)
+            dish_outline = outline_mod.plan_outline(mask)
+            family = families.classify_dish(dish_outline, hint)
+            section = _reference_section_for(
+                family, footprint["halfWidth"], footprint["sceneScale"])
+            result["family"] = family
+            result["footprint"] = footprint
+            result["lathePoints"] = section["points"]
+            result["latheMeta"] = section["meta"]
+            if dish_outline is not None:
+                result["planOutline"] = dish_outline
+                result["shapeSource"]["rim"] = "outline"
         return result
 
     if plan_view:
         model_type = hint if hint in FLAT_TYPES else "plate"
         footprint = plan_footprint(mask, box)
-        section = reference_section(model_type, footprint["halfWidth"], footprint["sceneScale"])
+        # Họ dáng quyết định TIẾT DIỆN và ĐỘ SÂU. Trước đây mọi ảnh đĩa đều gọi
+        # `reference_section('plate')` — một profile duy nhất — nên đĩa vuông,
+        # đĩa sóng và đĩa lá đều ra cùng một dáng, H/D luôn 0.1032.
+        dish_outline = outline_mod.plan_outline(mask)
+        family = families.classify_dish(dish_outline, model_type)
+        section = _reference_section_for(family, footprint["halfWidth"], footprint["sceneScale"])
         result["modelType"] = model_type
+        result["family"] = family
         result["lathePoints"] = section["points"]
         result["latheMeta"] = section["meta"]
         result["shapeSource"] = {"rim": "none", "section": "reference"}
         result["footprint"] = footprint
-        if want_modulation and model_type in ("plate", "bowl"):
-            modulation = estimate_modulation(mask)
-            result["modulation"] = modulation
-            if modulation["source"] == "measured":
-                result["shapeSource"]["rim"] = "measured"
+        if dish_outline is not None:
+            # Đường viền mặt bằng là nguồn sự thật cho hình dạng đĩa. Giữ nó
+            # trong kết quả để `build_mesh` ép bán kính theo góc, và để FE/script
+            # kiểm tra được mà không phải đoán lại.
+            result["planOutline"] = dish_outline
+            result["shapeSource"]["rim"] = "outline"
+        elevation = families_elevation(dish_outline, model_type, mask)
+        result["viewElevationDeg"] = None if elevation is None else round(elevation, 1)
         return result
 
     shape = silhouette.classify_shape(mask, box, hint or "vase")
-    model_type = shape["type"]
-    lathe = silhouette.extract_lathe_profile(mask, box, model_type)
+    # R18: nhãn thư viện (hint) THẮNG phỏng đoán hình học. Trước đây dòng này lấy
+    # thẳng `shape["type"]`, nên ảnh chồng bát (bowl-001, bowl-003) mang hint
+    # 'bowl' vẫn bị dựng thành BÌNH: silhouette của một chiếc bát nằm nghiêng
+    # trong chồng đo ra heightRatio 0.83–1.13 nên `classify_shape` gọi nó là
+    # vase. Không có phép đo nào tách nổi "bát nghiêng" khỏi "bình" (R18 đã
+    # chứng minh bằng phép xoay ảnh), nên hint phải được tôn trọng.
+    model_type = hint if hint in archetype.PROFILE_SPEC else shape["type"]
+    # R7: đo góc nâng TRƯỚC khi dựng profile, vì bề cao silhouette là hình chiếu
+    # (H·cos e + R·sin e) và phải được bù lại lúc dựng vật 3D.
+    measured = silhouette.measure_profile(mask, box, model_type)
+    elevation = silhouette.estimate_view_elevation(measured, model_type, mask)
+    lathe = silhouette.extract_lathe_profile(mask, box, model_type, elevation=elevation)
     if lathe is None:
         result["status"] = "rejected"
         result["reason"] = "degenerate"
@@ -339,6 +556,7 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
     result["outerProfile"] = lathe["outerProfile"]
     result["latheMeta"] = lathe["meta"]
     result["shapeSource"] = {"rim": "none", "section": "measured"}
+    result["viewElevationDeg"] = None if elevation is None else round(math.degrees(elevation), 1)
 
     handle = lathe["meta"].get("handle")
     if model_type == "mug" and handle:

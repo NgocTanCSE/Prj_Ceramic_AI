@@ -63,8 +63,42 @@ async function enterStudioWithProduct(page) {
 
   const canvas = page.locator('canvas');
   await expect(canvas.first()).toBeVisible({ timeout: 60_000 });
-  // Give the scene a few frames to actually draw.
-  await page.waitForTimeout(1200);
+  // Chờ scene ỔN ĐỊNH, không chờ 1.2s cố định.
+  //
+  // Vì sao: nếu vision trả GLB chậm (luôn xảy ra dưới tải của lượt chạy đầy
+  // đủ), phôi tham số đang hiện sẽ bị THAY bằng GLB giữa test. Mọi thao tác
+  // trước đó (đổi men, nhập chữ) bị reset theo mô hình mới → test đỏ ngẫu
+  // nhiên dù sản phẩm đúng. Đây chính là lý do "Đổi màu men" và "Nhập chữ
+  // khắc" pass khi chạy riêng nhưng fail trong suite.
+  await waitForCanvasSettled(page);
+}
+
+/**
+ * Chờ MÔ HÌNH ổn định (không còn bị vision thay giữa chừng).
+ *
+ * Không thể chờ "pixel đứng yên": camera tự xoay 360° mặc định nên pixel luôn
+ * đổi. Tín hiệu đúng là loại phôi đang dựng (`isGlb`) — phôi tham số hiện ngay,
+ * rồi bị GLB thay khi vision trả về. Chờ tới khi loại phôi không đổi trong
+ * một khoảng, cộng thêm thời gian cho texture GLB nạp xong.
+ */
+async function waitForCanvasSettled(page, { timeout = 120_000, settleMs = 4000 } = {}) {
+  const start = Date.now();
+  let prev = null;
+  let stableSince = null;
+  while (Date.now() - start < timeout) {
+    const snap = await page.evaluate(() => {
+      const d = window.__ceramicDiag?.();
+      return d ? `${d.isGlb}|${d.hasBody}` : null;
+    });
+    if (snap !== null && snap === prev) {
+      if (stableSince === null) stableSince = Date.now();
+      if (Date.now() - stableSince >= settleMs) return;
+    } else {
+      stableSince = null;
+    }
+    prev = snap;
+    await page.waitForTimeout(300);
+  }
 }
 
 test.describe('Xưởng tạo hình 3D (Studio render & tương tác)', () => {
@@ -151,7 +185,20 @@ test.describe('Xưởng tạo hình 3D (Studio render & tương tác)', () => {
 
     const textInput = page.getByLabel('Chữ khắc');
     await expect(textInput).toBeVisible();
-    await textInput.fill('An Nhien');
+    // Ô nhập nằm trong bảng bên phải: (a) cao hơn viewport nên phải cuộn tới,
+    // (b) bảng có hiệu ứng chuyển động nên Playwright không bao giờ coi là
+    // "stable" → `fill()` timeout dù phần tử visible/enabled/editable.
+    // Đặt giá trị qua native setter của React là cách chuẩn cho controlled
+    // input (gán thẳng `el.value` thì React bỏ qua — đã ghi ở rule-sidebar.md).
+    await textInput.scrollIntoViewIfNeeded({ timeout: 30_000 });
+    await textInput.evaluate((el) => {
+      const setter = Object.getOwnPropertyDescriptor(
+        window.HTMLInputElement.prototype,
+        'value'
+      ).set;
+      setter.call(el, 'An Nhien');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
 
     // The input reflects the value.
     await expect(textInput).toHaveValue('An Nhien');

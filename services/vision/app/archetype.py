@@ -1,87 +1,17 @@
 import math
 
-from . import constants as C
+from . import shape_specs as specs
 
-SHAPE_DEFS = {
-    "vase": {
-        "height": 2.45,
-        "radius": 1.15,
-        "thickness_ratio": 0.048,
-        "foot_ratio": 0.78,
-        "foot_height_ratio": 0.055,
-        "rim_round_ratio": 0.045,
-        "anchors": [
-            (0.00, 0.59), (0.06, 0.63), (0.18, 0.80), (0.30, 0.95),
-            (0.42, 1.00), (0.52, 0.98), (0.62, 0.85), (0.72, 0.56),
-            (0.82, 0.45), (0.92, 0.38), (1.00, 0.35),
-        ],
-    },
-    "vase-narrow-neck": {
-        "height": 2.45,
-        "radius": 1.15,
-        "thickness_ratio": 0.046,
-        "foot_ratio": 0.76,
-        "foot_height_ratio": 0.055,
-        "rim_round_ratio": 0.045,
-        "anchors": [
-            (0.00, 0.48), (0.05, 0.55), (0.16, 0.72), (0.30, 0.90),
-            (0.42, 1.00), (0.50, 0.94), (0.60, 0.62), (0.70, 0.40),
-            (0.80, 0.26), (0.90, 0.225), (1.00, 0.255),
-        ],
-    },
-    "mug": {
-        "height": 1.50,
-        "radius": 1.05,
-        "thickness_ratio": 0.062,
-        "foot_ratio": 0.86,
-        "foot_height_ratio": 0.045,
-        "rim_round_ratio": 0.040,
-        "anchors": [
-            (0.00, 0.78), (0.06, 0.83), (0.20, 0.92), (0.45, 0.99),
-            (0.62, 1.00), (0.82, 0.985), (0.94, 0.97), (1.00, 0.965),
-        ],
-    },
-    "bowl": {
-        "height": 1.20,
-        "radius": 1.40,
-        "thickness_ratio": 0.080,
-        "foot_ratio": 0.72,
-        "foot_height_ratio": 0.090,
-        "rim_round_ratio": 0.045,
-        "anchors": [
-            (0.00, 0.33), (0.08, 0.36), (0.20, 0.45), (0.32, 0.57),
-            (0.45, 0.65), (0.58, 0.75), (0.70, 0.87), (0.82, 0.95),
-            (0.92, 1.00), (1.00, 0.985),
-        ],
-    },
-    "plate": {
-        "height": 0.32,
-        "radius": 1.55,
-        "thickness_ratio": 0.048,
-        "foot_ratio": 0.66,
-        "foot_height_ratio": 0.160,
-        "rim_round_ratio": 0.030,
-        "anchors": [
-            (0.00, 0.42), (0.10, 0.55), (0.24, 0.72), (0.42, 0.87),
-            (0.62, 0.96), (0.80, 1.00), (0.92, 1.00), (1.00, 0.99),
-        ],
-    },
-}
+SHAPE_DEFS = specs.ALL
 
 PROFILE_TARGETS = {
-    "vase": {"y_span": 2.45, "max_radius": 1.15, "min_y": -1.15},
-    "vase-narrow-neck": {"y_span": 2.45, "max_radius": 1.15, "min_y": -1.15},
-    "bowl": {"y_span": 1.20, "max_radius": 1.40, "min_y": -0.65},
-    "plate": {"y_span": 0.48, "max_radius": 1.55, "min_y": -0.22},
-    "mug": {"y_span": 1.50, "max_radius": 1.05, "min_y": -0.75},
+    name: {"y_span": d["height"], "max_radius": d["radius"], "min_y": -d["height"] / 2.0}
+    for name, d in specs.ALL.items()
 }
 
 PROFILE_META = {
-    "vase": {"height_mm": 220.0, "diameter_mm": 120.0},
-    "vase-narrow-neck": {"height_mm": 240.0, "diameter_mm": 120.0},
-    "mug": {"height_mm": 105.0, "diameter_mm": 85.0},
-    "bowl": {"height_mm": 72.0, "diameter_mm": 145.0},
-    "plate": {"height_mm": 32.0, "diameter_mm": 220.0},
+    name: {"height_mm": d["height_mm"], "diameter_mm": d["diameter_mm"]}
+    for name, d in specs.ALL.items()
 }
 
 

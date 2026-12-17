@@ -50,6 +50,57 @@ export async function photoToModel(source, { productId, modelTypeHint, timeoutMs
   }
 }
 
+/**
+ * Đếm vật + tách + phân loại từng vật (bước trước khi dựng 3D).
+ *
+ * Trả `count: null` khi vision không sẵn sàng — khác với `count: 0` (ảnh không có
+ * vật nào). Hai trường hợp cần thông báo khác nhau cho người dùng, nên không được
+ * gộp thành một.
+ */
+export async function listObjects(source, { productId, modelTypeHint, timeoutMs, options } = {}) {
+  const imageBase64 = await toDataUrl(source);
+  if (!imageBase64) return null;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs || DEFAULT_TIMEOUT_MS);
+  try {
+    const res = await fetch(`${AI_BASE}/api/ai/objects`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ imageBase64, productId, modelTypeHint, options }),
+      signal: controller.signal,
+    });
+    if (!res.ok) return null;
+    const json = await res.json();
+    if (!json) return null;
+    if (json.success !== true) return { ...json, count: null, objects: [] };
+    return json;
+  } catch (_) {
+    return null;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Tỉ lệ box (0..1) → crop (x0,y0,x1,y1) cùng hệ.
+ *
+ * `pad` mặc định 0: box do vision trả đã là bao sát của TỪNG vật trong ảnh bộ.
+ * Nới ra dù chỉ 4% sẽ kéo vật bên cạnh vào vùng cắt, khiến bước tách vật thấy
+ * nhiều vật và quay về dựng dáng đứng — đĩa lá biến thành bình. Chỉ dùng pad
+ * khi cần hiển thị (ô xem trước), không dùng cho vùng đem đi dựng 3D.
+ */
+export function boxToCrop(box, pad = 0) {
+  if (!Array.isArray(box) || box.length !== 4) return null;
+  const [x0, y0, x1, y1] = box.map((v) => Number(v));
+  if (![x0, y0, x1, y1].every(Number.isFinite)) return null;
+  return [
+    Math.max(0, x0 - pad),
+    Math.max(0, y0 - pad),
+    Math.min(1, x1 + pad),
+    Math.min(1, y1 + pad),
+  ];
+}
+
 export function absoluteModelUrl(glbUrl) {
   if (!glbUrl) return null;
   if (/^https?:\/\//.test(glbUrl)) return glbUrl;

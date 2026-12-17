@@ -83,6 +83,170 @@ export function computePhotoSurface() {
   };
 }
 
+/**
+ * Nâng material của GLB lên `MeshPhysicalMaterial`.
+ *
+ * GLTFLoader sinh `MeshStandardMaterial` cho vật liệu PBR thường. Loại này
+ * KHÔNG có `clearcoat`/`sheen` — gán `mat.clearcoat = 0.8` chỉ tạo một property
+ * chết, shader bỏ qua. Đo thực tế: kéo "Độ bóng men" 0.05 → 0.55 ghi đúng
+ * `roughness` 0.15 → 0.55 vào material, nhưng ảnh chụp hai đầu gần như trùng
+ * nhau vì độ bóng gốm chủ yếu đến từ clearcoat (đã bị bỏ qua).
+ *
+ * Chuyển sang `MeshPhysicalMaterial` để slider độ bóng thật sự tác động.
+ */
+export function upgradeToPhysicalMaterial(material) {
+  if (!material || material.isMeshPhysicalMaterial) return material;
+  // KHÔNG dùng `MeshPhysicalMaterial.prototype.copy`: nó đọc `source.clearcoat`,
+  // `source.sheenColor`, `source.iridescence...` — những trường `MeshStandard`
+  // không có, nên `undefined`/`sheenColor.copy(undefined)` làm mất cả `map` lẫn
+  // ném lỗi. Chép tường minh các trường thực sự dùng.
+  const up = new THREE.MeshPhysicalMaterial();
+  up.name = material.name;
+  if (material.color) up.color.copy(material.color);
+  up.map = material.map || null;
+  up.aoMap = material.aoMap || null;
+  up.aoMapIntensity = material.aoMapIntensity ?? 1;
+  up.lightMap = material.lightMap || null;
+  up.lightMapIntensity = material.lightMapIntensity ?? 1;
+  up.emissive && material.emissive && up.emissive.copy(material.emissive);
+  up.emissiveMap = material.emissiveMap || null;
+  up.emissiveIntensity = material.emissiveIntensity ?? 1;
+  up.normalMap = material.normalMap || null;
+  up.normalMapType = material.normalMapType ?? THREE.TangentSpaceNormalMap;
+  if (material.normalScale && up.normalScale) up.normalScale.copy(material.normalScale);
+  up.bumpMap = material.bumpMap || null;
+  up.bumpScale = material.bumpScale ?? 1;
+  up.roughnessMap = material.roughnessMap || null;
+  up.metalnessMap = material.metalnessMap || null;
+  up.alphaMap = material.alphaMap || null;
+  up.displacementMap = material.displacementMap || null;
+  up.displacementScale = material.displacementScale ?? 1;
+  up.displacementBias = material.displacementBias ?? 0;
+  up.normalMapType = material.normalMapType ?? THREE.TangentSpaceNormalMap;
+  up.roughness = material.roughness ?? 1;
+  up.metalness = material.metalness ?? 0;
+  up.envMap = material.envMap || null;
+  up.envMapIntensity = material.envMapIntensity ?? 1;
+  up.transparent = material.transparent;
+  up.opacity = material.opacity ?? 1;
+  up.alphaTest = material.alphaTest ?? 0;
+  up.side = material.side;
+  up.shadowSide = material.shadowSide;
+  up.depthTest = material.depthTest;
+  up.depthWrite = material.depthWrite;
+  up.vertexColors = material.vertexColors;
+  up.flatShading = material.flatShading;
+  up.fog = material.fog;
+  up.toneMapped = material.toneMapped;
+
+  // Mặc định men gốm: có clearcoat (lớp men bóng) nhưng chưa bật sheen.
+  up.clearcoat = 0;
+  up.clearcoatRoughness = 0.2;
+  up.ior = 1.45;
+  up.sheen = 0;
+  up.needsUpdate = true;
+  return up;
+}
+
+/**
+ * Nâng mọi material trên một cây cảnh (GLB) lên `MeshPhysicalMaterial`.
+ * Trả về `true` nếu có thay đổi (để biết có cần `needsUpdate` ở mesh không).
+ */
+export function upgradeModelMaterials(root) {
+  let changed = false;
+  if (!root || typeof root.traverse !== 'function') return changed;
+  root.traverse((child) => {
+    if (!child.isMesh || !child.material) return;
+    const isArray = Array.isArray(child.material);
+    const mats = isArray ? child.material : [child.material];
+    let any = false;
+    const next = mats.map((m) => {
+      const u = upgradeToPhysicalMaterial(m);
+      if (u !== m) any = true;
+      return u;
+    });
+    if (any) {
+      child.material = isArray ? next : next[0];
+      changed = true;
+    }
+  });
+  return changed;
+}
+
+
+/**
+ * S4: Tô lại texture ẢNH THẬT của GLB theo màu men người dùng chọn.
+ *
+ * Giữ ĐỘ SÁNG, thay SẮC ĐỘ: L = 0.299R+0.587G+0.114B của từng pixel, rồi
+ *   ra = men + (L − L_mean) · k
+ * nên logo/vân/hoa văn của ảnh vẫn đọc được (tương phản được bảo toàn), chỉ đổi
+ * tông màu. Thay hẳn texture bằng men phẳng thì mất hoa văn (lỗi `fd8474b` đã
+ * sửa); bỏ qua men thì người dùng bấm màu mà không thấy gì (lỗi hiện tại).
+ *
+ * `k` < 1 khi màu men tối để chi tiết không bị cháy thành trắng, và > 1 khi men
+ * sáng để chi tiết vẫn nổi trên nền sáng.
+ */
+export function tintPhotoCanvas(source, glazeColor, { strength = 1 } = {}) {
+  if (!source) return null;
+  const W = Math.max(1, source.width || source.naturalWidth || 0);
+  const H = Math.max(1, source.height || source.naturalHeight || 0);
+  if (!W || !H) return null;
+
+  const canvas = document.createElement('canvas');
+  canvas.width = W;
+  canvas.height = H;
+  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  if (!ctx) return null;
+  try {
+    ctx.drawImage(source, 0, 0, W, H);
+  } catch (_) {
+    return null;
+  }
+
+  const hex = String(glazeColor || '').replace('#', '');
+  if (!/^[0-9a-fA-F]{6}$/.test(hex)) return null;
+  const gr = parseInt(hex.slice(0, 2), 16);
+  const gg = parseInt(hex.slice(2, 4), 16);
+  const gb = parseInt(hex.slice(4, 6), 16);
+
+  let data;
+  try {
+    data = ctx.getImageData(0, 0, W, H);
+  } catch (_) {
+    return null; // canvas bị nhiễm bẩn (ảnh cross-origin không CORS)
+  }
+  const px = data.data;
+
+  // Trung bình độ sáng của các pixel ĐỤC, để giữ đúng độ tương phản tổng thể.
+  let sum = 0;
+  let count = 0;
+  const lum = new Float32Array(W * H);
+  for (let i = 0, p = 0; i < px.length; i += 4, p++) {
+    const l = 0.299 * px[i] + 0.587 * px[i + 1] + 0.114 * px[i + 2];
+    lum[p] = l;
+    if (px[i + 3] > 8) {
+      sum += l;
+      count++;
+    }
+  }
+  const mean = count ? sum / count : 128;
+
+  // Men sáng cần khuếch đại chi tiết hơn để không bị "bệt"; men tối cần nén lại
+  // để không cháy trắng. 0.9–1.35 là dải đã thử: ngoài dải này hoa văn mất.
+  const glazeLum = 0.299 * gr + 0.587 * gg + 0.114 * gb;
+  const k = clamp(0.9 + (glazeLum / 255) * 0.45, 0.9, 1.35) * strength;
+
+  for (let i = 0, p = 0; i < px.length; i += 4, p++) {
+    if (px[i + 3] <= 0) continue;
+    const delta = (lum[p] - mean) * k;
+    px[i] = clamp(gr + delta, 0, 255);
+    px[i + 1] = clamp(gg + delta, 0, 255);
+    px[i + 2] = clamp(gb + delta, 0, 255);
+  }
+  ctx.putImageData(data, 0, 0);
+  return canvas;
+}
+
 /** Môi trường PBR dùng chung (RoomEnvironment + PMREM). Trả về render target để dispose. */
 export function createStudioEnvironment(renderer) {
   const pmrem = new THREE.PMREMGenerator(renderer);
@@ -505,6 +669,7 @@ export function createStudioOrbitControls({
      * Pass every geometry that belongs to the body (e.g. body + handle) so the
      * frame covers the whole silhouette instead of clipping the attachment.
      */
+    measureElevationDeg: () => (elevation * 180) / Math.PI,
     setFrameGeometry(...geometries) {
       const points = [];
       for (const geometry of geometries.flat()) {
@@ -529,6 +694,16 @@ export function createStudioOrbitControls({
         const t = clamp(aspect / 1.2, 0, 1);
         defaultElevation = VIEW_ELEVATION_FLAT + (VIEW_ELEVATION_TALL - VIEW_ELEVATION_FLAT) * t;
       }
+    },
+    /**
+     * Dùng góc nâng camera ĐO TỪ ẢNH (vision trả `viewElevationDeg`) thay cho
+     * hằng số đoán theo dáng. Nhờ vậy mô hình 3D nhìn đúng như ảnh 2D.
+     */
+    setDefaultElevation(deg) {
+      if (!Number.isFinite(deg)) return;
+      defaultElevation = clamp((deg * Math.PI) / 180, minPolar, maxPolar);
+      elevation = defaultElevation;
+      setDistance(this.fitDistance(), true);
     },
     stopInertia() {
       velocity = { x: 0, y: 0 };
@@ -592,6 +767,16 @@ export default function CeramicCanvas3D({
   onSnapshotCapture,
   sourceImage = null,
   onFidelityScore = null,
+  // S3: API lệnh cho thanh công cụ bên ngoài (Xưởng). Không export ref nội bộ.
+  apiRef = null,
+  // S3: góc nâng camera đo từ ảnh (độ) — dùng làm góc mặc định.
+  defaultElevationDeg = null,
+  // S3: báo trạng thái hiển thị ra ngoài để thanh công cụ vẽ đúng.
+  onRotateChange = null,
+  onZoomChange = null,
+  onAltChange = null,
+  // S4: người dùng đã chọn men hay chưa. false = giữ men thật của ảnh.
+  glazeOverride = false,
 }) {
   let design = null;
   try {
@@ -607,6 +792,7 @@ export default function CeramicCanvas3D({
   const [isRotating, setIsRotating] = useState(true);
   const [isAltPressed, setIsAltPressed] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(100);
+  const zoomLevelRef = useRef(200);
 
   const mountRef = useRef(null);
   const sceneRef = useRef(null);
@@ -626,6 +812,9 @@ export default function CeramicCanvas3D({
   const baseGeometryRef = useRef(null);
   const shiftYRef = useRef(0);
   const decalMeshesRef = useRef([]);
+  // Lý do decal bị bỏ khi dựng (chỉ để chẩn đoán): trên nhánh GLB, decal hoàn
+  // toàn không được tạo và `catch (_)` cũ đã nuốt mất nguyên nhân.
+  const decalDiagRef = useRef([]);
   const textureCacheRef = useRef(new Map());
   const activeMapsRef = useRef({ body: null, handle: null });
   const appliedDecalSigRef = useRef(null);
@@ -668,6 +857,15 @@ export default function CeramicCanvas3D({
 
   const onModelLoadedRef = useRef(onModelLoaded);
   useEffect(() => { onModelLoadedRef.current = onModelLoaded; }, [onModelLoaded]);
+
+  // S3: góc nâng đo từ ảnh. Giữ trong ref để callback load GLB (chạy một lần,
+  // đóng kín) đọc được giá trị mới nhất mà không phải mount lại scene.
+  const defaultElevationRef = useRef(
+    Number.isFinite(defaultElevationDeg) ? defaultElevationDeg : null
+  );
+  useEffect(() => {
+    defaultElevationRef.current = Number.isFinite(defaultElevationDeg) ? defaultElevationDeg : null;
+  }, [defaultElevationDeg]);
 
   const onSnapshotRef = useRef(onSnapshotCapture);
   useEffect(() => { onSnapshotRef.current = onSnapshotCapture; }, [onSnapshotCapture]);
@@ -734,6 +932,7 @@ export default function CeramicCanvas3D({
     clearDecals();
     const body = ceramicMeshRef.current;
     if (!body || !body.isMesh) return;
+    decalDiagRef.current = [];
 
     const profile = buildProfile();
     const surface = computeGlazeSurface(glazeRoughness);
@@ -760,13 +959,24 @@ export default function CeramicCanvas3D({
           rebuildDecals();
         },
       },
-      { shiftY: shiftYRef.current }
+      {
+        shiftY: shiftYRef.current,
+        onDiagnostic: (d) => {
+          if (decalDiagRef.current.length < 12) decalDiagRef.current.push(d);
+        },
+      }
     );
     decalMeshesRef.current.push(...meshes);
   }, [clearDecals, currentDecalSignature, glazeColor, glazeRoughness, glazeName, rimStyle, modelType, customLathePoints]);
 
   const rebuildDecalsRef = useRef(rebuildDecals);
   useEffect(() => { rebuildDecalsRef.current = rebuildDecals; }, [rebuildDecals]);
+
+  // S4: ảnh texture GỐC phải lưu theo MATERIAL, không theo mesh. GLTFLoader dùng
+  // chung một material cho nhiều mesh, nên nếu lưu ở `child.userData` thì mesh thứ
+  // hai đọc `mat.map.image` (đã bị tô) và ghi đè ảnh gốc → không thể trả lại men
+  // thật của ảnh (nút "Men thật từ ảnh gốc" để lại sai lệch Δ 97).
+  const bakedPhotoImagesRef = useRef(new WeakMap());
 
   const applyGlazeMaterials = useCallback(() => {
     const body = ceramicMeshRef.current;
@@ -787,25 +997,56 @@ export default function CeramicCanvas3D({
 
     if (glbUrl) {
       const root = glbModelRef.current || body;
+      // Bảo hiểm: nếu material vẫn là MeshStandard (GLTFLoader), nâng lên
+      // Physical để clearcoat/roughness do slider ghi mới có tác dụng.
+      upgradeModelMaterials(root);
       root.traverse((child) => {
         if (!child.isMesh) return;
         const mats = Array.isArray(child.material) ? child.material : [child.material];
         for (const mat of mats) {
           if (!mat) continue;
-          if (mat.map) {
-            if (mat.color) mat.color.set(0xffffff);
-          } else if (mat.color) {
-            mat.color.set(glazeColor);
-          }
           if (mat.metalness !== undefined) mat.metalness = 0.02;
           if (mat.map) {
-            const photo = computePhotoSurface();
-            mat.roughness = photo.roughness;
-            mat.clearcoat = photo.clearcoat;
-            mat.clearcoatRoughness = photo.clearcoatRoughness;
-            mat.envMapIntensity = photo.envMapIntensity;
-            if (mat.sheen !== undefined) mat.sheen = photo.sheen;
+            // S4: GLB mang texture ẢNH THẬT (vision nướng sẵn). Độ bóng phải
+            // theo slider, không phải hằng số 0.32 của computePhotoSurface —
+            // nếu không, kéo "Độ bóng men" không làm đổi gì.
+            if (mat.color) mat.color.set(0xffffff);
+            mat.roughness = surface.roughness;
+            mat.clearcoat = surface.clearcoat;
+            mat.clearcoatRoughness = surface.clearcoatRoughness;
+            mat.envMapIntensity = surface.envMapIntensity;
+            if (mat.sheen !== undefined) mat.sheen = 0.15;
+            // S4: nếu người dùng ĐÃ chọn men thì tô lại texture ảnh theo men đó.
+            // Chưa chọn thì giữ nguyên men thật của ảnh (bảo toàn fidelity).
+            const store = bakedPhotoImagesRef.current;
+            let baseImage = store.get(mat) || null;
+            if (!baseImage) {
+              baseImage = (mat.map && mat.map.image) || null;
+              if (baseImage) store.set(mat, baseImage);
+            }
+            if (glazeOverride && baseImage) {
+              const tinted = tintPhotoCanvas(baseImage, glazeColor);
+              if (tinted) {
+                if (!mat.map) {
+                  mat.map = new THREE.CanvasTexture(tinted);
+                  mat.map.colorSpace = THREE.SRGBColorSpace;
+                  mat.map.wrapS = THREE.RepeatWrapping;
+                  mat.map.wrapT = THREE.ClampToEdgeWrapping;
+                } else {
+                  mat.map.image = tinted;
+                  mat.map.needsUpdate = true;
+                }
+                activeMapsRef.current.body = mat.map;
+              }
+            } else if (baseImage && mat.map && mat.map.image !== baseImage) {
+              // Trả lại men thật của ảnh khi người dùng bỏ chọn men.
+              mat.map.image = baseImage;
+              mat.map.needsUpdate = true;
+            }
             mat.needsUpdate = true;
+          } else if (mat.color) {
+            mat.color.set(glazeColor);
+            applySurface(mat);
           } else {
             applySurface(mat);
           }
@@ -838,7 +1079,7 @@ export default function CeramicCanvas3D({
       mat.metalness = 0.02;
       applySurface(mat);
     }
-  }, [glazeColor, glazeRoughness, buildGlazeTexture, glbUrl, modelType, customLathePoints, rimStyle]);
+  }, [glazeColor, glazeRoughness, buildGlazeTexture, glbUrl, modelType, customLathePoints, rimStyle, glazeOverride]);
 
   const applyGlazeMaterialsRef = useRef(applyGlazeMaterials);
   useEffect(() => { applyGlazeMaterialsRef.current = applyGlazeMaterials; }, [applyGlazeMaterials]);
@@ -935,6 +1176,9 @@ export default function CeramicCanvas3D({
         ? [geometry, handleMeshRef.current.geometry]
         : geometry,
     });
+    if (defaultElevationRef.current !== null) {
+      controlsRef.current?.setDefaultElevation(defaultElevationRef.current);
+    }
     applyGlazeMaterialsRef.current?.();
     rebuildDecalsRef.current?.();
   }, [customGeometry, modelType, customLathePoints]);
@@ -1074,9 +1318,19 @@ export default function CeramicCanvas3D({
           commitPattern(kind, next);
         }
       },
-      onAltChange: setIsAltPressed,
-      onAutoRotateChange: setIsRotating,
-      onZoomChange: setZoomLevel,
+      onAltChange: (value) => {
+        setIsAltPressed(value);
+        if (onAltChange) onAltChange(value);
+      },
+      onAutoRotateChange: (value) => {
+        setIsRotating(value);
+        if (onRotateChange) onRotateChange(value);
+      },
+      onZoomChange: (value) => {
+        zoomLevelRef.current = value;
+        setZoomLevel(value);
+        if (onZoomChange) onZoomChange(value);
+      },
       onSnapshot: () => {
         if (!rendererRef.current || !onSnapshotRef.current) return;
         try {
@@ -1095,6 +1349,138 @@ export default function CeramicCanvas3D({
       baseCentreRef.current.clone().multiplyScalar(modelScaleRef.current),
       { fit: true, geometry: baseGeometryRef.current }
     );
+
+    // S3: thanh công cụ bên ngoài (Xưởng) điều khiển camera/chụp ảnh qua API
+    // này. Không export `controlsRef` — nó là chi tiết nội bộ, và lộ ra thì có
+    // người gọi nó trước khi scene khởi tạo xong (`null`).
+    if (apiRef) {
+      apiRef.current = {
+        toggleAutoRotate: () => controls.toggleAutoRotate(),
+        resetCamera: () => controls.reset(),
+        fitCamera: () => controls.fit(),
+        viewTop: () => {
+          controls.setAutoRotate(false);
+          controls.stopInertia();
+          if (rotationGroupRef.current) rotationGroupRef.current.rotation.x = 0;
+          controls.setElevation(1.35);
+        },
+        viewBottom: () => {
+          controls.setAutoRotate(false);
+          controls.stopInertia();
+          if (rotationGroupRef.current) rotationGroupRef.current.rotation.x = 0;
+          controls.setElevation(-1.35);
+        },
+        setDefaultElevation: (deg) => controls.setDefaultElevation(deg),
+        captureSnapshot: () => {
+          if (!rendererRef.current) return null;
+          try {
+            return rendererRef.current.domElement.toDataURL('image/png');
+          } catch (_) {
+            return null;
+          }
+        },
+        getZoomLevel: () => zoomLevelRef.current,
+        // Chẩn đoán cho test (S5): đếm mesh decal đã dán, để phân biệt "state đổi"
+        // với "pixel đổi". Trước đây test chỉ đo pixel nên không biết decal có
+        // được tạo ra hay không.
+        getDiagnostics: () => {
+          const body = ceramicMeshRef.current;
+          const out = {
+            decalMeshes: decalMeshesRef.current.length,
+            decalNames: decalMeshesRef.current.map((m) => m.name),
+            // Vì sao decal bị bỏ (rỗng = không bị bỏ).
+            decalDiag: decalDiagRef.current,
+            hasBody: !!body,
+            isGlb: !!glbModelRef.current,
+            // Kiểm tra CẢ canvas nguồn: decal mesh có thể tồn tại nhưng texture
+            // trong suốt (không có mực) → pixel không đổi.
+            decalInk: decalMeshesRef.current.map((m) => {
+              const img = m.material && m.material.map && m.material.map.image;
+              if (!img) return { name: m.name, ink: null };
+              try {
+                const w = img.width, h = img.height;
+                const off = document.createElement('canvas');
+                off.width = w; off.height = h;
+                const cx2 = off.getContext('2d', { willReadFrequently: true });
+                cx2.drawImage(img, 0, 0);
+                const d = cx2.getImageData(0, 0, w, h).data;
+                let n = 0;
+                for (let i = 3; i < d.length; i += 4) if (d[i] > 20) n++;
+                return { name: m.name, w, h, ink: n };
+              } catch (e) {
+                return { name: m.name, ink: null, err: String(e && e.message) };
+              }
+            }),
+          };
+          try {
+            if (body) {
+              body.updateMatrixWorld(true);
+              out.bodyParentRot = rotationGroupRef.current
+                ? [rotationGroupRef.current.rotation.x, rotationGroupRef.current.rotation.y]
+                : null;
+              const bb = new THREE.Box3().setFromObject(body);
+              out.bodyWorld = { min: bb.min.toArray().map((v) => +v.toFixed(3)), max: bb.max.toArray().map((v) => +v.toFixed(3)) };
+              out.decals = decalMeshesRef.current.map((m) => {
+                m.updateMatrixWorld(true);
+                const g = m.geometry;
+                if (!g.boundingBox) g.computeBoundingBox();
+                // Local bbox của geometry (toạ độ đã ở projector space)
+                const lb = g.boundingBox;
+                // World bbox thực tế sau khi cộng ma trận cha
+                const wb = new THREE.Box3().setFromObject(m);
+                return {
+                  name: m.name,
+                  tris: g.attributes.position ? g.attributes.position.count / 3 : 0,
+                  local: lb ? { min: lb.min.toArray().map((v) => +v.toFixed(3)), max: lb.max.toArray().map((v) => +v.toFixed(3)) } : null,
+                  world: { min: wb.min.toArray().map((v) => +v.toFixed(3)), max: wb.max.toArray().map((v) => +v.toFixed(3)) },
+                  parentIsBody: m.parent === body,
+                };
+              });
+            }
+          } catch (e) {
+            out.err = String(e && e.message);
+          }
+          return out;
+        },
+      };
+      if (typeof window !== 'undefined') {
+        // Chỉ để test đọc được; không phải API công khai của component.
+        window.__ceramicDiag = () => apiRef.current?.getDiagnostics?.() || null;
+        window.__ceramicTextCanvas = () => {
+          const m = decalMeshesRef.current.find((x) => x.name === 'decal-text');
+          const img = m && m.material && m.material.map && m.material.map.image;
+          return img && img.toDataURL ? img.toDataURL() : null;
+        };
+        // Chẩn đoán material: cho biết slider roughness có thật sự ghi vào
+        // material của GLB hay bị chặn ở đâu đó.
+        window.__ceramicMaterials = () => {
+          const out = [];
+          const root = glbModelRef.current || ceramicMeshRef.current;
+          if (!root) return out;
+          root.traverse((o) => {
+            if (!o.isMesh || !o.material) return;
+            const mats = Array.isArray(o.material) ? o.material : [o.material];
+            for (const m of mats) {
+              if (!m) continue;
+              out.push({
+                name: o.name,
+                type: m.type,
+                roughness: m.roughness,
+                metalness: m.metalness,
+                clearcoat: m.clearcoat,
+                clearcoatRoughness: m.clearcoatRoughness,
+                envMapIntensity: m.envMapIntensity,
+                hasMap: !!m.map,
+                hasRoughnessMap: !!m.roughnessMap,
+                hasNormalMap: !!m.normalMap,
+                hasMetalnessMap: !!m.metalnessMap,
+              });
+            }
+          });
+          return out;
+        };
+      }
+    }
 
     const clock = new THREE.Clock();
     let animationFrameId;
@@ -1190,6 +1576,11 @@ export default function CeramicCanvas3D({
             }
           });
 
+          // GLTFLoader sinh `MeshStandardMaterial`: không có clearcoat nên mọi
+          // thông số độ bóng ghi ở trên bị shader bỏ qua. Nâng lên Physical
+          // TRƯỚC khi gán men để slider "Độ bóng men" thật sự tác động.
+          upgradeModelMaterials(model);
+
           group.add(model);
           glbModelRef.current = model;
           shiftYRef.current = 0;
@@ -1225,6 +1616,11 @@ export default function CeramicCanvas3D({
           model.updateMatrixWorld(true);
           applyGlazeMaterialsRef.current?.();
           rebuildDecalsRef.current?.();
+          // S3: ảnh gốc chụp ở một góc nâng đo được → đặt camera đúng góc đó thì
+          // 3D mới khớp 2D. Phải làm SAU setModelRadius vì hàm đó reset elevation.
+          if (defaultElevationRef.current !== null) {
+            controlsRef.current?.setDefaultElevation(defaultElevationRef.current);
+          }
 
           if (onModelLoadedRef.current) {
             try {
@@ -1264,7 +1660,7 @@ export default function CeramicCanvas3D({
       rebuildDecals();
     }
   }, [
-    glazeColor, glazeRoughness, glazeName, rimStyle,
+    glazeColor, glazeRoughness, glazeName, rimStyle, glazeOverride,
     pattern, patternImage, customText, patternTransform, textTransform,
     applyGlazeMaterials, rebuildDecals,
   ]);

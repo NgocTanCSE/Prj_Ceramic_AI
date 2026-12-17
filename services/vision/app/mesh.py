@@ -88,8 +88,8 @@ def build_handle_sweep(handle, height_units, max_radius, radius_at=None):
 
     segments = 64
     tube_segments = 14
-    tube_base = max_radius * 0.100
 
+    tube_base = max_radius * 0.100
     y_bottom = cy - half_h
     y_top = cy + half_h
     if radius_at is not None:
@@ -100,8 +100,13 @@ def build_handle_sweep(handle, height_units, max_radius, radius_at=None):
     x_bottom = max(max_radius * 0.32, r_bottom - tube_base * 0.30)
     x_top = max(max_radius * 0.32, r_top - tube_base * 0.30)
 
-    outer_r = max(max_radius * reach, max(x_bottom, x_top) + max_radius * 0.38)
-    bulge = outer_r - max(x_bottom, x_top)
+    # R9: `reach` là bán kính NGOÀI CÙNG của quai đo từ ảnh (khoảng cách xa nhất
+    # tính từ trục, chia cho bán kính thân). Ống quai có bán kính `tube_r` nên
+    # tâm phải lùi vào đúng `tube_base` — nếu không mép ngoài thành reach+tube
+    # (mug-001: quai đo 1.606·R nhưng mesh ra 1.675·R, và `shape_check` thấy
+    # mô hình rộng hơn ảnh ~8% vì quai là phần rộng nhất).
+    outer_r = max_radius * reach - tube_base
+    bulge = max(0.0, outer_r - max(x_bottom, x_top))
 
     t = np.linspace(0.0, 1.0, segments)
     ys = y_bottom + (y_top - y_bottom) * t
@@ -161,12 +166,78 @@ def _to_y_up(mesh):
     return mesh
 
 
+def apply_plan_outline(mesh, points, outline, strength=1.0):
+    """Ép bán kính theo góc của mesh thành ĐƯỜNG VIỀN ĐO TỪ ẢNH.
+
+    Vì sao cần: `trimesh.creation.revolve` chỉ sinh được vật TRÒN XOAY. Đĩa
+    vuông, đĩa mép sóng, đĩa lá không tròn xoay — đường viền mặt bằng của chúng
+    là dữ liệu 2D duy nhất mà ảnh cho biết đầy đủ. Trước đây dữ liệu này bị nén
+    thành 4 hài Fourier biên độ ≤0.08 nên mọi đĩa đều ra tròn; đo plan-IoU:
+    plate-004 = 0.576, plate-002 = 0.742 dù người dùng thấy khác hẳn.
+
+    Hệ toạ độ: `outline["radii"]` đo từ **+x của ảnh** (y hướng xuống). Mesh
+    đã `_to_y_up` nên mặt bằng là (x, z) với z = +y_ảnh — hai hệ trùng nhau, và
+    `theta_mesh = atan2(z, x)` = góc ảnh. Không cần lật dấu.
+
+    Chỉ ép phần THÂN (bề mặt ngoài); chân và lòng giữ tròn để vẫn watertight và
+    để lòng đĩa không bị xoắn theo mép.
+    """
+    if not outline:
+        return mesh
+    radii = np.asarray(outline.get("radii") or [], dtype=np.float64)
+    bins = int(outline.get("bins") or 0)
+    if bins < 8 or radii.size != bins:
+        return mesh
+    strength = float(min(1.0, max(0.0, strength)))
+    if strength <= 0.0:
+        return mesh
+
+    verts = mesh.vertices.copy()
+    # `build_mesh` gọi hàm này TRƯỚC `_to_y_up`, nên đây là hệ của
+    # `trimesh.creation.revolve`: trục xoay là **z**, mặt bằng là **(x, y)**.
+    # Đo để chứng minh (đừng suy từ tên biến): profile (r,y) = (0.2,0),(1,0),
+    # (2,3),(0,3) cho ptp(x,y,z) = 4,4,3 ⇒ mặt bằng 4, bề cao 3 ở z.
+    x = verts[:, 0]
+    y = verts[:, 1]
+    z = verts[:, 2]
+    radial = np.hypot(x, y)
+    if not np.any(radial > 1e-9):
+        return mesh
+
+    poly = _polygon_from_points(points)
+    y_min = float(poly[:, 1].min())
+    y_max = float(poly[:, 1].max())
+    span = max(1e-6, y_max - y_min)
+    t = np.clip((z - y_min) / span, 0.0, 1.0)
+
+    # Góc mặt bằng: `outline["radii"]` đo từ +x của ẢNH với y ảnh hướng xuống.
+    # Ở hệ này mặt bằng là (x, y) và `_to_y_up` (quay −90° quanh x) đặt
+    # z_world = −y ⇒ y_world = y_ảnh = −y_revolve. Nên góc là atan2(−y, x);
+    # dùng atan2(y, x) sẽ lật gương đường viền — đo trên plate-001: biên độ
+    # khớp nhưng lệch 6.3% bán kính trung bình.
+    theta = np.arctan2(-y, x) - float(outline.get("theta") or 0.0)
+    pos = ((theta % (2.0 * np.pi)) / (2.0 * np.pi)) * bins
+    i0 = np.floor(pos).astype(int) % bins
+    i1 = (i0 + 1) % bins
+    frac = pos - np.floor(pos)
+    target = radii[i0] * (1.0 - frac) + radii[i1] * frac
+
+    # Trọng số: 0 ở đáy (giữ chân mộc tròn, không xoắn) → 1 ở thành ngoài/vành.
+    weight = np.vectorize(_smoothstep)(np.clip((t - 0.10) / 0.45, 0.0, 1.0)) * strength
+    factor = 1.0 + weight * (target - 1.0)
+    verts[:, 0] = x * factor
+    verts[:, 1] = y * factor
+    return trimesh.Trimesh(vertices=verts, faces=mesh.faces.copy(), process=True)
+
+
 def build_mesh(points, modulation=None, handles=None, archetype_type=None, height_units=None,
-               max_radius=None, sections=C.GLB_MESH_THETA_SEGMENTS):
+               max_radius=None, sections=C.GLB_MESH_THETA_SEGMENTS, plan_outline=None):
     mesh, poly = _revolve(points, sections)
     if mesh is None:
         return None
     mesh = apply_modulation(mesh, points, modulation)
+    if plan_outline:
+        mesh = apply_plan_outline(mesh, points, plan_outline)
     mesh = _to_y_up(mesh)
     mesh.fix_normals()
 
@@ -208,9 +279,12 @@ def dims_from_mesh(mesh):
     return height, diameter
 
 
-def describe_dimensions(model_type, observed_aspect):
+def describe_dimensions(model_type, observed_aspect, from_pile=False):
     ref_h, ref_d = reference_mm(model_type, observed_aspect)
-    aspect_source = "measured" if observed_aspect else "reference"
+    # Dáng MẪU (ảnh chồng vật): tỉ lệ H/D cũng lấy từ mẫu, không đo từ ảnh.
+    # Trước đây dòng này vẫn ghi `measured` vì `observed_aspect` có giá trị —
+    # nhưng giá trị đó là của dáng mẫu, và nhãn "đo từ ảnh" là nói sai.
+    aspect_source = "reference" if from_pile or not observed_aspect else "measured"
     return {
         "heightMm": round(ref_h, 1),
         "diameterMm": round(ref_d, 1),

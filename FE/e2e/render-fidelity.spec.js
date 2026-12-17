@@ -37,9 +37,11 @@ test.describe('Render fidelity (decal footprint & màu men)', () => {
               if (x < minX) minX = x; if (x > maxX) maxX = x;
               if (y < minY) minY = y; if (y > maxY) maxY = y;
             }
-        // decal canvas 512 → không gian texture 1024 (×2)
-        const realW = maxX < 0 ? 0 : (maxX - minX + 1) * 2;
-        const realH = maxY < 0 ? 0 : (maxY - minY + 1) * 2;
+        // Decal canvas giờ dùng CÙNG hệ toạ độ với texture men (1024), không còn
+        // 512 nữa — nên footprint chính là kích thước canvas sau khi cắt, không
+        // cần hệ số quy đổi. Nhân ×2 như trước sẽ báo sai gấp đôi.
+        const realW = maxX < 0 ? 0 : (maxX - minX + 1);
+        const realH = maxY < 0 ? 0 : (maxY - minY + 1);
         out.push({
           pattern,
           footprint: [Math.round(d.footprintW), Math.round(d.footprintH)],

@@ -65,6 +65,41 @@ def isolate_largest_component(mask, min_share=0.02):
     return (labels == best).astype(np.uint8)
 
 
+def _distance_peaks(mask, min_frac=0.30, window_frac=0.05):
+    """Đỉnh distance transform = tâm của từng vật. Trả list (x, y, bán kính)."""
+    m = (np.asarray(mask) > 0).astype(np.uint8)
+    if int(m.sum()) < 32:
+        return []
+    dt = cv2.distanceTransform(m, cv2.DIST_L2, 5)
+    peak = float(dt.max())
+    if peak <= 1e-6:
+        return []
+    k = max(5, int(min(m.shape) * window_frac) | 1)
+    local_max = cv2.dilate(dt, np.ones((k, k), np.float32))
+    blobs = ((dt >= local_max - 1e-6) & (dt > min_frac * peak)).astype(np.uint8)
+    count, labels, stats, centres = cv2.connectedComponentsWithStats(blobs, connectivity=8)
+    peaks = []
+    for i in range(1, count):
+        if int(stats[i, cv2.CC_STAT_AREA]) < 3:
+            continue
+        ys, xs = np.nonzero(labels == i)
+        peaks.append((float(centres[i][0]), float(centres[i][1]), float(dt[ys, xs].max())))
+    peaks.sort(key=lambda p: -p[2])
+    return peaks
+
+
+def count_objects(mask):
+    """Số vật riêng biệt nhìn thấy trong mask (>= 2 nghĩa là ảnh chụp cả bộ).
+
+    Dùng lại chính `split_objects` (đã có test canh) thay vì đếm đỉnh distance
+    transform riêng — hai bộ đếm khác nhau từng cho kết quả lệch nhau.
+    """
+    m = (np.asarray(mask) > 0).astype(np.uint8)
+    if int(m.sum()) < 32:
+        return 0
+    return max(1, len(split_objects(m)))
+
+
 def split_objects(mask):
     m = (np.asarray(mask) > 0).astype(np.uint8)
     total = int(m.sum())
@@ -98,10 +133,13 @@ def split_objects(mask):
     if best_markers is None:
         return []
     markers = best_markers
-    markers[m == 0] = 1
+    # R1: nền phải mang nhãn riêng, KHÔNG được trùng nhãn seed (trước đây = 1).
+    background = best_count + 1
+    markers[m == 0] = background
     cv2.watershed(cv2.cvtColor(m * 255, cv2.COLOR_GRAY2BGR), markers)
     regions = []
-    for k in range(2, int(markers.max()) + 1):
+    # R1: seed #1 cũng là một vật — vòng lặp phải bắt đầu từ 1.
+    for k in range(1, best_count + 1):
         region = ((markers == k) & (m > 0)).astype(np.uint8)
         if int(region.sum()) >= 0.05 * total:
             regions.append(region)
@@ -346,7 +384,7 @@ def measure_profile(mask, bbox, model_type="vase"):
         return None
 
     max_core = max(r["coreWidth"] for r in solid)
-    wide_rows = [r for r in solid if r["coreWidth"] >= max_core * C.BODY_ROW_KEEP_RATIO]
+    wide_rows = [r for r in solid if r["coreWidth"] >= max_core * C.AXIS_ROW_KEEP_RATIO]
     axis = _median([r["coreMid"] for r in (wide_rows or solid)])
 
     handle_band = None
@@ -420,6 +458,7 @@ def measure_profile(mask, bbox, model_type="vase"):
 
     return {
         "axis": axis,
+        "heightRatio": (z - a + 1) / max(1e-6, trim_max_r * 2.0),
         "rowStart": max_y - a,
         "rowEnd": max_y - z,
         "spanRows": int(z - a + 1),
@@ -430,6 +469,77 @@ def measure_profile(mask, bbox, model_type="vase"):
         "footR": float(foot_r),
         "trimmed": trimmed,
     }
+
+
+def _rim_ellipse_elevation(mask):
+    """Góc nâng camera đo từ CUNG ELLIPSE MIỆNG trên silhouette (radian).
+
+    Vật tròn xoay bán kính vành R nhìn ở góc nâng e: vành chiếu thành ellipse
+    bán trục ngang R, bán trục dọc R·sin(e). Đỉnh silhouette là điểm xa nhất của
+    vành; nửa bề rộng tăng dần tới R rồi mới thành đường gần thẳng đứng.
+    Vậy hàng mà biên "chuyển từ cong sang thẳng" (đạo hàm nửa bề rộng ≈ 0) cách
+    đỉnh đúng B = R·sin(e) hàng, và  e = asin(B / R).
+
+    Cách cũ dùng `heightRatio` cho CẢ hai vế của phương trình — mà `heightRatio`
+    chính là span/(2·maxR) — nên f(0) ≡ 0 và nó luôn trả 0° cho mọi vật không
+    phải đĩa. Đó là lý do mọi cốc/bình từng dựng như nhìn ngang hoàn toàn.
+    """
+    m = np.asarray(mask) > 0
+    ys, xs = np.nonzero(m)
+    if xs.size == 0:
+        return None
+    ytop, ybot = int(ys.min()), int(ys.max())
+    half = np.zeros(ybot - ytop + 1, dtype=np.float64)
+    for i, r in enumerate(range(ytop, ybot + 1)):
+        cols = np.nonzero(m[r])[0]
+        if cols.size:
+            half[i] = (cols.max() - cols.min() + 1) / 2.0
+    if half.size < 8 or half.max() <= 2.0:
+        return None
+    half = np.convolve(half, np.ones(3) / 3.0, mode="same")
+    grad = np.gradient(half)
+    peak = float(half.max())
+
+    # Hàng "chạm vành": nơi biên thôi nở ra (|dh| ≈ 0) sau khi đã đủ rộng.
+    stop = None
+    for i in range(2, half.size - 1):
+        if abs(grad[i]) < 0.02 * peak and abs(grad[i + 1]) < 0.02 * peak and half[i] > 0.25 * peak:
+            stop = i
+            break
+    if stop is None or stop < 1:
+        # Vật dạng trụ đứng: biên gần như thẳng ngay từ đầu → góc nâng nhỏ.
+        return 0.0
+    R = float(half[stop])
+    if R <= 1e-6:
+        return None
+    return float(math.asin(min(1.0, max(0.0, stop / R))))
+
+
+def estimate_view_elevation(profile, model_type, mask=None):
+    """Góc nâng camera của ẢNH (radian) — đo từ hình dạng silhouette (R7).
+
+    Đĩa nằm ngang: silhouette CHÍNH LÀ ellipse vành, nên bề dày/bề rộng = sin(e)
+    trực tiếp. Vật đứng: dùng cung ellipse ở đỉnh (`_rim_ellipse_elevation`).
+    """
+    max_r = float((profile or {}).get("maxR") or 0.0)
+    span = float((profile or {}).get("spanRows") or 0.0)
+
+    if model_type == "plate" and max_r > 1e-6 and span > 1e-6:
+        return float(min(1.40, max(0.05, math.asin(min(1.0, span / (2.0 * max_r))))))
+    if mask is not None:
+        arc = _rim_ellipse_elevation(mask)
+        if arc is None:
+            return None
+        deg = math.degrees(arc)
+        # Góc > MAX_TRUSTED_ELEVATION_DEG nghĩa là silhouette KHÔNG phải một vật
+        # tròn xoay (chồng bát, đống bát, vật nằm nghiêng) — xem `constants.py`.
+        # Trả None để bên gọi dựng thẳng từ silhouette. Trước đây trả thẳng 77.3°
+        # cho bowl-003 và `1/cos(77.3°) = 4.55` thổi chiếc bát thành cái ống
+        # (H/D 2.647 so với ảnh 0.485).
+        if deg > C.MAX_TRUSTED_ELEVATION_DEG:
+            return None
+        return float(min(1.35, max(0.0, arc)))
+    return None
 
 
 def classify_shape(mask, bbox=None, model_type="vase"):
@@ -499,6 +609,12 @@ def _gaussian_adaptive(values, sigma):
 
 
 def _open_form_rim(curve, model_type):
+    """San phẳng vành CHỈ khi ảnh thật sự cho thấy một mặt vành nằm ngang.
+
+    R6: bản cũ luôn ghi đè `arr[peak+1:] = arr[peak]` cho mọi bowl/plate, tức là
+    biến mọi vành cong thành mặt phẳng ở bán kính lớn nhất. Giờ chỉ san khi
+    đỉnh nằm sát hàng cuối (vành nhìn ngang) và độ tụt đủ lớn.
+    """
     if model_type not in ("bowl", "plate"):
         return curve
     arr = np.asarray(curve, dtype=np.float64).copy()
@@ -510,6 +626,10 @@ def _open_form_rim(curve, model_type):
         return arr
     drop = (arr[peak] - arr[-1]) / max(1e-9, arr[peak])
     if drop < C.RIM_TOP_MIN_DROP:
+        return arr
+    # Chỉ san khi phần sau đỉnh rất ngắn (vành nhìn gần ngang).
+    cap_frac = (n - 1 - peak) / float(n)
+    if cap_frac > C.RIM_FLATTEN_MAX_FRAC:
         return arr
     arr[peak + 1:] = arr[peak]
     return arr
@@ -543,7 +663,8 @@ def _deproject_rim(curve, model_type, max_r_px):
     return keep, 1.0 / cos_t
 
 
-def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ratio=None):
+def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ratio=None,
+                          elevation=None):
     box = bbox or bbox_of(mask)
     num_samples = max(24, int(samples or C.PROFILE_SAMPLES))
     profile = measure_profile(mask, box, model_type)
@@ -561,14 +682,25 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     base_curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
     base_curve = _open_form_rim(base_curve, model_type)
     curve, height_gain = _deproject_rim(base_curve, model_type, max_r)
-    photo_aspect = span_rows / max(1e-6, max_r * 2.0)
-    rim_frac = (curve.size - 1) / max(1, span_rows)
-    deproj_aspect = photo_aspect * rim_frac * height_gain
-    if deproj_aspect < observed_aspect:
+
+    # R7c: KHÔNG được "hoàn nguyên" đường cong khi `deproj_aspect < observed_aspect`.
+    # `observed_aspect` đo cả cung ellipse phía trên hàng tiếp tuyến, còn `curve`
+    # đã cắt đúng ở hàng đó — ngắn hơn là ĐÚNG, không phải lý do để bỏ phép cắt.
+    # Bản cũ làm vậy nên giữ lại cung ellipse làm "thân", đỉnh silhouette thành
+    # bán kính nhỏ nhất (bowl-004: vành còn 0.31–0.46 bán kính lớn nhất).
+    # Trước đây lỗi này bị che bởi `_open_form_rim` luôn san phẳng phần đuôi;
+    # R6 đã bỏ san phẳng đúng, nên phải bỏ luôn phép hoàn nguyên này.
+    if curve.size < 8:
         curve = base_curve
         height_gain = 1.0
-        rim_frac = (curve.size - 1) / max(1, span_rows)
-        deproj_aspect = photo_aspect * rim_frac
+
+    # Hai đại lượng KHÁC NHAU, phải giữ tách bạch:
+    #   * `curve` (đã cắt ở hàng tiếp tuyến) quyết định HÌNH DÁNG thân;
+    #   * bề cao của CẢ silhouette (`span_rows`) quyết định kích thước thật H.
+    # Dùng `curve` cho cả hai thì cung ellipse bị bỏ quên → vật thấp đi.
+    rim_frac = (curve.size - 1) / max(1, span_rows)
+    photo_aspect = span_rows / max(1e-6, max_r * 2.0)
+    deproj_aspect = photo_aspect * height_gain
 
     def sample_curve(t):
         pos = t * (curve.size - 1)
@@ -577,9 +709,28 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         f = pos - i0
         return float(curve[i0] * (1 - f) + curve[i1] * f)
 
-    deproj_aspect = max(deproj_aspect, observed_aspect)
-    desired_aspect = aspect_ratio if (aspect_ratio and aspect_ratio > 0) else deproj_aspect
+    # R7: silhouette là HÌNH CHIẾU trực giao dưới góc nâng e. Với vật tròn xoay,
+    # bề cao biểu kiến = H·cos e + (R_rim + R_foot)·sin e — chú ý KHÔNG có ½:
+    # vành trên lùi về sau R_rim·sin e VÀ đáy dưới tiến ra trước R_foot·sin e,
+    # hai phần nằm về hai phía nên cộng đủ, không lấy trung bình.
+    #     H/D = (A − (rim+foot)·sin e) / cos e
+    # Kiểm chứng số: bowl-005 A=0.739, e=13.2°, rim=0.30, foot=0.26 → H/D=0.629;
+    # dựng mesh rồi chiếu lại ở e được 0.665 so với ảnh 0.735 (2 chỗ làm tròn
+    # của `rim`/`foot` đo từ mask). Bản dùng ½ cho 0.694 → mesh chiếu ra 0.809,
+    # sai 10.1%.
     core_width_px = max_r * 2.0
+    elevation = float(elevation or 0.0)
+    if aspect_ratio and aspect_ratio > 0:
+        desired_aspect = float(aspect_ratio)
+    elif elevation > 1e-3:
+        rim_ratio = float(profile.get("rimRatio") or 0.0)
+        foot_frac = float(foot_r) / max(1e-6, max_r)
+        apparent = (rim_ratio + foot_frac) * math.sin(elevation)
+        desired_aspect = max(observed_aspect * 0.35,
+                             (photo_aspect - apparent) / max(1e-6, math.cos(elevation)))
+    else:
+        desired_aspect = max(deproj_aspect, observed_aspect)
+
     raw_height_units = desired_aspect * core_width_px * scene_scale
 
     handle_meta = None

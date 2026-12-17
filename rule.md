@@ -1,0 +1,577 @@
+# rule.md — Những sai lầm đã từng mắc (vision 2D → 3D)
+
+Mỗi mục ghi: **triệu chứng → nguyên nhân gốc → luật để không tái phạm**.
+Đọc file này trước khi sửa `services/vision`. Mỗi luật đều có test canh
+(`services/vision/scripts/fidelity.py`) — sửa code mà test đỏ là đã tái phạm.
+
+---
+
+## R1. Không bao giờ ghi marker nền trùng nhãn seed
+
+**Triệu chứng:** ảnh 6 chiếc lọ dựng ra 1 vật; ảnh 3 chiếc đĩa mất 1 chiếc;
+`split_objects` trả về 1 region cho mọi ảnh chụp cả bộ.
+
+**Nguyên nhân:** trong `silhouette.split_objects`:
+
+```python
+markers[m == 0] = 1        # 1 đã là nhãn của seed đầu tiên
+for k in range(2, max+1)   # bỏ luôn region #1
+```
+
+Nền (background) bị gán cùng nhãn với vật đầu tiên, watershed ăn mất vật đó;
+vòng lặp lại bắt đầu từ 2 nên region #1 không bao giờ được trả về.
+
+**Luật:** marker nền phải là `n_seeds + 1`; vòng lặp thu region là
+`range(1, n_seeds + 1)`. Trước khi dùng bất kỳ nhãn đặc biệt nào, kiểm tra nó
+không nằm trong dải nhãn của seed.
+
+---
+
+## R2. `cropped=True` không phải giấy phép bỏ qua kiểm tra nhiều vật
+
+**Triệu chứng:** người dùng khoanh 1 vùng rồi dựng 3D, hệ thống trả về một chiếc
+"đĩa" không liên quan gì tới ảnh (vase-005 ra `modelType=plate`, 121 điểm).
+
+**Nguyên nhân:** trong `pipeline.analyze`:
+
+```python
+if geometry["status"] == "rejected":
+    geometry["status"] = "ok"     # ép ok dù vẫn là cả bộ 6 vật
+    geometry["reason"] = "cropped"
+```
+
+Sau đó `classify_shape` thấy blob rất bè → `plate`. Không có bước nào xác nhận
+vùng đã khoanh **chỉ còn một vật**.
+
+**Luật:** crop chỉ được phép hạ yêu cầu về "một vật", không được phép biến
+"nhiều vật" thành "một vật". Sau crop phải đếm lại số vật (đỉnh distance
+transform); nếu > 1 thì vẫn trả `rejected/group` kèm `candidates` để FE mở lại
+khung khoanh, **không** dựng dáng thay thế.
+
+---
+
+## R3. Đơn vị của `plan` trong `_deproject` — và một kết luận SAI đã từng ghi ở đây
+
+**Tình trạng: đính chính.** Bản trước của mục này nói `_deproject` chia sai cho
+`size/2` và đó là lý do texture đĩa phẳng lì. **Điều đó sai.** Tôi đã "sửa" theo
+giả thuyết đó và làm hỏng thêm; sau đó phải revert.
+
+**Sự thật:** `main._plate_plan` trả bán trục **đã nhân bề rộng ảnh gốc**:
+
+```python
+width = float(mask.shape[1])          # bề rộng ảnh, không phải 0..1
+return (cx / width, cy / width, (major / 2.0) / width, ...)
+```
+
+rồi `build_texture` nhân lại `plan[k] * frame` để về pixel. Vì vậy chia cho
+`size / 2.0` (nửa cạnh ảnh **đích**) là **đúng**: `rx = a_px / (size/2)`.
+
+**Luật:** khi một phép biến đổi cho kết quả sai, phải chứng minh đơn vị bằng
+cách in giá trị thật ở biên hàm (`plan` vào, `rx/ry` ra) trước khi kết luận.
+Đừng suy đoán đơn vị từ tên biến. Mọi toạ độ phải ghi rõ `_px` / `_norm`.
+
+---
+
+## R4. Không bao giờ lấp miệng cốc bằng màu thân
+
+**Triệu chứng:** miệng cốc đen có một "nắp" đen kịt (mug-002); trong khi ảnh gốc
+miệng cốc trắng.
+
+**Nguyên nhân:** `texture._opening_rows` tìm dải sáng ở phần trên rồi ghi đè
+bằng `base` — mà `base` là **màu thân** do `_glaze_base` chọn theo histogram
+(mug-002: `[40,41,41]`, gần đen).
+
+**Luật:** vùng miệng phải lấy **màu thật của vùng đó trong ảnh** (trung vị các
+pixel thuộc dải), không lấy màu thân. Nếu muốn làm phẳng để tránh nhiễu thì
+trộn về trung vị của chính dải đó, không trộn về `base`.
+
+---
+
+## R5. Ngưỡng cắt hàng (`BODY_ROW_KEEP_RATIO`) không được ăn vào cổ/vai
+
+**Triệu chứng:** cổ bình và vành cốc bị hụt bề rộng; đáy bát bị phình
+(+0.13…+0.30 so với ảnh ở t=0).
+
+**Nguyên nhân:** `measure_profile` cắt các hàng có bán kính < 35% bán kính lớn
+nhất ở **cả hai đầu** dải. Với cổ bình (rTop ≈ 0.37-0.40) hàng cổ bị cắt mất;
+với bát, hàng đáy thật bị cắt nên `build_closed_profile_from_outer` nội suy
+đáy rộng ra.
+
+**Luật:** ngưỡng cắt hàng chỉ để loại **nhiễu mask** (rất nhỏ, < ~10-12%),
+không dùng để "làm gọn" dáng. Hạ `BODY_ROW_KEEP_RATIO` xuống 0.12; đo lại IoU
+trước/sau mỗi lần đổi (0.897 → 0.912 với bộ 14 ảnh).
+
+---
+
+## R6. `_open_form_rim` chỉ đúng khi vành thật sự phẳng
+
+**Triệu chứng:** vành bát bị cắt cụt thành mặt phẳng ngang; ảnh gốc vành cong.
+
+**Nguyên nhân:** `_open_form_rim` thay toàn bộ phần sau đỉnh bằng `arr[peak]`
+(giữ nguyên giá trị đỉnh) cho mọi bowl/plate — tức là luôn biến vành thành
+mặt phẳng ở bán kính lớn nhất.
+
+**Luật:** chỉ san phẳng khi `drop` (độ tụt từ đỉnh xuống hàng cuối) lớn **và**
+phần đỉnh nằm sát hàng cuối. Nếu không, giữ nguyên đường cong đo được. Đo:
+tắt hẳn cho mean IoU 0.897 → 0.908.
+
+---
+
+## R7. View đánh giá phải cùng góc với view người dùng thấy — và góc đó phải ĐO được
+
+**Triệu chứng:** đĩa "ra không giống" nhưng khi kiểm tra bằng render thẳng trước
+thì chỉ thấy một lát mỏng — kết luận sai là mô hình sai.
+
+**Nguyên nhân:** `scripts/render_front.py` chiếu trực giao **thẳng trước**
+(elevation 0), còn FE (`CeramicCanvas3D`) nhìn ở elevation 0.24 (dáng cao) tới
+0.62 (dáng bè). Đĩa ở elevation 0 tất nhiên là một lát.
+
+**Luật:** mọi so sánh "giống/không giống" phải render ở đúng elevation mà FE
+dùng cho dáng đó. Không kết luận lỗi hình học từ một góc nhìn khác góc hiển thị.
+`fidelity.py` và `shape_check.py` đều dùng `viewElevationDeg` do vision trả về.
+
+### R7b. Đừng viết một phương trình mà hai vế là cùng một biến
+
+**Triệu chứng:** `estimate_view_elevation` trả **0° cho mọi** ảnh không phải đĩa,
+dù ảnh cốc/bình rõ ràng chụp hơi từ trên. Mô hình vì thế luôn bị dựng như nhìn
+ngang hoàn toàn.
+
+**Nguyên nhân:** hàm giải `f(e) = heightRatio·cos e + 0.5(rim+foot)·sin e − observed`,
+nhưng `heightRatio` **được định nghĩa** đúng bằng `spanRows/(2·maxR)`, tức bằng
+`observed`. Vậy `f(0) = observed − observed ≡ 0` → nghiệm luôn là `e = 0`.
+Test cũ "cho e khác 0 thì IoU giảm" vẫn xanh, nên lỗi không bị phát hiện — vì
+IoU gần như không phân biệt được góc nâng với vật cao.
+
+**Luật:** phép đo góc nâng phải dùng thông tin **độc lập** với đại lượng đang
+giải. Dùng cung ellipse miệng: vành bán kính R nhìn ở góc e chiếu thành ellipse
+bán trục dọc `R·sin e`, nên hàng mà biên silhouette thôi nở ra cách đỉnh đúng
+`B = R·sin e` hàng → `e = asin(B/R)` (`silhouette._rim_ellipse_elevation`).
+Với đĩa (H≈0) thì bề dày/bề rộng silhouette chính là `sin e`.
+
+**Hệ quả bắt buộc:** silhouette là **hình chiếu**, bề cao biểu kiến là
+`H·cos e + (R_rim+R_foot)·sin e`. Nếu đo được e > 0 mà vẫn dựng vật cao bằng
+đúng bề cao hình chiếu rồi lại chiếu ở e, phần vành bị cộng hai lần → vật quá
+cao (bowl-002 8.6%, mug-003 8.4% sai số tỉ lệ). `extract_lathe_profile` phải
+nhận `elevation` và chia lại bề cao cho `cos e`.
+
+**Phép đo của test cũng phải trung thực:** `mouth_dark_share` từng làm mask
+`uint8` nên `inside & photo_mask` vẫn là số nguyên, và `photo_rgb[sel]` bị hiểu
+là **chỉ số hàng** → chỉ lấy hàng 0-1 của ảnh. Kết quả là đĩa vàng sáng bị báo
+"lòng tối". Luôn ép mask về `bool` trước khi dùng làm chỉ số.
+
+### R7c. Đừng "hoàn nguyên" một phép biến đổi chỉ vì kết quả nhỏ hơn số đo thô
+
+**Triệu chứng:** vành bát còn **0.31–0.46** bán kính lớn nhất sau khi `_deproject_rim`
+đã cắt đúng — tức cung ellipse phía trên hàng tiếp tuyến vẫn bị dùng làm "thân".
+
+**Nguyên nhân:** trong `extract_lathe_profile`:
+
+```python
+if deproj_aspect < observed_aspect:      # "cắt xong thấy thấp quá" → bỏ cắt
+    curve = base_curve
+```
+
+`observed_aspect` đo **cả** cung ellipse phía trên hàng tiếp tuyến, còn `curve` đã
+cắt đúng ở hàng đó — **ngắn hơn là ĐÚNG**, không phải bằng chứng cắt sai. Lỗi này
+bị che trước đây vì `_open_form_rim` luôn san phẳng phần đuôi; R6 bỏ san phẳng
+đúng, nên phép hoàn nguyên lộ ra và ăn mất phép cắt của `_deproject_rim`.
+
+**Luật:** chỉ giữ guard "đường cong suy biến" (`curve.size < 8`), không so sánh
+aspect để quyết định có cắt hay không. Hai đại lượng phải tách bạch: `curve` quyết
+định **hình dáng** thân, `span_rows` của cả silhouette quyết định **bề cao** H.
+
+---
+
+## R8. `u` phải theo phép chiếu của ảnh (sin φ), không theo góc φ hay theo x
+
+**Triệu chứng (bản đầu):** nửa sau của mô hình là một vệt màu dọc, có đường seam
+rõ ở đường biên silhouette; nhìn từ trên thấy một mảng phẳng hình "mũi thuyền".
+
+**Triệu chứng (bản sau, khi đã sửa thành hàm liên tục của φ):** mặt sau có hoa văn
+nhưng phần chính diện bị **kéo ngang** — vase-006: chùm hoa hướng dương thành một
+loạt vệt ngang, không còn nhận ra hình. Không có test nào đỏ, vì mọi cổng chỉ đo
+silhouette và độ biến thiên cột.
+
+**Nguyên nhân:** `glb._decal_uv`:
+
+```python
+back = front_frac + 0.5 * (1 - front_frac)
+u = np.where((z >= 0) | inner, front, back)   # mọi z<0 → cùng một u
+```
+
+và ở bản sau, hàm `u` liên tục nhưng **tuyến tính theo φ** — một phép chiếu trực
+giao thì không tuyến tính theo góc.
+
+**Luật:** mặt sau phải có **hoa văn thật**, và `u` phải **liên tục tại cả hai
+mép silhouette** chứ không chỉ một mép. Dùng hàm liên tục của góc quanh trục,
+nhưng phải khớp **phép chiếu trực giao** của ảnh — tức theo `sin`, không theo góc:
+
+```
+φ = atan2(x, z)
+u = ff·(0.5 + 0.5·sin φ)
+```
+
+Điểm ở góc φ có toạ độ màn hình `x = R·sin φ`, nên cột ảnh tương ứng đúng là
+`(sin φ + 1)/2`. Công thức sin là **một** biểu thức cho cả vòng nên liên tục
+sẵn: φ=−π/2→0, φ=0→0.5ff, φ=π/2→ff, φ=π→0.5ff, φ=3π/2→0 — mặt sau tự động là
+ảnh lật gương của dải trước, có hoa văn thật, và khớp `u` ở cả hai mép silhouette.
+
+Bốn công thức đã thử và đều SAI, ghi lại để không lặp:
+
+| công thức | hỏng ở đâu |
+| --- | --- |
+| `back = hằng số` | vệt dọc phẳng |
+| `back = ff·(1 − u_base)`, `u_base` theo **x** | nhảy 0.78 trên một tam giác ở mép trái |
+| `u = ff·(0.5 + φ/π)` rồi `clip(0, 0.985)` | cả nửa sau dồn vào một cột → mảng phẳng |
+| `u = ff·(0.5 + φ/π)` ghép hai nửa (liên tục nhưng **tuyến tính theo φ**) | hoa văn bị kéo ngang ở chính diện ~1.4×, dồn về hai mép |
+
+**Hệ quả cho test:** cả bốn lỗi trên đều **không** làm cổng nào đỏ — silhouette
+vẫn khớp, cột texture vẫn biến thiên theo độ cao. Đây là loại lỗi chỉ mắt người
+bắt được, nên sau bất kỳ thay đổi nào vào `_decal_uv` phải mở `compare_sheet.py`
+xem ảnh, nhất là một vật có hoa văn bất đối xứng (vase-006).
+
+Mặt trong (lòng cốc/bình) dùng `u` **hằng** = giữa dải miệng. Quét `u` theo
+`sin(φ)` ở đó biến các sọc dọc của dải miệng thành vệt nan hoa (vase-003), và
+lòng vật vốn không nhìn thấy trong ảnh nên không có dữ liệu để tái tạo hoa văn.
+
+---
+
+## R9. Tay quai: reach đo được phải được tôn trọng, nhưng tiết diện phải thuôn
+
+**Triệu chứng:** quai cốc là một ống tròn đều, trông như dây thép gắn vào thân;
+ảnh gốc quai dẹt, thuôn.
+
+**Nguyên nhân:** `mesh.build_handle_sweep` dùng `tube_base` không đổi × hệ số
+1.2, tiết diện tròn; `reach` bị kẹp trong `[1.12, 2.30]` bất kể đo được gì.
+
+**Luật:** tiết diện quai phải elip dẹt theo phương ngang (dày theo trục X, mỏng
+theo trục còn lại), thu nhỏ ở hai đầu gắn; `reach` lấy từ số đo (chỉ kẹp khi
+giá trị vô lý < 1.05 hoặc > 2.6).
+
+**Điểm mút của quai là BÁN KÍNH NGOÀI, không phải tâm ống.** `reach` đo từ trục
+tới **mép ngoài** của quai trong ảnh, nhưng `build_handle_sweep` đặt **tâm** ống
+tại `reach·R`. Với ống bán kính `tube_base`, mép ngoài bị đẩy ra `reach·R +
+tube_base` — mug-001 thành 1.675·R trong khi ảnh là 1.606·R, và vì quai là phần
+rộng nhất của cốc nên sai số tỉ lệ H/D của cả mô hình thành ~8% (đúng bằng ngưỡng
+fail), dù thân cốc đúng. Tâm ống phải là `max_radius·reach − tube_base`.
+
+---
+
+## R10. Test phải khẳng định hình học, không chỉ nhãn
+
+**Triệu chứng:** `golden24.py` xanh 24/24 trong khi đĩa có IoU 0.11 và quai cốc
+lơ lửng — bộ test không hề bắt được lỗi người dùng thấy.
+
+**Nguyên nhân:** test chỉ so `status`, `modelType`, `reason`.
+
+**Luật:** mọi thay đổi hình học phải được canh bằng `fidelity.py`:
+IoU ≥ 0.75 cho mọi ảnh `ok`, sai số aspect ≤ 8%, đĩa phải có H/D trong
+khoảng hợp lý, cốc có quai phải có quai trong mesh, texture không được có cột
+màu hằng ở mặt sau. Test chỉ so nhãn **không** được coi là bằng chứng pass.
+
+## R11. Mặt trong (lòng cốc/bình) phải lấy màu từ DẢI MIỆNG, không phải dải thân
+
+**Triệu chứng:** nhìn cốc từ trên, lòng cốc trắng hiện một mảng đen; bát/bình
+có lòng bị tối dù ảnh gốc lòng sáng.
+
+**Nguyên nhân:** `glb._decal_uv` phân loại mặt trong bằng pháp tuyến
+(`inward < -0.15`) rồi gán một dải `v` riêng, nhưng dải đó (`inner_low…high`)
+lại nằm trong vùng thân của texture → lòng cốc hút đúng mảng thân đen. Ngoài ra
+vành phẳng trên cùng (`normals[:,1] > 0.55`, `t > 0.85`) không được xếp vào
+"mặt trong", nên nó lấy hàng texture `v = 1.0` — hàng viền tối của ảnh — tạo
+một **vòng đen quanh miệng**.
+
+**Luật:** `build_lathe_texture` phải trả về **dải `v` của chính vùng miệng** mà
+`_opening_rows` đã phát hiện (`mouth_band`, toạ độ v), và `_decal_uv` dùng nó
+cho cả thành trong, đáy lòng, **và** vành phẳng trên cùng. Không đoán bằng hằng
+số như `0.90`: `rim_v` do `_texture_band` trả về là `1.0` (hàng trên cùng của
+ảnh) — đó là viền tối, không phải lòng.
+
+Đo: `fidelity.py` kiểm tra "miệng/lòng giữ màu thật của ảnh (Δ < 60)" bằng cách
+render nhìn từ trên và so trung vị màu lòng với ellipse lòng trong ảnh.
+
+**Ngưỡng phát hiện miệng phải co theo ĐỘ SÁNG của men.** `_opening_rows` đòi
+dải miệng sáng hơn men ít nhất `lift_min = 55` — con số đúng cho men tối, nhưng
+một cốc men trắng (`base ≈ [209,201,187]`) chỉ sáng hơn thân ~26, nên bị coi là
+"không có miệng" và `mouth_band = None`. Lòng khi đó rơi về dải `v` mặc định
+`0.90–0.96`, đúng chỗ có **đường viền vàng ở mép miệng** → nhìn từ trên thành
+một đĩa nâu (mug-004, Δ = 153, fail). Ngưỡng phải là
+`min(55, max(12, 0.10·mean(base)))`.
+
+**Một "cửa miệng" không thể cao quá ~45% mô hình.** vase-006 (men tối, hoa vàng)
+cho một run `15→822` = 79% chiều cao (nền trắng phía trên bình), run đó được nhận
+rồi **ghi đè toàn dải ảnh bằng màu trung vị** của nó — texture thành một cột vàng
+phẳng, hoa biến mất. Chặn trên `max_rows_frac=0.45` là đủ, không cần siết ngưỡng.
+
+---
+
+## R12. Phần texture ngoài dải ảnh không được là mảng phẳng màu men
+
+**Triệu chứng:** nhìn từ trên, miệng cốc có một **cung đen** chạy quanh nửa sau
+(mug-002), trong khi nửa trước cùng độ cao lại sáng.
+
+**Nguyên nhân:** `build_lathe_texture` lấp phần `out[:, photo_w:, :] = base`.
+Bevel/vành ở **mặt sau** lấy màu men phẳng, còn mặt trước cùng độ cao lấy màu
+miệng sáng → chênh màu theo góc, thấy thành cung.
+
+**Luật:** phần ngoài dải ảnh phải **biến thiên theo độ cao** giống dải ảnh. Nhân
+bản cột cuối của dải ảnh (cột đã fade về màu men ở thân và đã mang màu miệng ở
+vành) sang toàn bộ phần còn lại. Khi `u` mặt sau là ảnh lật gương của dải trước
+(R8) thì vùng này thực tế không còn được lấy mẫu — nhưng vẫn phải đúng, vì nó là
+lưới an toàn nếu công thức `u` thay đổi.
+
+---
+
+## R13. `count_objects` phải dùng CÙNG bộ tách vật với `split_objects`
+
+**Triệu chứng:** `split_objects` tách đúng (vase-005 → 2 vùng, plate-001 → 3)
+nhưng `count_objects` lại trả 1, và ngược lại vase-001 (một vật) trả 3.
+
+**Nguyên nhân:** hai bộ đếm độc lập. `count_objects` đếm đỉnh distance-transform
+với ngưỡng tự chọn; cùng một ảnh, đỉnh phụ trên thân/thành cho kết quả khác.
+
+**Luật:** một nguồn sự thật duy nhất — `count_objects = len(split_objects(mask))`
+(kẹp tối thiểu 1). Hai thuật toán khác nhau cho hai câu trả lời khác nhau là lỗi
+thiết kế, không phải lỗi ngưỡng.
+
+---
+
+## R14. Dải ảnh dùng cho texture là BỀ MẶT TRÒN XOAY, không phải cả bbox
+
+**Triệu chứng:** mặt sau cốc có quai hiện một **phiến xám phẳng** (mug-001), và
+53% texture là một màu nền duy nhất. Sửa một chỗ thì phiến xám biến mất nhưng
+lại xuất hiện dải vàng/nâu khác.
+
+**Nguyên nhân:** `build_texture` crop ảnh theo **bounding box của mask**. Với cốc
+có quai, bbox rộng hơn thân ~24% (mug-001: bbox 166px, thân 127px). Quai và nền
+giữa quai–thân nằm ngay trong dải, nên:
+
+1. `u` của thân bị **nén** vào 78% bề rộng dải;
+2. 534/1024 hàng texture là màu nền phẳng → mọi mặt rơi vào đó thành mảng xám.
+
+**Luật:** dải ảnh phải là **đoạn thân quanh trục xoay**, đo từ chính silhouette:
+tâm `axisX`, nửa rộng `maxRowRadius`. Hai giá trị này phải truyền vào dưới dạng
+**TỈ LỆ theo bề rộng ảnh** (`body_center`, `body_half`), không phải pixel:
+
+```python
+body_center = axisX / mask_w
+body_half   = maxRowRadius * 1.02 / mask_w
+```
+
+`axisX` bên `silhouette` đo trên mask 256px còn ảnh gốc 750px. Trộn hai đơn vị
+này từng làm dải bị cắt lệch hẳn sang một bên (texture gần như toàn màu nền,
+`motifShare` 0.07). Trước khi crop phải in `motifShare` và kiểm tra ảnh texture
+bằng mắt — một texture 75% màu phẳng là dấu hiệu crop sai, không phải "men trơn".
+
+**Kéo theo:** hệ số `fade` của `build_lathe_texture` phải là `0.0`. Bản cũ fade
+14% mỗi bên = 28% dải ảnh bị thay bằng màu men phẳng. Từ R8 (`u` liên tục chạm
+đúng `ff` ở hai mép silhouette) cả dải đều là bề mặt nhìn thấy, nên fade không
+còn lý do tồn tại — và nó chính là thứ biến quai cốc thành phiến xám (quai là vật
+không tròn xoay, `u` trải theo x nên rơi đúng vào vùng bị fade).
+
+---
+
+## R15. Một họ dáng = một module; số dùng chung chỉ một nguồn
+
+**Bất biến:** hình học riêng của họ nào nằm trong `services/vision/app/families/<họ>.py`;
+số dùng chung nằm duy nhất ở `shape_specs.py`; `archetype.PROFILE_TARGETS` và
+`PROFILE_META` phải **suy ra** từ đó, không khai báo lại.
+
+**Kiểm:** `grep -c "PROFILE_TARGETS = {" services/vision/app/archetype.py` → phải là
+1 lần khai báo dạng comprehension; không có dict literal thứ hai chứa cùng các khoá
+(`height`, `radius`, `height_mm`).
+
+**Lý do:** bản trước có hai bảng song song; sửa một bên thì bên kia giữ số cũ, nên
+chỉnh đĩa lá làm lệch đĩa sóng.
+
+---
+
+## R16. Đĩa phẳng: bán kính theo góc phải lấy từ đường viền ĐO ĐƯỢC
+
+**Bất biến:** với mọi đĩa, `shapeSource["rim"] == "outline"` và
+`abs(mesh_radius(θ) - photo_radius(θ)) ≤ 0.02` tại mọi θ (trung bình).
+
+**Kiểm:** `scripts/outline_check.py` — sai số trung bình ≤ 0.02. Đo được: 0.000–0.008
+trên 6 đĩa.
+
+**Lý do:** dựng từ 4 hài FFT với biên độ kẹp `0.08` thì đĩa vuông/sóng/lá đều ra tròn.
+
+---
+
+## R17. Độ sâu đĩa từ một ảnh: chưa có phép đo, không được bịa
+
+**Bất biến:** độ sâu lòng đĩa (`depth_ratio`) là **hằng số theo họ** trong
+`families/base.py`; kết quả phải mang `shapeSource["section"] == "reference"`.
+Không được suy độ sâu từ silhouette.
+
+**Chứng minh hình học** (thuần, không qua detector): đĩa vành bán kính R, lòng sâu d,
+camera góc nâng e, `y_screen = Y·cos e − Z·sin e`:
+
+```
+vành xa:  Y=0, Z=−R  →  y = +R·sin e
+vành gần: Y=0, Z=+R  →  y = −R·sin e
+chiều cao silhouette = 2R·sin e        (không chứa d)
+```
+
+Kiểm với d ∈ {0.05, 0.15, 0.30, 0.50} × e ∈ {30°, 60°, 80°}: đều đúng `2R·sin e`.
+Một phương trình, hai ẩn ⇒ silhouette ngoài không mang thông tin độ sâu.
+
+**Điều KHÔNG được làm:** ghi "không đo được" rồi coi là xong. Bốn nguồn có thể mở
+bài toán này: (1) ảnh thứ hai → tam giác hoá; (2) bóng đổ/phản xạ; (3) detector
+đường bao LÒNG đĩa thật (không phải Canny mép — đã thử và bắt nhầm vệt men);
+(4) người dùng khai độ sâu.
+
+---
+
+## R18. Nhãn thư viện thắng phỏng đoán; thiếu nhãn thì hỏi, không đoán
+
+**Bất biến:** khi `modelTypeHint` hợp lệ, `result["modelType"] == modelTypeHint`.
+Khi không có nhãn, kết quả phỏng đoán phải mang `confidence == "low"`; giao diện
+không được dựng 3D mà phải hỏi người dùng chọn loại.
+
+**Kiểm:** `test_vision.py::test_pile_photo_with_hint_builds_reference_form` (hint
+thắng) + e2e `photo-objects.spec.js` (không nhãn ⇒ hiện "Đây là loại gốm nào?").
+
+**Đo được:** xoay ảnh plate-001 đi 45°/90°, cùng một đĩa lá ra `bowl`→`vase`→`vase`
+(heightRatio 0.565→1.437→1.697). plate-005 (đĩa tròn từ trên) 0.467 so với vase-002
+(bình tròn từ trên) 0.473 — lệch 0.006. Không có đặc trưng bất biến xoay nào tách nổi.
+
+---
+
+## R19. Ép mặt bằng chỉ khi ảnh có ĐÚNG MỘT vật
+
+**Bất biến:** `plan_view` (dùng outline mặt bằng) chỉ bật khi
+`len(split_objects(mask)) <= 1`, hoặc khi đã tách được một vật rời.
+
+**Kiểm:** `fidelity.py` — ảnh 3 đĩa rời phải không bị dựng thành một đĩa khổng lồ.
+Đo được: ép mặt bằng cho cả ảnh plate-001 từng cho IoU **0.143**.
+
+---
+
+## R20. Vùng cắt đem dựng phải bao sát vật: `pad = 0`
+
+**Bất biến:** `boxToCrop(box)` mặc định `pad = 0`. Đệm chỉ dùng khi hiển thị.
+
+**Kiểm:** e2e `photo-objects.spec.js` — request dựng mang `crop` bằng đúng box.
+Đo được: cùng một box, cắt sát → `partial/plate-leaf/plate`; nới 4% → `ok/None/vase`.
+
+---
+
+## R21. Field mới của vision phải đi đủ ba tầng
+
+**Bất biến:** field mà vision trả (`services/vision/app/main.py`) phải có mặt ở
+`API/visionClient.js`; nếu FE đọc thì phải có ở `FE/src/utils/visionApi.js`.
+
+**Kiểm:** gọi **qua proxy** (`http://localhost:8000/api/ai/...`) rồi in field đó ra.
+Gọi thẳng vision sẽ không thấy lỗi (đã mất `family`/`planOutline` đúng kiểu này).
+
+**Kèm:** dùng state trong JSX mà quên destructure `useDesign()` là `ReferenceError`
+lúc render, `vite build` không bắt. Kiểm bằng e2e của chính màn hình đó.
+
+---
+
+## R22. Cổng đo phải gọi ĐÚNG tham số sản phẩm gọi
+
+**Bất biến:** mọi script cổng phải gọi `_process` với cùng `modelTypeHint` và
+`options` như FE (`DesignContext` gửi `autoIsolate: true`).
+
+**Kiểm:** **làm đỏ được.** Quy trình bắt buộc mỗi lần thêm cổng: phá cố ý một dòng
+→ cổng phải đỏ → khôi phục → cổng xanh. Ghi lại dòng đã phá.
+
+**Lý do:** `fidelity.py` từng gọi `_process(raw, "pottery-"+name)` không hint,
+không `autoIsolate`. Ảnh chồng bát bị `rejected` ngay trong cổng nên cổng không có
+gì để chấm, trong khi sản phẩm dựng ra H/D 2.647. Cổng xanh, sản phẩm hỏng.
+
+---
+
+## R23. Góc nâng tin được ≤ 45°; vượt là silhouette KHÔNG phải một vật
+
+**Bất biến:** `estimate_view_elevation` trả `None` khi góc > `MAX_TRUSTED_ELEVATION_DEG`
+(45°). Khi `None`, dựng thẳng từ silhouette, không bù `1/cos(e)`.
+
+**Kiểm:** `fidelity.py` cổng "tỉ lệ 3D nằm trong dải gốm thật".
+
+**Đo được:** ảnh sản phẩm gốm thật ở 0–40°. bowl-003 đo ra 77.3° → `1/cos = 4.55`
+→ H/D **2.647** (bát thật 0.49). bowl-001 48.6° → phồng 1.64x.
+
+---
+
+## R24. Tách vật chỉ hợp lệ khi MỌI vùng đều là một vật
+
+**Bất biến:** `_isolate_object` chỉ trả vùng khi
+`all(analyze_geometry(reg)["status"] == "ok")`. Ngược lại trả `rejected/group`.
+
+**Kiểm:** `fidelity.py` + e2e `photo-objects.spec.js` (`selectable` phải `false`
+cho ảnh chồng vật).
+
+**Đo được:**
+
+| ảnh | các vùng | nghĩa |
+|---|---|---|
+| plate-001 | `ok ok ok` | 3 đĩa rời → tách đúng |
+| bowl-001/003 | `rejected(group) ok` | vùng "ok" vẫn là MẢNH của chồng |
+
+Một mảnh của chồng không có góc nâng xác định — chính là nguồn của H/D 2.647.
+
+---
+
+## R25. Ảnh chồng vật + có nhãn ⇒ dựng DÁNG MẪU, nhãn `reference`
+
+**Bất biến:** `pile`/`group` + `modelTypeHint` hợp lệ ⇒
+`status == "partial"`, `shapeSource == {"rim": "none", "section": "reference"}`,
+`metrics["fromPile"] is True`, và **không** dùng bất kỳ phép đo nào từ silhouette mảnh.
+Không có nhãn ⇒ vẫn `rejected`.
+
+**Kiểm:** `test_pile_photo_with_hint_builds_reference_form` (có assert H/D trong dải
+loại) + `test_pile_photo_without_hint_still_rejected` + `fidelity.py` cổng
+"không ảnh nào có nhãn mà không dựng được".
+
+**Lý do:** người dùng upload ảnh một bộ bát và không có đường nào đi tiếp — giao diện
+bảo "chụp riêng một chiếc" nhưng không có nút. Đo được: dựng mảnh chồng cho
+H/D 1.006 (bowl-001) và 2.647 (bowl-003); dáng mẫu cho 0.429.
+
+---
+
+## R26. Bốn phép so, dùng đúng cái cho đúng câu hỏi
+
+| câu hỏi | phép đo | dùng ở |
+|---|---|---|
+| hình khớp ảnh ở góc chụp? | IoU sau chiếu ở `viewElevationDeg` | `fidelity.py` |
+| tỉ lệ 3D có hợp lý vật lý? | mesh H/D trong dải loại | `fidelity.py`, e2e |
+| thân có bám đường bao ảnh? | sai số profile r(t) theo cao độ, 21 mốc | `fidelity.py` (dáng đứng) |
+| silhouette từng hàng khớp ảnh? | chiếu mesh ở góc nâng rồi so bề rộng hàng, 21 mốc | `fidelity.py` (dáng đứng) |
+
+**Bẫy đã mắc (ghi lại để không lặp):**
+1. So **mesh H/D với bbox ảnh** cho ảnh có quai (mug-001): bbox gồm quai 166px, thân
+   127px → lệch 31% trông như lỗi dựng nhưng là lỗi phép so. Dùng `profile.maxR`.
+2. Xoay mesh rồi đưa cho hàm chiếu phẳng → ra "hình nón" không có thật.
+3. Chấm IoU sau khi chuẩn hoá bbox từng bên → mô hình cao gấp đôi vẫn "khớp".
+4. Dùng profile theo HÀNG cho đĩa nhìn nghiêng → lệch 0.19 dù hình khớp.
+5. So **bán kính 3D theo cao độ** với **bề rộng hàng ảnh** cho câu hỏi "vành loe" →
+   lệch 0.076 trên vase-001 nên bị nghi mesh hỏng, nhưng khi chiếu mesh ở đúng góc
+   nâng (14.3°) rồi so hàng thì lệch 0.037, IoU 0.920. Đó là hai đại lượng khác
+   bản chất — phải chiếu trước khi so. Mục "vành loe còn mở" trước đây là kết luận
+   sai từ phép so thiếu phép chiếu.
+
+**Bằng chứng số cho cổng silhouette từng hàng (14 ảnh dáng đứng):** sai số 0.020–
+0.118 (tệ nhất mug-003 0.118); vase-001 0.037, vase-003 0.025, vase-006 0.045;
+IoU vase-001/003/006 = 0.920/0.915/0.905. Đã chứng minh cổng đỏ được: phá
+`curve = curve.max()` (thân thành ống) → 6 cổng đỏ, trong đó cổng này báo 0.207–
+0.233.
+
+---
+
+## R27. Dáng mẫu đứng phải map texture theo thân, không planar-top
+
+**Bất biến:** với ảnh chồng vật (`fromPile`), dáng mẫu của `bowl`/`mug`/`vase` có
+`uvMode == "lathe-decal"`; chỉ dáng mẫu `plate` (có `footprint`) mới `"planar-top"`.
+`status == "partial"` không đồng nghĩa "nhìn từ trên".
+
+**Kiểm:** `test_pile_reference_form_uses_lathe_texture_not_planar_top` +
+`test_pile_plate_reference_stays_planar` + `fidelity.py` cổng "dáng mẫu đứng map
+texture theo thân".
+
+**Lý do:** `main._process` chọn `planar = (status == "partial")`, và nhánh dáng mẫu
+trả `partial`, nên bát đứng bị UV chiếu phẳng từ trên (u=x, v=z) → hoa văn lộn
+ngược, hoa ở đáy thay vì miệng. Đã chứng minh cổng đỏ được: bỏ điều kiện
+`footprint is not None` → cổng đỏ cả 4 ảnh bowl-001/003/006, vase-005.

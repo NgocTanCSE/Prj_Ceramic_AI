@@ -366,3 +366,6 @@ mock_data/
 test-results/
 playwright-report/
 playwright/.cache/
+
+# Vite dependency optimizer cache
+.vite/

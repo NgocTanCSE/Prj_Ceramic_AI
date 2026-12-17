@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
+import React, { createContext, useContext, useState, useMemo, useCallback, useRef } from 'react';
 import { GLAZE_LIST, DEFAULT_GLAZE } from '../data/glazes';
 import { PATTERNS } from '../data/patterns';
 import { photoToModel, absoluteModelUrl } from '../utils/visionApi.js';
@@ -36,6 +36,35 @@ export function DesignProvider({ children }) {
   const [customText, setCustomText] = useState('');
   const [customLathePoints, setCustomLathePoints] = useState(null);
   const [customGlbUrl, setCustomGlbUrl] = useState(null);
+  // S4: người dùng đã CHỦ ĐỘNG chọn men hay chưa. false = giữ men thật của ảnh
+  // (bảo toàn fidelity 2D→3D); true = tô lại texture ảnh theo màu men đã chọn.
+  const [glazeOverride, setGlazeOverrideState] = useState(false);
+  // Men GỐC trước khi người dùng ghi đè. Nút "Men thật từ ảnh gốc" phải thật sự
+  // trả lại màu này, không chỉ tắt cờ: với phôi THAM SỐ (không có GLB) cờ
+  // `glazeOverride` không có tác dụng gì, nên tắt cờ mà không khôi phục màu thì
+  // bấm nút không đổi một pixel nào (test đo được Δ 97 còn nguyên).
+  const preOverrideGlazeRef = useRef(null);
+  // Gọi TRƯỚC khi đổi men lần đầu để giữ lại men gốc cho nút "Men thật từ ảnh gốc".
+  const rememberGlazeForRevert = useCallback((snapshot) => {
+    if (!preOverrideGlazeRef.current && snapshot) {
+      preOverrideGlazeRef.current = snapshot;
+    }
+  }, []);
+  const setGlazeOverride = useCallback((value) => {
+    if (!value) {
+      const snap = preOverrideGlazeRef.current;
+      if (snap) {
+        setGlazeColor(snap.color);
+        setGlazeName(snap.name);
+        setGlazeRoughness(snap.roughness);
+        preOverrideGlazeRef.current = null;
+      }
+    }
+    setGlazeOverrideState(!!value);
+  }, []);
+  // Góc nâng camera đo từ chính ảnh tiêu bản (vision trả về, độ). null = dùng
+  // góc mặc định theo dáng.
+  const [photoViewElevationDeg, setPhotoViewElevationDeg] = useState(null);
 
   // ── Trạng thái AI phân tích & bóc tách tiêu bản thực tế ──
   const [isAiDeconstructing, setIsAiDeconstructing] = useState(false);
@@ -176,6 +205,7 @@ export function DesignProvider({ children }) {
     // Reset phôi 3D cũ & xóa chữ khắc tùy chỉnh
     setCustomGlbUrl(null);
     setCustomLathePoints(null);
+    setPhotoViewElevationDeg(null);
     setPattern('none');
     setPatternImage(null);
     setCustomText('');
@@ -200,9 +230,16 @@ export function DesignProvider({ children }) {
           setCustomLathePoints(model.lathePoints);
         }
         if (model.modelType) setModelType(model.modelType);
+        if (Number.isFinite(model.viewElevationDeg)) {
+          setPhotoViewElevationDeg(model.viewElevationDeg);
+        }
         setAiAnalysisResult({
           status: model.status,
           shapeSource: model.shapeSource,
+          // Họ dáng đo được (plate-leaf/plate-square/...). Hiển thị cho người
+          // dùng biết vision đã nhận ra loại nào, thay vì im lặng.
+          family: model.family || null,
+          viewElevationDeg: model.viewElevationDeg ?? null,
           modulation: model.modulation,
           dimensions: model.dimensions,
           volumeMl: model.volumeMl,
@@ -254,6 +291,11 @@ export function DesignProvider({ children }) {
       setCustomLathePoints,
       customGlbUrl,
       setCustomGlbUrl,
+      glazeOverride,
+      setGlazeOverride,
+      rememberGlazeForRevert,
+      photoViewElevationDeg,
+      setPhotoViewElevationDeg,
       customShapes,
       setCustomShapes,
       addCustomShape,
@@ -274,7 +316,8 @@ export function DesignProvider({ children }) {
       modelType, selectedProduct, selectProductForDesign, isAiDeconstructing, aiAnalysisResult,
       defaultPattern, defaultPatternImage, resetPatternToDefault,
       glazeColor, glazeName, glazeRoughness,
-      pattern, patternImage, patternTransform, customText, textTransform, customLathePoints, customGlbUrl, customShapes, addCustomShape,
+      pattern, patternImage, patternTransform, customText, textTransform, customLathePoints, customGlbUrl, photoViewElevationDeg, customShapes, addCustomShape,
+      glazeOverride, setGlazeOverride, rememberGlazeForRevert,
       interactionMode, activeElement, setGlazeById, setPatternById, resetDesign, activeDesign, currentPrice, basePrice,
     ]
   );

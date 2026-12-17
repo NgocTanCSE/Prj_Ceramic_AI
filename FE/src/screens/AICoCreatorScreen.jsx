@@ -7,7 +7,7 @@ import CeramicCanvas3D from '../components/CeramicCanvas3D';
 import { generateOrthographicViews, generateOrthographicViewsFromObject } from '../utils/orthographicRenderer';
 import { preloadImage } from '../utils/ceramicTextureGenerator';
 import { parsePromptToConcept, paramsToLathePoints } from '../utils/aiPromptParser';
-import { absoluteModelUrl } from '../utils/visionApi.js';
+import { absoluteModelUrl, listObjects, boxToCrop } from '../utils/visionApi.js';
 import { sketchPatternImage } from '../utils/patternSketcher.js';
 import { downloadCeramicPackage } from '../utils/ceramicExporter.js';
 import { describeProfileDimensions, PROFILE_META } from '../utils/ceramicProfile.js';
@@ -28,6 +28,15 @@ export default function AICoCreatorScreen({
   // Ảnh người dùng tải lên, kèm khung đánh dấu một vật để cắt trước khi dựng 3D.
   // aspect = tỉ lệ ảnh gốc để khung khoanh khớp đúng toạ độ khi ảnh không vuông.
   const [uploadCrop, setUploadCrop] = useState(null); // { dataUrl, promptText, aspect, box: {x0,y0,x1,y1} }
+  // Vật đã đếm được trong ảnh (bước "đếm → tách → phân loại"). Mỗi phần tử có
+  // `box` (0..1) và `modelType`/`family` do vision đo, để người dùng chọn đúng
+  // chiếc cần dựng thay vì phải tự khoanh bằng tay.
+  const [detectedObjects, setDetectedObjects] = useState(null); // { count, objects, dataUrl, promptText, aspect }
+  const [isDetecting, setIsDetecting] = useState(false);
+  // Loại dáng của vật đang dựng. `null` = chưa biết: vision chỉ đoán được từ
+  // silhouette (xem rule.md R17 — đo hình học không tách nổi đĩa nhìn từ trên và
+  // bình nhìn ngang). Khi chưa biết thì BẮT BUỘC hỏi người dùng, không tự dựng.
+  const [shapeType, setShapeType] = useState(null);
   const cropBoxRef = useRef(null);
   const cropDragRef = useRef(null);
 
@@ -41,6 +50,7 @@ export default function AICoCreatorScreen({
     setCustomText,
     setCustomLathePoints,
     setCustomGlbUrl,
+    setAiAnalysisResult,
     selectedProduct,
     setSelectedProduct,
     currentPrice,
@@ -215,19 +225,53 @@ try {
     }
   };
 
-  // Ảnh tải lên → mở khung đánh dấu một vật → cắt → dựng 3D.
+  // Ảnh tải lên → ĐẾM vật → nếu 1 vật dựng luôn, nếu nhiều vật cho chọn.
   const handleUploadSketch = async (file) => {
     if (!file) return;
     setError(null);
     try {
       const reader = new FileReader();
-      reader.onload = () => {
+      reader.onload = async () => {
         setStage2D(null);
-        setUploadCrop({
-          dataUrl: reader.result,
-          promptText: prompt.trim() || file.name.replace(/\.[^/.]+$/, ''),
-          box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 },
-        });
+        const dataUrl = reader.result;
+        const promptText = prompt.trim() || file.name.replace(/\.[^/.]+$/, '');
+        // Hỏi vision CÓ MẤY vật trước khi mở khung khoanh. Trước đây mọi ảnh đều
+        // mở khung khoanh tay, nên ảnh một vật bắt người dùng làm thêm một bước
+        // vô nghĩa, còn ảnh nhiều vật thì không nói được có mấy chiếc.
+        setIsDetecting(true);
+        let detected = null;
+        try {
+          detected = await listObjects(dataUrl, { options: { autoIsolate: true } });
+        } catch (_) {
+          detected = null;
+        } finally {
+          setIsDetecting(false);
+        }
+
+        const objects = detected?.objects || [];
+        // Vision tắt (count === null) → giữ đúng luồng cũ: mở khung khoanh tay.
+        if (!detected || detected.count === null) {
+          setUploadCrop({ dataUrl, promptText, box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 } });
+          return;
+        }
+        if (objects.length > 1) {
+          // Nhiều vật: cho người dùng bấm chọn TỪNG chiếc. Không tự chọn hộ —
+          // mỗi chiếc có thể là loại khác nhau (bộ đĩa lá + đĩa sóng).
+          setDetectedObjects({ count: objects.length, objects, dataUrl, promptText });
+          return;
+        }
+        // 0 hoặc 1 vật: một vật thì chọn sẵn khung của nó (không cần khoanh tay).
+        const auto = objects[0]?.box ? boxToCrop(objects[0].box) : null;
+        const box = auto
+          ? { x0: auto[0], y0: auto[1], x1: auto[2], y1: auto[3] }
+          : { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 };
+        // Chỉ nhận loại do vision đo khi nó đến từ THƯ VIỆN (confidence
+        // 'metadata'). Phỏng đoán 'low' chỉ đúng ~với dáng đứng thon; nó KHÔNG
+        // phân biệt được đĩa nằm trên bàn với bình chụp từ trên (R17), nên dùng
+        // nó để dựng là đoán liều — phải hỏi người dùng.
+        const hint = objects[0]?.confidence === 'metadata' ? objects[0].modelType : null;
+        setShapeType(hint || null);
+        setUploadCrop({ dataUrl, promptText, box });
       };
       reader.onerror = () => {
         setError('Không đọc được tệp ảnh. Vui lòng thử lại.');
@@ -290,17 +334,16 @@ try {
   const resetCrop = () =>
     setUploadCrop((c) => (c ? { ...c, box: { x0: 0.06, y0: 0.06, x1: 0.94, y1: 0.94 } } : c));
 
-  const handleBuildFromCrop = async () => {
-    if (!uploadCrop) return;
-    const { box } = uploadCrop;
+  // Dựng 3D từ một vùng ảnh + loại đã biết. Tách riêng để cả luồng "khoanh tay"
+  // và luồng "bấm chọn vật" dùng chung, không phải gọi handler đọc state cũ.
+  const buildRegion = async ({ dataUrl, promptText, box, type }) => {
     const coversAll = box.x1 - box.x0 > 0.96 && box.y1 - box.y0 > 0.96;
     const crop = coversAll ? null : [box.x0, box.y0, box.x1, box.y1];
-    const current = uploadCrop;
     setIsLoading(true);
     setLoadingMessage('Đang cắt vùng đã chọn & dựng 3D...');
     setError(null);
     try {
-      await handleSpecimenFallback(current.dataUrl, current.promptText, null, crop);
+      await handleSpecimenFallback(dataUrl, promptText, null, crop, type || null);
       setUploadCrop(null);
     } catch (fbErr) {
       console.warn('Specimen fallback failed:', fbErr);
@@ -312,7 +355,65 @@ try {
     }
   };
 
-  const handleSpecimenFallback = async (imageBase64, promptText, file, crop = null) => {
+  const handleBuildFromCrop = () => {
+    if (!uploadCrop) return;
+    return buildRegion({
+      dataUrl: uploadCrop.dataUrl,
+      promptText: uploadCrop.promptText,
+      box: uploadCrop.box,
+      type: shapeType,
+    });
+  };
+
+  // Ảnh chồng vật: không tách được một chiếc, nhưng vẫn phải có đường đi tiếp.
+  // Dựng DÁNG MẪU của loại người dùng chọn, gửi nguyên ảnh + hint. Backend trả
+  // `section: "reference"` + `fromPile`, nên giao diện sẽ hiện nhãn "DÁNG MẪU".
+  const handleBuildPileReference = async (type) => {
+    const current = detectedObjects;
+    if (!current || !type) return;
+    setDetectedObjects(null);
+    setShapeType(type);
+    setIsLoading(true);
+    setLoadingMessage('Đang dựng dáng mẫu...');
+    setError(null);
+    try {
+      await handleSpecimenFallback(current.dataUrl, current.promptText, null, null, type);
+    } catch (fbErr) {
+      console.warn('Specimen fallback failed:', fbErr);
+      const userMsg = 'Dựng dáng mẫu thất bại. Vui lòng thử lại.';
+      setError(userMsg);
+      showToast(userMsg, 'error');
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // Bấm một vật đã đếm được → dựng đúng chiếc đó, với loại của chính nó.
+  const handlePickDetectedObject = (object) => {
+    const current = detectedObjects;
+    if (!current || !object) return;
+    // Vật nào cũng có thể là loại khác nhau, nên loại phải xét THEO TỪNG VẬT.
+    // Chỉ 'metadata' (từ thư viện) mới đáng tin để dựng thẳng; còn lại mở bước
+    // hỏi loại cho đúng chiếc đó (R17: silhouette không tách nổi đĩa với bình).
+    const reliable = object.confidence === 'metadata' ? object.modelType : null;
+    const crop = boxToCrop(object.box);
+    const box = { x0: crop[0], y0: crop[1], x1: crop[2], y1: crop[3] };
+    setShapeType(reliable);
+    setDetectedObjects(null);
+    if (reliable) {
+      // Đã biết chắc loại: dựng luôn, không bắt người dùng bấm thêm.
+      return buildRegion({
+        dataUrl: current.dataUrl,
+        promptText: current.promptText,
+        box,
+        type: reliable,
+      });
+    }
+    setUploadCrop({ dataUrl: current.dataUrl, promptText: current.promptText, box });
+    return undefined;
+  };
+
+  const handleSpecimenFallback = async (imageBase64, promptText, file, crop = null, modelTypeHint = null) => {
     // Gửi CHÍNH ẢNH lên Cloudflare Vision để model thực sự "nhìn" tiêu bản và
     // trả về dáng + men + họa tiết. Trước đây luồng này gọi prompt-to-3d (chỉ có
     // chữ), nên AI chưa bao giờ thấy ảnh — mọi thứ suy ra từ keyword.
@@ -323,7 +424,14 @@ try {
       const res = await fetch(`${aiApiBase}/api/ai/image-to-3d`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ imageBase64, prompt: promptText, crop: crop || null }),
+        body: JSON.stringify({
+          imageBase64,
+          prompt: promptText,
+          crop: crop || null,
+          // Loại của CHÍNH vật được chọn (vision đo trên vùng đó), chứ không phải
+          // đoán từ mô tả. Nhờ vậy bộ đĩa lá không bị dựng theo dáng bình.
+          modelTypeHint: modelTypeHint || null,
+        }),
         signal: controller.signal,
       });
       clearTimeout(timeoutId);
@@ -461,6 +569,14 @@ try {
     setConceptResult({
       title: aiConcept?.title || promptText || 'Tiêu Bản Gốm Sứ',
       modelType: inferredModelType,
+      // Họ dáng đo được từ đường viền mặt bằng (plate-leaf/plate-square/...).
+      // Giữ lại để Xưởng 3D hiển thị đúng loại đã dựng thay vì chỉ "PLATE".
+      family: visionModel?.family || null,
+      // Nhãn nguồn hình dáng. `section === 'reference'` nghĩa là THÂN lấy từ dáng
+      // mẫu, không đo từ ảnh (ảnh chồng vật). Không mang cờ này sang thì giao
+      // diện trình bày dáng mẫu như dáng đo được — đúng lỗi rule gốc cấm.
+      shapeSource: visionModel?.shapeSource || null,
+      fromPile: visionModel?.metrics?.fromPile === true,
       lathePoints: cleanLathePoints,
       customGeometry: cleanCustomGeometry,
       glbFileUrl: modelGlbUrl,
@@ -533,6 +649,11 @@ try {
     if (conceptResult.glbFileUrl && setCustomGlbUrl) {
       setCustomGlbUrl(conceptResult.glbFileUrl);
     }
+    // Chuyển họ dáng sang Xưởng 3D để huy hiệu hiển thị đúng loại đã dựng
+    // (plate-leaf thay vì chỉ "plate").
+    if (setAiAnalysisResult) {
+      setAiAnalysisResult({ family: conceptResult.family || null, status: 'partial' });
+    }
     if (conceptResult.modelType) setModelType(conceptResult.modelType);
     if (finalLathePoints) {
       setCustomLathePoints(finalLathePoints);
@@ -603,6 +724,123 @@ try {
 
           </div>
 
+          {/* ẢNH TẢI LÊN: ĐẾM VẬT → người dùng chọn đúng chiếc cần dựng.
+              Chỉ hiện khi vision đếm được >1 vật. Mỗi ô bấm được thể hiện đúng
+              vùng ảnh của vật đó nên người dùng thấy mình đang chọn chiếc nào. */}
+          {detectedObjects && !isLoading && (
+            <div className="w-full max-w-md bg-ceramic-paper rounded-3xl border border-ceramic-border p-5 shadow-card space-y-4 animate-scale-in">
+              <div className="flex items-center justify-between">
+                <span className="font-mono text-xs font-semibold text-ceramic-terracotta bg-ceramic-cream px-3 py-1 rounded-full border border-ceramic-border">
+                  BƯỚC 1: CHỌN MỘT VẬT ({detectedObjects.count} vật)
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setDetectedObjects(null);
+                    setShapeType(null);
+                  }}
+                  className="text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono"
+                >
+                  ✕ Đổi ảnh
+                </button>
+              </div>
+
+              <div className="grid grid-cols-3 gap-2">
+                {detectedObjects.objects.map((object) => {
+                  const crop = boxToCrop(object.box, 0.01);
+                  const [x0 = 0, y0 = 0, x1 = 1, y1 = 1] = crop || [];
+                  const w = Math.max(0.01, x1 - x0);
+                  const h = Math.max(0.01, y1 - y0);
+                  const typeLabel = object.confidence === 'metadata'
+                    ? (object.modelType === 'plate'
+                      ? (object.family || 'plate')
+                      : object.modelType)
+                    // Không có nhãn thư viện thì vision chỉ ĐOÁN từ silhouette.
+                    // Đoán đó không đáng tin (R17: xoay ảnh 45° là đĩa lá thành
+                    // "bình"), nên không được in ra như sự thật — để người dùng
+                    // chọn loại sau khi bấm.
+                    : 'chọn loại';
+                  // Vùng nằm trong một CHỒNG không phải một chiếc nguyên vẹn: dựng
+                  // nó ra sẽ méo tỉ lệ (bát 1.05 thay vì 0.49). Vẫn hiện để người
+                  // dùng biết vision thấy gì, nhưng bấm vào thì giải thích chứ
+                  // không dựng — im lặng bỏ qua sẽ khó hiểu hơn.
+                  const selectable = object.selectable !== false;
+                  return (
+                    <button
+                      key={object.index}
+                      type="button"
+                      onClick={() => (selectable
+                        ? handlePickDetectedObject(object)
+                        : showToast(
+                          'Vùng này nằm trong chồng vật nên chưa tách được một chiếc nguyên vẹn. Bạn chụp riêng một chiếc giúp mình nhé!',
+                          'error',
+                        ))}
+                      aria-label={selectable
+                        ? `Dựng chiếc ${object.index + 1} (${typeLabel})`
+                        : `Vùng ${object.index + 1} chưa tách được (trong chồng vật)`}
+                      className={`group relative rounded-xl overflow-hidden border bg-ceramic-paper shadow-paper transition-all cursor-pointer ${
+                        selectable
+                          ? 'border-ceramic-border hover:border-ceramic-terracotta'
+                          : 'border-ceramic-border/60 opacity-45 hover:opacity-70'
+                      }`}
+                    >
+                      <div className="relative w-full aspect-square overflow-hidden bg-ceramic-cream">
+                        <img
+                          src={detectedObjects.dataUrl}
+                          alt={`Vật ${object.index + 1}`}
+                          draggable={false}
+                          className="absolute max-w-none"
+                          style={{
+                            width: `${100 / w}%`,
+                            height: `${100 / h}%`,
+                            left: `${(-x0 / w) * 100}%`,
+                            top: `${(-y0 / h) * 100}%`,
+                          }}
+                        />
+                      </div>
+                      <div className="px-1.5 py-1 text-[9px] font-mono text-ceramic-slate border-t border-ceramic-border/60 truncate group-hover:text-ceramic-terracotta">
+                        {selectable ? `${object.index + 1}. ${typeLabel}` : `${object.index + 1}. chưa tách được`}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+
+              <p className="text-sm font-body text-ceramic-slate text-center px-2">
+                {detectedObjects.objects.every((o) => o.selectable !== false)
+                  ? `Ảnh có ${detectedObjects.count} vật rời. Bấm đúng chiếc cần dựng — mỗi chiếc được dựng theo loại riêng của nó.`
+                  : `Ảnh có ${detectedObjects.count} vùng xếp chồng nên chưa tách được một chiếc nguyên vẹn. Bạn vẫn dựng được DÁNG MẪU bên dưới, hoặc chụp riêng một chiếc để có dáng đúng ảnh.`}
+              </p>
+
+              {/* Đường lui khi ảnh chồng vật: không thể tách một chiếc, nhưng KHÔNG
+                  được để người dùng bế tắc. Dựng dáng mẫu đúng loại — và nói rõ đó
+                  là dáng mẫu. Trước đây panel chỉ bảo "chụp riêng giúp mình" mà
+                  không có nút nào, upload lại cũng ra đúng thông báo đó. */}
+              {detectedObjects.objects.every((o) => o.selectable === false) && (
+                <div className="space-y-2 pt-1 border-t border-ceramic-border/60">
+                  <div className="text-xs font-mono text-ceramic-slate text-center">
+                    Dựng dáng mẫu của loại nào?
+                  </div>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {['bowl', 'mug', 'vase', 'plate'].map((t) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => handleBuildPileReference(t)}
+                        className="py-1.5 rounded-lg border border-ceramic-border bg-ceramic-paper text-[11px] font-mono text-ceramic-slate hover:border-ceramic-terracotta hover:text-ceramic-terracotta transition-all cursor-pointer"
+                      >
+                        {{ bowl: 'Bát', mug: 'Cốc', vase: 'Bình', plate: 'Đĩa' }[t]}
+                      </button>
+                    ))}
+                  </div>
+                  <p className="text-[10px] font-mono text-ceramic-slate/80 text-center">
+                    Dáng mẫu là hình chuẩn của xưởng, không đo từ ảnh này.
+                  </p>
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ẢNH TẢI LÊN (BƯỚC 1): khoanh một vật để cắt trước khi dựng 3D */}
           {uploadCrop && !isLoading && (
             <div className="w-full max-w-md bg-ceramic-paper rounded-3xl border border-ceramic-border p-5 shadow-card space-y-4 animate-scale-in">
@@ -612,7 +850,10 @@ try {
                 </span>
                 <button
                   type="button"
-                  onClick={() => setUploadCrop(null)}
+                  onClick={() => {
+                    setUploadCrop(null);
+                    setShapeType(null);
+                  }}
                   className="text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono"
                 >
                   ✕ Đổi ảnh
@@ -657,6 +898,39 @@ try {
                 Kéo chuột để khoanh <b>đúng một vật</b> cần dựng. Ảnh bộ đĩa / bát chồng sẽ chỉ dựng vật được khoanh.
               </p>
 
+              {/* Loại dáng: bắt buộc khi vision không biết chắc. Vì sao phải hỏi:
+                  ảnh phẳng một chiếc không cho biết đó là đĩa nằm trên bàn hay
+                  bình chụp từ trên — hai thứ có silhouette gần trùng nhau (R17).
+                  Đoán sai thì dựng ra đĩa thay vì bình; hỏi một câu rẻ hơn nhiều. */}
+              <div className="space-y-2">
+                <div className="text-xs font-mono text-ceramic-slate text-center">
+                  {shapeType ? 'Loại dáng:' : 'Đây là loại gốm nào?'}
+                </div>
+                <div className="grid grid-cols-5 gap-1.5">
+                  {[
+                    { id: 'plate', label: 'Đĩa' },
+                    { id: 'bowl', label: 'Bát' },
+                    { id: 'mug', label: 'Cốc' },
+                    { id: 'vase', label: 'Bình' },
+                    { id: 'vase-narrow-neck', label: 'Cổ nhỏ' },
+                  ].map((t) => (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setShapeType(t.id)}
+                      aria-pressed={shapeType === t.id}
+                      className={`py-1.5 rounded-lg border text-[11px] font-mono transition-all cursor-pointer ${
+                        shapeType === t.id
+                          ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-semibold shadow-paper'
+                          : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-terracotta hover:text-ceramic-terracotta'
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               <div className="grid grid-cols-2 gap-3 pt-2">
                 <Button
                   variant="secondary"
@@ -669,7 +943,10 @@ try {
                   variant="primary"
                   size="md"
                   onClick={handleBuildFromCrop}
-                  className="bg-ceramic-terracotta text-ceramic-paper font-semibold"
+                  disabled={!shapeType}
+                  className={shapeType
+                    ? 'bg-ceramic-terracotta text-ceramic-paper font-semibold'
+                    : 'bg-ceramic-cream text-ceramic-slate/60 cursor-not-allowed'}
                 >
                   Cắt &amp; dựng 3D →
                 </Button>
@@ -726,7 +1003,7 @@ try {
           )}
 
           {/* Ô Chat Trung Tâm khi chưa có stage2D/ảnh cắt và không loading */}
-          {!stage2D && !uploadCrop && !isLoading && (
+          {!stage2D && !uploadCrop && !detectedObjects && !isLoading && !isDetecting && (
             <div className="w-full max-w-2xl bg-ceramic-paper rounded-3xl border border-ceramic-border shadow-card hover:shadow-card focus-within:shadow-card focus-within:border-ceramic-terracotta transition-all p-3 md:p-4">
               <div className="flex items-center gap-3">
                 {/* Nút Upload file ảnh mẫu */}
@@ -778,6 +1055,14 @@ try {
                   <span>Phác thảo 2D</span>
                 </button>
               </div>
+            </div>
+          )}
+
+          {/* Đang ĐẾM vật trong ảnh (bước trước khi dựng) */}
+          {isDetecting && (
+            <div className="py-8 px-6 bg-ceramic-paper rounded-3xl border border-ceramic-border max-w-md w-full text-center space-y-3 shadow-paper animate-fade-in">
+              <div className="w-10 h-10 text-ceramic-terracotta mx-auto animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+              <div className="font-mono text-xs text-ceramic-slate">Đang đếm vật trong ảnh...</div>
             </div>
           )}
 
@@ -937,6 +1222,14 @@ try {
                   <span className="bg-ceramic-cream px-2 py-0.5 border border-ceramic-border text-ceramic-charcoal rounded">
                     CO NGÓT: <strong className="uppercase text-ceramic-terracotta">{conceptResult.feasibility?.shrinkage || '9.5%'}</strong>
                   </span>
+                  {/* Nhãn nguồn: ảnh chồng vật thì thân lấy từ dáng mẫu, KHÔNG
+                      phải đo từ ảnh. Không hiện dòng này thì người dùng hiểu
+                      nhầm là mô hình dựng đúng theo ảnh của họ. */}
+                  {conceptResult.fromPile && (
+                    <span className="bg-ceramic-terracotta/10 px-2 py-0.5 border border-ceramic-terracotta/40 text-ceramic-terracotta rounded">
+                      DÁNG MẪU: <strong className="uppercase">không đo từ ảnh</strong>
+                    </span>
+                  )}
                 </div>
               </div>
             </div>

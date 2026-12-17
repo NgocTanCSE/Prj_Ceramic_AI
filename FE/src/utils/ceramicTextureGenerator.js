@@ -183,6 +183,48 @@ export function getCachedImage(src, onImageLoaded) {
   return img;
 }
 
+/**
+ * Độ sáng THẬT của men khi đã render, để chọn màu mực tương phản.
+ *
+ * Vì sao không dùng độ sáng của mã HEX: HEX là màu *albedo*, còn mắt người (và
+ * phép đo pixel trên canvas) thấy màu đã qua ánh sáng studio + clearcoat + tone
+ * mapping. Đo thực tế 20 men cho thấy chênh lệch rất lớn và không tuyến tính:
+ *
+ *   Men Xanh Đồng Trổ   HEX luma 86  → render luma 171
+ *   Men Hắc Diệu Thiên Mục  HEX 30  → render luma 133
+ *   Men Bạch Định       HEX 247 → render luma 210
+ *
+ * Vì vậy `isDark = HEX luma < 130` đánh giá SAI gần như mọi men: nó coi Xanh
+ * Đồng là men tối nên vẽ chữ TRẮNG, trong khi thân gốm render ra sáng (171) →
+ * chữ trắng trên nền sáng, tương phản ~0, người dùng bấm "khắc chữ" mà không
+ * thấy gì (đúng lỗi đang sửa).
+ *
+ * Quan trọng hơn: 20 men trong catalog render ra luma chỉ trong dải 133–210, nên
+ * KHÔNG men nào đủ tối để mực trắng thắng. Mực đen (#121212, luma 18) đạt
+ * tương phản 5.1:1 ngay trên men tối nhất và 12.4:1 trên men sáng nhất. Vì vậy
+ * chọn mực theo "men tối" gần như luôn sai; ngưỡng dưới đây cố tình rất thấp
+ * (chỉ men gần như đen mới dùng mực sáng), phần còn lại dùng mực đậm.
+ */
+export function estimateRenderedLuma(hexColor) {
+  const hex = String(hexColor || '#2A6B5C').replace('#', '');
+  const r = parseInt(hex.slice(0, 2), 16) || 42;
+  const g = parseInt(hex.slice(2, 4), 16) || 107;
+  const b = parseInt(hex.slice(4, 6), 16) || 92;
+  const raw = 0.299 * r + 0.587 * g + 0.114 * b;
+  return Math.max(0, Math.min(255, 130 + 0.33 * raw));
+}
+
+/**
+ * Men coi là "tối" khi đã render → dùng mực sáng.
+ *
+ * Ngưỡng 122 là điểm mà mực đen và mực trắng cân bằng tương phản trên nền đã
+ * render. Đo thực tế: không men nào trong GLAZE_LIST xuống dưới 133, nên thực
+ * tế mọi men đều nhận mực đậm — đúng ý đồ "chữ khắc phải đọc được".
+ */
+export function isGlazeDark(hexColor) {
+  return estimateRenderedLuma(hexColor) < 122;
+}
+
 export function createCeramicTextureCanvas({
   glazeColor = '#2A6B5C',
   glazeName = 'Men Xanh Đồng',
@@ -222,7 +264,9 @@ export function createCeramicTextureCanvas({
   const isYellow = (r > 175 && g > 130 && b < 100) || glazeName.includes('Vàng');
   const isRed = (r > 130 && g < 100 && b < 100) || glazeName.includes('Đỏ') || glazeName.includes('Bazan');
   const isBlue = glazeName.includes('Biển') || glazeName.includes('Lam') || glazeName.includes('Hỏa Biến') || glazeName.includes('Cobalt');
-  const isDark = (r * 0.299 + g * 0.587 + b * 0.114) < 130;
+  // Xem `estimateRenderedLuma`: HEX thô KHÔNG phải độ sáng người dùng thấy sau
+  // khi men được render, nên không dùng nó để chọn màu mực.
+  const isDark = isGlazeDark(glazeColor);
 
   // 2. Hiệu ứng kết tinh hỏa biến tự nhiên — GIẢM NHẸ để tránh loang lổ
   if (isYellow) {
@@ -453,7 +497,9 @@ export function computePatternPlacement(opts) {
   const r = parseInt(hex.slice(0, 2), 16) || 42;
   const g = parseInt(hex.slice(2, 4), 16) || 107;
   const b = parseInt(hex.slice(4, 6), 16) || 92;
-  const isDark = (r * 0.299 + g * 0.587 + b * 0.114) < 130;
+  // Cùng lý do như trong createCeramicTextureCanvas: quyết định màu decal phải
+  // dựa trên độ sáng SAU render, không phải độ sáng của mã HEX thô.
+  const isDark = isGlazeDark(glazeColor);
   const isYellow = (r > 175 && g > 130 && b < 100) || glazeName.includes('Vàng');
   const isBlue = glazeName.includes('Biển') || glazeName.includes('Lam') || glazeName.includes('Hỏa Biến') || glazeName.includes('Cobalt');
 
@@ -764,6 +810,47 @@ export function measureInkBBox(canvas, alphaThreshold = 10) {
 }
 
 /**
+ * Cắt canvas decal về đúng khung mực (kèm viền đệm) và trả về độ lệch tâm.
+ *
+ * VÌ SAO CẦN: `DecalGeometry` ánh xạ **toàn bộ** canvas lên hộp chiếu (uv =
+ * 0.5 + vị trí/kích thước hộp). Canvas decal vốn vuông 512×512, còn hộp chiếu
+ * được tính từ bbox mực — với chữ "An Nhien" bbox là ~380×100 (tỉ lệ 3.8:1).
+ * Canvas vẫn vuông, nên khi phủ lên hộp dẹt, nội dung bị bóp dọc đúng bằng tỉ lệ
+ * đó: chữ cao ~100px thành ~23px rồi gần như nhoè mất hút. Đo thực tế: decal chữ
+ * có 5148 pixel mực nhưng chỉ đổi luma vùng thân 0.3 — người dùng bấm "khắc chữ"
+ * không thấy gì.
+ *
+ * Cắt về khung mực làm tỉ lệ canvas = tỉ lệ hộp chiếu ⇒ không méo, và mực phủ
+ * kín hộp nên nét hiện đúng độ đậm đã vẽ.
+ *
+ * @param {HTMLCanvasElement} canvas
+ * @param {number} pad viền đệm quanh khung mực (px)
+ * @param {{x:number,y:number,w:number,h:number}} [fallbackBox] khung dùng khi
+ *   canvas không có mực nào (ví dụ ảnh vừa tải chưa vẽ xong). Thiếu tham số này
+ *   thì canvas rỗng sẽ trả về nguyên hình vuông — sai tỉ lệ.
+ * @returns {{canvas: HTMLCanvasElement, dx: number, dy: number}}
+ */
+function cropToContent(canvas, pad = 12, fallbackBox = null) {
+  const box = measureInkBBox(canvas, 8) || fallbackBox;
+  if (!box) return { canvas, dx: 0, dy: 0 };
+  const x0 = Math.max(0, box.x - pad);
+  const y0 = Math.max(0, box.y - pad);
+  const x1 = Math.min(canvas.width, box.x + box.w + pad);
+  const y1 = Math.min(canvas.height, box.y + box.h + pad);
+  const w = Math.max(1, x1 - x0);
+  const h = Math.max(1, y1 - y0);
+  const out = document.createElement('canvas');
+  out.width = w;
+  out.height = h;
+  out.getContext('2d').drawImage(canvas, -x0, -y0);
+  return {
+    canvas: out,
+    dx: x0 + w / 2 - canvas.width / 2,
+    dy: y0 + h / 2 - canvas.height / 2,
+  };
+}
+
+/**
  * Tạo danh sách decal canvas (nền trong suốt) chứa duy nhất họa tiết + chữ.
  * Mỗi phần tử: { canvas, kind, cx, cy, scale, tilt, footprintW, footprintH }.
  * Dùng kèm DecalGeometry thay vì cylindrical UV wrapping.
@@ -771,10 +858,14 @@ export function measureInkBBox(canvas, alphaThreshold = 10) {
 export function createDecalCanvases(opts) {
   const pl = computePatternPlacement(opts);
   const decals = [];
-  const decalSize = 512;
-  // footprintf trả cho computeDecalPlacement phải ở KHÔNG GIAN TEXTURE
-  // (texW/texH, thường 1024×1024), trong khi dw/dh vẽ trên decal canvas 512.
-  const texScale = (opts.width || 1024) / decalSize;
+  // Vẽ decal trên canvas CÙNG hệ toạ độ với texture men (thường 1024×1024).
+  //
+  // Trước đây là 512, và mọi toạ độ vẽ (bán kính motif, fontSize, maxWidth của
+  // chữ) đều là pixel tuyệt đối. Vẽ trên 512 rồi ánh xạ sang không gian texture
+  // 1024 khiến mọi họa tiết phình 2× và bị cắt ở mép hộp chiếu. Dùng cùng hệ
+  // toạ độ thì footprint = pixel canvas, không cần hệ số quy đổi nào.
+  const decalSize = opts.width || 1024;
+  const decalH = opts.height || decalSize;
 
   // (A) ảnh họa tiết người dùng tải lên
   if (pl.patternImage) {
@@ -782,7 +873,7 @@ export function createDecalCanvases(opts) {
       const img = typeof pl.patternImage === 'string' ? getCachedImage(pl.patternImage, opts.onImageLoaded) : pl.patternImage;
       if (img && (img.complete || img.width > 0)) {
         const canvas = document.createElement('canvas');
-        canvas.width = decalSize; canvas.height = decalSize;
+        canvas.width = decalSize; canvas.height = decalH;
         const ctx = canvas.getContext('2d');
         const imgW = img.naturalWidth || img.width || 1;
         const imgH = img.naturalHeight || img.height || 1;
@@ -799,19 +890,30 @@ export function createDecalCanvases(opts) {
         // DecalGeometry sẽ chiếu tâm decal (0.5, 0.5) đúng vào vị trí 3D pos trên bề mặt gốm
         // Khi kéo xoay quanh trụ 360°, họa tiết di chuyển mượt mà không bao giờ bị cắt ở mép giấy
         ctx.save();
-        ctx.translate(decalSize / 2, decalSize / 2);
+        ctx.translate(decalSize / 2, decalH / 2);
         if (pl.pTilt !== 0) ctx.rotate(pl.pTilt);
         ctx.drawImage(img, -dw / 2, -dh / 2, dw, dh);
         ctx.restore();
+        // Cắt về khung mực: DecalGeometry phủ TOÀN BỘ canvas lên hộp chiếu, nên
+        // canvas vuông + hộp dẹt = méo. Xem `cropToContent`.
+        // Ảnh có thể chưa decode xong ở lần vẽ đầu (alpha = 0 khắp canvas), nên
+        // phải truyền khung dự kiến làm fallback — nếu không sẽ quay về canvas
+        // vuông và ảnh bị bóp méo.
+        const crop = cropToContent(canvas, 12, {
+          x: Math.round(decalSize / 2 - dw / 2),
+          y: Math.round(decalH / 2 - dh / 2),
+          w: Math.round(dw),
+          h: Math.round(dh),
+        });
         decals.push({
-          canvas,
+          canvas: crop.canvas,
           kind: 'patternImage',
-          cx: pl.cx,
-          cy: pl.cy,
+          cx: pl.cx + crop.dx,
+          cy: pl.cy + crop.dy,
           scale: pl.pScale,
           tilt: pl.pTilt,
-          footprintW: dw * texScale,
-          footprintH: dh * texScale,
+          footprintW: crop.canvas.width,
+          footprintH: crop.canvas.height,
           rotationAngle: pl.pRotAngle,
         });
       } else if (img && opts.onImageLoaded) {
@@ -821,31 +923,31 @@ export function createDecalCanvases(opts) {
   } else if (pl.pattern && pl.pattern !== 'none' && pl.pattern !== undefined) {
     // (B) họa tiết vector (fallback khi không có ảnh)
     const canvas = document.createElement('canvas');
-    canvas.width = decalSize; canvas.height = decalSize;
+    canvas.width = decalSize; canvas.height = decalH;
     const ctx = canvas.getContext('2d');
-    drawPatternMotif(ctx, { ...pl, cx: decalSize / 2, cy: decalSize / 2, width: decalSize, height: decalSize }, opts.onImageLoaded);
-    // FIX: Đo footprint THỰC TẾ từ alpha bbox của nét vẽ thay vì hardcode 280×280.
-    // Mỗi motif vector có kích thước khác nhau (hoa_dao 411×186, sen_co 172×247,
-    // dong_son 352×352...). Footprint sai → AR sai → decal méo; thừa → mép đen
-    // bao quanh; thiếu → bị cắt cụt khi DecalGeometry chiếu lên mặt cong.
-    // Lưu ý: bbox đo trên decal canvas 512px, phải quy đổi về không gian
-    // texture (opts.width, thường 1024) trước khi trả cho computeDecalPlacement.
-    // (texScale đã được khai báo ở đầu hàm — dùng chung với nhánh ảnh/chữ.)
-    const real = measureInkBBox(canvas, 10);
-    const margin = Math.ceil((14 * (opts.width || 1024)) / decalSize); // viền anti-alias
-    const footprint = real
-      ? { w: (real.w + margin * 2) * texScale, h: (real.h + margin * 2) * texScale }
-      : { w: 280, h: 280 };
+    drawPatternMotif(ctx, { ...pl, cx: decalSize / 2, cy: decalH / 2, width: decalSize, height: decalH }, opts.onImageLoaded);
+    // FIX: Footprint phải đúng bằng khung mực SAU KHI CẮT, vì `DecalGeometry`
+    // phủ TOÀN BỘ canvas lên hộp chiếu. Trước đây đo bbox nhưng vẫn giữ canvas
+    // vuông, nên hộp dẹt + canvas vuông ⇒ họa tiết bị bóp dọc theo tỉ lệ bbox.
+    // Motif lạ (không khớp nhánh vẽ nào) cho canvas rỗng → fallback khung vuông
+    // 60% để decal vẫn có tỉ lệ hợp lý thay vì phủ kín cả thân.
+    const side = Math.round(Math.min(decalSize, decalH) * 0.6);
+    const crop = cropToContent(canvas, 12, {
+      x: Math.round((decalSize - side) / 2),
+      y: Math.round((decalH - side) / 2),
+      w: side,
+      h: side,
+    });
     decals.push({
-      canvas,
+      canvas: crop.canvas,
       kind: 'patternVector',
       pattern: pl.pattern,
-      cx: pl.cx,
-      cy: pl.cy,
+      cx: pl.cx + crop.dx,
+      cy: pl.cy + crop.dy,
       scale: pl.pScale,
       tilt: pl.pTilt,
-      footprintW: footprint.w,
-      footprintH: footprint.h,
+      footprintW: crop.canvas.width,
+      footprintH: crop.canvas.height,
       rotationAngle: pl.pRotAngle,
     });
   }
@@ -853,23 +955,31 @@ export function createDecalCanvases(opts) {
   // (C) chữ ký thủ công
   if (pl.customText && pl.customText.trim()) {
     const canvas = document.createElement('canvas');
-    canvas.width = decalSize; canvas.height = decalSize;
+    canvas.width = decalSize; canvas.height = decalH;
     const ctx = canvas.getContext('2d');
-    drawTextMotif(ctx, { ...pl, textCx: decalSize / 2, textCy: decalSize / 2, width: decalSize, height: decalSize });
-    // FIX: tw/th vẽ trên decal canvas 512 → phải quy đổi về không gian texture
-    // (×texScale) trước khi trả cho computeDecalPlacement, kẻo decal chữ hiện
-    // nhỏ bằng một nửa và sai vị trí trên mặt cong.
-    const tw = (pl.norm ? pl.norm.textWidth : 200) * texScale;
-    const th = ((pl.norm ? pl.norm.lines.length : 1) * pl.lineHeight) * texScale;
+    drawTextMotif(ctx, { ...pl, textCx: decalSize / 2, textCy: decalH / 2, width: decalSize, height: decalH });
+    // Quan trọng: dùng kích thước canvas SAU KHI CẮT về khung mực, để tỉ lệ
+    // canvas == tỉ lệ hộp chiếu. Trước đây canvas vuông 512 còn hộp là bbox chữ
+    // (~3.8:1) nên chữ bị bóp dọc gần 4 lần: 5148 pixel mực mà chỉ đổi luma 0.3.
+    // Fallback theo `norm` cho trường hợp font chưa tải xong (chữ vẽ ra rỗng).
+    const lineCount = pl.norm && pl.norm.lines ? pl.norm.lines.length : 1;
+    const tw = (pl.norm && pl.norm.textWidth ? pl.norm.textWidth : 200);
+    const th = Math.max(1, lineCount * (pl.lineHeight || pl.fontSize || 44));
+    const crop = cropToContent(canvas, 14, {
+      x: Math.round(decalSize / 2 - tw / 2 - 20),
+      y: Math.round(decalH / 2 - th / 2 - 10),
+      w: Math.round(tw + 40),
+      h: Math.round(th + 20),
+    });
     decals.push({
-      canvas,
+      canvas: crop.canvas,
       kind: 'text',
-      cx: pl.textCx,
-      cy: pl.textCy,
+      cx: pl.textCx + crop.dx,
+      cy: pl.textCy + crop.dy,
       scale: 1,
       tilt: 0,
-      footprintW: (tw || 200 * texScale) + 40 * texScale,
-      footprintH: th || pl.fontSize * texScale,
+      footprintW: crop.canvas.width,
+      footprintH: crop.canvas.height,
       rotationAngle: 0,
     });
   }
@@ -974,12 +1084,26 @@ export function computeDecalPlacement(modelType, customLathePoints, cx, cy, texW
   const position = [-r * sin, yModel, -r * cos];
   const normal = [-sin, 0, -cos];
 
-  // Quy đổi kích thước motif canvas sang world 3D theo chu vi thực tế
-  const rawArcW = (footprintW / texW) * Math.PI * 2;
-  const arcW = Math.min(1.8 * Math.PI, Math.max(0.01, rawArcW));
-  const worldW = Math.max(0.08, 2 * r * Math.sin(arcW / 2));
-  const AR = footprintW / Math.max(1, footprintH);
-  const worldH = worldW / AR;
+  // Quy đổi kích thước decal (pixel canvas) sang world 3D.
+  //
+  // Chiều NGANG: texW pixel = trọn chu vi 2πr, nên 1px = 2πr/texW trên cung.
+  // Với cung ≥ nửa đường tròn thì dây cung đã là đường kính (không rộng hơn).
+  const fracW = footprintW / texW;
+  const arcLen = fracW * 2 * Math.PI * r;
+  const worldW = Math.max(
+    0.08,
+    arcLen >= Math.PI * r ? 2 * r : 2 * r * Math.sin(arcLen / (2 * r))
+  );
+  // Chiều DỌC: giữ đúng TỈ LỆ NÉT VẼ của canvas.
+  //
+  // Không suy từ `yRange/texH` như bản vá trước: texture men ánh xạ texH pixel
+  // lên trọn profile (2.45 với vase) trong khi texW pixel ánh xạ lên chu vi
+  // (~8.8) — hai thang lệch 3.5 lần. Nếu decal theo thang texture thì hoa sen
+  // tròn bị bẹp ngang đúng 3.5 lần, không còn ra hình hoa sen.
+  // `DecalGeometry` phủ nguyên canvas lên hộp (u = 0.5 + x/size.x), nên muốn
+  // nét vẽ không méo thì size phải cùng tỉ lệ với canvas:
+  //   worldH/worldW = footprintH/footprintW.
+  const worldH = Math.max(0.02, worldW * (footprintH / Math.max(1, footprintW)));
 
   // Độ sâu projector box = 2 × sagitta (độ lún của cung so với mặt phẳng tiếp
   // tuyến) + biên. Đủ để decal bọc hết mặt cong, nhưng KHÔNG sâu bằng đường

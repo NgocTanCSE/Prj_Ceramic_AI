@@ -96,6 +96,7 @@ def _empty_result(seg_source, timings):
         "reason": "degenerate",
         "modelType": None,
         "shapeSource": {"rim": "none", "section": "reference"},
+        "viewElevationDeg": None,
         "lathePoints": None,
         "outerProfile": None,
         "modulation": None,
@@ -162,6 +163,12 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
     hint = model_type_hint or (product_id or "").replace("pottery-", "").split("-")[0] or None
     shape = pipeline.analyze(mask, hint, cropped=cropped, auto_isolate=bool(options.autoIsolate))
     timings["shapeMs"] = int((time.time() - started) * 1000)
+    # Mask mà pipeline THẬT SỰ dùng để dựng dáng. Với ảnh nhiều vật, nó là một
+    # vật đã tách — dùng mask gốc ở đây sẽ xuất ra mask của cả bộ và làm texture
+    # lấy cả nền giữa các vật.
+    used_mask = shape.get("mask")
+    if used_mask is not None:
+        mask = used_mask
 
     fallback_type = hint if hint in ("vase", "mug", "bowl", "plate") else None
     result = {
@@ -170,12 +177,15 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         "reason": shape["reason"],
         "modelType": shape["modelType"] or fallback_type,
         "shapeSource": shape["shapeSource"],
+        "viewElevationDeg": shape.get("viewElevationDeg"),
         "lathePoints": shape["lathePoints"] if options.wantProfile else None,
         "lathePointCount": len(shape["lathePoints"] or []),
         "outerProfile": shape.get("outerProfile") if options.wantProfile else None,
         "modulation": shape["modulation"],
         "handles": shape["handles"],
         "footprint": shape.get("footprint"),
+        "family": shape.get("family"),
+        "planOutline": shape.get("planOutline"),
         "metrics": shape["metrics"],
         "warnings": [shape["reason"]] if shape["reason"] else [],
         "segmentation": seg_source,
@@ -197,6 +207,7 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         shape["modelType"],
         height_units=meta.get("heightUnits"),
         max_radius=meta.get("maxRadius"),
+        plan_outline=shape.get("planOutline"),
     )
     timings["meshMs"] = int((time.time() - started) * 1000)
 
@@ -218,22 +229,40 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         return result
 
     if options.bakeTexture:
-        planar = shape["status"] == "partial"
+        # `partial` bao gồm cả hai thứ khác bản chất: (a) đĩa/chén nhìn từ trên
+        # có `footprint` (mặt bằng — planar-top đúng) và (b) dáng mẫu từ ảnh
+        # chồng vật (`fromPile`) — với bát/bình đứng thì planar-top đặt u=x, v=z
+        # và hoa văn nằm sai chỗ (hoa ở đáy thay vì miệng). Chỉ (a) mới planar.
+        planar = shape["status"] == "partial" and shape.get("footprint") is not None
         plan = _plate_plan(shape, mask) if planar else None
         tex_mask = shape.get("textureMask")
         if tex_mask is None:
             tex_mask = mask
-        texture_image, texture_meta = texture_mod.build_texture(raw, tex_mask, plan=plan)
+        # R14: dải ảnh phải là BỀ MẶT TRÒN XOAY (quanh trục xoay), không phải cả
+        # bbox — với cốc có quai bbox rộng hơn thân ~24% nên quai/nền lọt vào
+        # texture và thân bị nén. Trục và bán kính lớn nhất đã đo trong latheMeta.
+        trim = meta.get("trim") or {}
+        body_center = body_half = None
+        axis_px = meta.get("axisX")
+        max_r_px = trim.get("maxRowRadius")
+        mask_w = float(np.asarray(mask).shape[1])
+        if axis_px is not None and max_r_px is not None and mask_w > 0:
+            body_center = float(axis_px) / mask_w
+            body_half = float(max_r_px) * 1.02 / mask_w
+        texture_image, texture_meta = texture_mod.build_texture(
+            raw, tex_mask, plan=plan, body_center=body_center, body_half=body_half
+        )
         if planar:
             glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=True)
             result["uvMode"] = "planar-top"
         else:
-            lathe_texture, front_frac = texture_mod.build_lathe_texture(
+            lathe_texture, front_frac, mouth_band = texture_mod.build_lathe_texture(
                 texture_image, texture_meta.get("baseColor") or [236, 232, 220]
             )
             glb_mod.apply_texture(
                 mesh, lathe_texture, options.roughness,
                 decal=True, front_frac=front_frac, vband=_texture_band(shape, tex_mask),
+                vband_mouth=mouth_band,
             )
             result["uvMode"] = "lathe-decal"
         result["texture"] = texture_meta
@@ -250,7 +279,10 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
 
     width, height = mask.shape[1], mask.shape[0]
     observed_aspect = meta.get("heightUnits", 0.0) / max(1e-6, 2.0 * meta.get("maxRadius", 1.0))
-    result["dimensions"] = mesh_mod.describe_dimensions(shape["modelType"], observed_aspect)
+    result["dimensions"] = mesh_mod.describe_dimensions(
+        shape["modelType"], observed_aspect,
+        from_pile=bool(shape["metrics"].get("fromPile")),
+    )
     result["volumeMl"] = mesh_mod.capacity_ml(shape["lathePoints"], result["dimensions"]["heightMm"])
     result["wallThickness"] = {"mm": 4.0, "source": "assumed"}
     return result
@@ -291,6 +323,36 @@ async def photo_to_glb(payload: Request):
     if result.get("glbUrl"):
         result["glbUrl"] = str(payload.base_url).rstrip("/") + result["glbUrl"]
     return JSONResponse(content=result)
+
+
+@app.post("/internal/objects")
+async def list_objects(payload: Request):
+    """Đếm vật trong ảnh, tách từng vật, phân loại TỪNG vật riêng.
+
+    Đây là bước 1-3 của luồng "ảnh 2D → kiểm tra số lượng vật → tách → phân loại
+    theo loại riêng → 3D". FE dùng `box` (toạ độ chuẩn hoá) để cắt vùng ảnh của
+    từng vật ở ĐỘ PHÂN GIẢI GỐC, rồi gọi `/internal/photo-to-glb` cho từng vùng
+    với `modelTypeHint` đúng — nhờ vậy dựng đĩa lá không kéo theo đĩa vuông.
+    """
+    body = await payload.json()
+    if not isinstance(body, dict) or not isinstance(body.get("imageBase64"), str):
+        raise HTTPException(status_code=400, detail="imageBase64 required")
+    raw = _decode(body["imageBase64"])
+    options = Options(**{k: v for k, v in (body.get("options") or {}).items() if k in Options.model_fields})
+    raw = _apply_crop(raw, options.crop)
+    mask, seg_source = _segmenter.alpha_mask(raw)
+    if int(mask.sum()) < 50:
+        return JSONResponse(content={"success": True, "count": 0, "objects": [],
+                                     "segmentation": seg_source})
+    hint = body.get("modelTypeHint")
+    objects = pipeline.describe_objects(mask, hint)
+    return JSONResponse(content={
+        "success": True,
+        "count": len(objects),
+        "objects": objects,
+        "segmentation": seg_source,
+        "maskPng": mask_mod.mask_to_data_url(mask) if options.wantMask else None,
+    })
 
 
 @app.post("/internal/analyze")

@@ -5,6 +5,10 @@ services:
     build:
       context: ./FE
       dockerfile: Dockerfile
+      args:
+        # Vite inlines these at build time (baked into the JS bundle).
+        VITE_API_BASE_URL: ${VITE_API_BASE_URL:-http://localhost:5000}
+        VITE_AI_API_BASE_URL: ${VITE_AI_API_BASE_URL:-http://localhost:8000}
     container_name: ceramic_fe
     ports:
       - "${PORT_FE:-3000}:3000"
@@ -35,9 +39,11 @@ services:
     environment:
       - PORT=5000
       - NODE_ENV=production
-      - FE_ORIGIN=http://localhost:${PORT_FE:-3000}
+      - FE_ORIGIN=${FE_ORIGIN:-http://localhost:3000}
+      - WORKSHOP_SLOTS=${WORKSHOP_SLOTS:-}
+      - VISIT_SLOTS=${VISIT_SLOTS:-}
     healthcheck:
-      test: [ "CMD", "wget", "--spider", "-S", "http://localhost:5000/api/health" ]
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:5000/api/health" ]
       interval: 30s
       timeout: 5s
       retries: 3
@@ -63,18 +69,17 @@ services:
       - CLOUDFLARE_TIMEOUT_MS=${CLOUDFLARE_TIMEOUT_MS:-25000}
       - VISION_SERVICE_URL=http://vision:8100
       - VISION_TIMEOUT_MS=${VISION_TIMEOUT_MS:-60000}
-      - FE_ORIGIN=http://localhost:${PORT_FE:-3000}
-    volumes:
-      - ./FE:/FE:ro
+      - FE_ORIGIN=${FE_ORIGIN:-http://localhost:3000}
+      - STUDIO_LOCATION=${STUDIO_LOCATION:-}
     depends_on:
       vision:
-        condition: service_started
+        condition: service_healthy
     healthcheck:
-      test: [ "CMD", "wget", "--spider", "-S", "http://localhost:8000/api/health" ]
+      test: [ "CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8000/api/health" ]
       interval: 30s
       timeout: 5s
       retries: 3
-      start_period: 5s
+      start_period: 10s
     restart: unless-stopped
 
   # 4. VISION SERVICE (Python): ảnh sản phẩm → lưới 3D → .glb

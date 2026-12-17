@@ -7,3 +7,12 @@ dist
 README.md
 Dockerfile
 .dockerignore
+
+# Test / tooling artifacts — not needed to build the bundle
+e2e
+test-results
+playwright-report
+playwright.config.js
+**/*.spec.js
+_debug_mug.mjs
+*.log

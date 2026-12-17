@@ -1,5 +1,6 @@
 import base64
 import io
+import math
 import os
 import sys
 
@@ -11,6 +12,7 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from app import mask as M, main, silhouette as S
 from scripts.check_iou import rasterize
+from scripts.fidelity import project
 
 SAMPLES = "FE/src/data/processed"
 
@@ -85,7 +87,12 @@ if __name__ == "__main__":
             trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
             file_type="glb", force="mesh",
         )
-        mesh_sil = rasterize(scene.vertices, scene.faces)
+        # R7: silhouette của mô hình phải được chiếu ở ĐÚNG góc nâng của ảnh
+        # (vision đo được), không phải chiếu thẳng trước. Chiếu e=0 làm dáng cao
+        # bị coi là quá cao (mug-001: 9.0% ở đây vs 4.3% đo đúng góc).
+        elev_deg = res.get("viewElevationDeg")
+        elev = math.radians(elev_deg) if isinstance(elev_deg, (int, float)) else 0.0
+        mesh_sil = rasterize(project(scene.vertices, elev), scene.faces)
         photo_sil = fit_square(trimmed)
         wa = width_profile(mesh_sil)
         wb = width_profile(photo_sil)

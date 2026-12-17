@@ -41,7 +41,7 @@ try {
 
 // Import AI backend — Cloudflare LLaMA (primary) with rule-engine fallback
 import { promptTo3DConcept, imageTo3DConcept, chatWithAdvisor, getAiBackendStatus } from './aiService.js';
-import { photoTo3d, visionHealth } from './visionClient.js';
+import { photoTo3d, listObjects, visionHealth } from './visionClient.js';
 
 const app = express();
 const PORT = process.env.PORT || 8000;
@@ -52,7 +52,10 @@ app.disable('x-powered-by');
 // Restrictive CORS: reflect FE_ORIGIN (+ localhost dev ports) only; deny all others.
 const API_ALLOWED_ORIGINS = new Set();
 if (process.env.FE_ORIGIN) API_ALLOWED_ORIGINS.add(process.env.FE_ORIGIN);
-for (const o of ['http://localhost:3000','http://127.0.0.1:3000','http://localhost:3002','http://127.0.0.1:3002','http://localhost:5173','http://127.0.0.1:5173','http://localhost:8080']) API_ALLOWED_ORIGINS.add(o);
+// 3300 là cổng Vite dev riêng của bộ e2e Playwright (`E2E_PORT`), nên phải cho
+// phép: nếu không, test tích hợp không gọi được API thật và buộc phải mock —
+// đúng thứ khiến "test xanh mà sản phẩm sai".
+for (const o of ['http://localhost:3000','http://127.0.0.1:3000','http://localhost:3002','http://127.0.0.1:3002','http://localhost:3300','http://127.0.0.1:3300','http://localhost:5173','http://127.0.0.1:5173','http://localhost:8080']) API_ALLOWED_ORIGINS.add(o);
 const apiCorsOrigin = (origin, cb) => cb(null, (origin && API_ALLOWED_ORIGINS.has(origin)) ? origin : false);
 app.use(cors({
   origin: apiCorsOrigin,
@@ -128,6 +131,7 @@ const AI_ENDPOINTS = [
   'POST /api/ai/chat',
   'POST /api/ai/prompt-to-3d',
   'POST /api/ai/image-to-3d',
+  'POST /api/ai/objects',
   'POST /api/ai/concept-6views',
   'POST /api/ai/clean-and-deconstruct',
   'POST /api/ai/feasibility',
@@ -256,6 +260,42 @@ app.post('/api/ai/image-to-3d', async (req, res) => {
     });
   } catch (error) {
     res.status(500).json({ success: false, message: 'Lỗi xử lý Ảnh sang 3D', error: error.message });
+  }
+});
+
+// 1c-bis. Đếm + tách + phân loại TỪNG vật trong ảnh (chưa dựng 3D).
+// Vì sao tách riêng khỏi image-to-3d: ảnh một bộ nhiều chiếc (plate-001 có 3 đĩa
+// lá) không thể dựng đúng bằng một mô hình — phải biết CÓ MẤY vật, và mỗi vật là
+// loại nào, rồi mới dựng từng chiếc. Gộp vào image-to-3d sẽ buộc FE đoán.
+app.post('/api/ai/objects', async (req, res) => {
+  try {
+    const { imageBase64, prompt, productId, modelTypeHint, options, crop } = req.body;
+    if (!imageBase64 || typeof imageBase64 !== 'string') {
+      return res.status(400).json({ success: false, message: 'Vui lòng tải lên ảnh tiêu bản' });
+    }
+    const visionOptions = { ...(options || {}) };
+    if (Array.isArray(crop) && crop.length === 4) {
+      visionOptions.crop = crop;
+    }
+    const hintedType = inferModelTypeHint({ prompt, productId, modelTypeHint });
+    const result = await listObjects({
+      imageBase64,
+      modelTypeHint: hintedType,
+      options: visionOptions,
+    });
+    res.json({ ...result, engine: 'vision-objects', vision: true });
+  } catch (error) {
+    // Vision không sẵn sàng: trả count=null để FE phân biệt "không có vật" với
+    // "không đếm được" — hai tình huống cần thông báo khác nhau.
+    res.status(200).json({
+      success: false,
+      count: null,
+      objects: [],
+      engine: 'vision-objects',
+      vision: false,
+      message: 'Dịch vụ phân tích ảnh chưa sẵn sàng',
+      error: error.message,
+    });
   }
 });
 

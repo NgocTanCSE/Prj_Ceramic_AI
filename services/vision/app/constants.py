@@ -1,5 +1,9 @@
 SILHOUETTE_MAX_RADIUS = 1.30
-BODY_ROW_KEEP_RATIO = 0.35
+# R5: ngưỡng này chỉ để bỏ NHIỄU mask ở hai đầu dải, không phải để "làm gọn"
+# dáng. 0.35 từng cắt mất cổ bình (rTop ~0.37) và hàng đáy bát.
+BODY_ROW_KEEP_RATIO = 0.12
+# Trục đối xứng vẫn đo trên phần thân dày để không bị cổ/vai kéo lệch.
+AXIS_ROW_KEEP_RATIO = 0.35
 HEIGHT_ROW_MIN_RATIO = 0.10
 HANDLE_HOLE_MIN_PX = 300
 MULTI_VESSEL_MIN_RUN_FRAC = 0.22
@@ -14,6 +18,24 @@ ASYM_RATIO = 0.12
 PLATE_MAX_HEIGHT_RATIO = 0.47
 BOWL_MAX_HEIGHT_RATIO = 0.75
 BOWL_MIN_RIM_RATIO = 0.88
+
+# Góc nâng TIN ĐƯỢC của một silhouette. Ảnh chụp sản phẩm gốm thật hầu như luôn
+# ở 0–40°: máy ảnh đặt ngang tầm món hàng, không bao giờ chúc xuống 77°. Khi phép
+# đo từ silhouette trả về góc lớn hơn trần này thì nguyên nhân KHÔNG phải "ảnh
+# chụp từ trên cao", mà là silhouette **không phải một vật tròn xoay** — chồng bát
+# (bowl-001 → 48.6°), đống bát (bowl-003 → 77.3°), hoặc vật nằm nghiêng.
+#
+# Đo được hậu quả nếu vẫn dùng góc đó: `extract_lathe_profile` bù `1/cos(e)`:
+#   bowl-001  1/cos(48.6°) = 1.51 → H/D 1.006 so với ảnh 0.614  (phồng 1.64x)
+#   bowl-003  1/cos(77.3°) = 4.55 → H/D 2.647 so với ảnh 0.485  (phồng 5.46x)
+# Một chiếc bát cao gấp 2.6 lần đường kính là thứ không ai bưng được.
+# Dáng có góc nâng 10–15° thì bù 1.02, vô hại, và H/D khớp ảnh trong 7–22%.
+#
+# Trần 45°: dưới ngưỡng này phép bù còn nhỏ hơn 1.41x; vượt qua nghĩa là phép đo
+# đã mất căn cứ. Khi vượt trần, KHÔNG dùng góc — dựng thẳng từ silhouette (như
+# `elevation = 0`), chấp nhận hơi thấp hơn là phóng một cái bát thành cái ống.
+MAX_TRUSTED_ELEVATION_DEG = 45.0
+
 PLATEATE_MIN_ASPECT_PX = 8
 MEASURE_RESOLUTION = 256
 MODULATION_RAYS = 360
@@ -28,6 +50,8 @@ MODULATION_SERIES_RATIO = 0.30
 MODULATION_SERIES_MAX_TERMS = 4
 RIM_TOP_MIN_DROP = 0.10
 RIM_TOP_KEEP = 0.99
+# R6: phần sau đỉnh phải ngắn hơn ngần này mới coi là "vành phẳng nhìn ngang".
+RIM_FLATTEN_MAX_FRAC = 0.10
 RIM_CAP_MAX_FRAC_VASE = 0.20
 RIM_DEPROJECT_MIN_SIN = 0.10
 RIM_DEPROJECT_MAX_SIN = 0.86

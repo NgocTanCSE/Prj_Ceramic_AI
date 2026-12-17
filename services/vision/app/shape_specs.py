@@ -1,0 +1,104 @@
+"""DỮ LIỆU dáng gốm — một nguồn sự thật duy nhất cho phần hình học.
+
+File này chỉ chứa SỐ (neo, tỉ lệ, kích thước tham chiếu), không chứa toán và
+không import gì. Nhờ vậy mọi phía (arithmetic trong `archetype`, phân loại trong
+`silhouette`, từng họ trong `families/`) đọc cùng một bộ số.
+
+Vì sao phải gom về một chỗ: trước đây neo dáng nằm ở `archetype.SHAPE_DEFS`, còn
+tỉ lệ thành/chân/vành lại nằm trong `silhouette.extract_lathe_profile` đọc tiếp
+qua `PROFILE_SPEC`; sửa một bên thì bên kia vẫn giữ số cũ. Người dùng thấy đúng
+triệu chứng: "chỉnh loại này lại ảnh hưởng loại đang ổn".
+
+`anchors`: (t, r/R) với t = 0 ở đáy, 1 ở miệng. Chỉ mô tả HÌNH DÁNG thân; tỉ lệ
+H/D thật do `measure_profile` đo trên ảnh.
+"""
+
+# ── Dáng ĐỨNG (ảnh là hình chiếu ngang) ────────────────────────────────────────
+TALL = {
+    "vase": {
+        "height": 2.45,
+        "radius": 1.15,
+        "thickness_ratio": 0.048,
+        "foot_ratio": 0.78,
+        "foot_height_ratio": 0.055,
+        "rim_round_ratio": 0.045,
+        "anchors": [
+            (0.00, 0.59), (0.06, 0.63), (0.18, 0.80), (0.30, 0.95),
+            (0.42, 1.00), (0.52, 0.98), (0.62, 0.85), (0.72, 0.56),
+            (0.82, 0.45), (0.92, 0.38), (1.00, 0.35),
+        ],
+        "height_mm": 220.0,
+        "diameter_mm": 120.0,
+    },
+    "vase-narrow-neck": {
+        "height": 2.45,
+        "radius": 1.15,
+        "thickness_ratio": 0.046,
+        "foot_ratio": 0.76,
+        "foot_height_ratio": 0.055,
+        "rim_round_ratio": 0.045,
+        "anchors": [
+            (0.00, 0.48), (0.05, 0.55), (0.16, 0.72), (0.30, 0.90),
+            (0.42, 1.00), (0.50, 0.94), (0.60, 0.62), (0.70, 0.40),
+            (0.80, 0.26), (0.90, 0.225), (1.00, 0.255),
+        ],
+        "height_mm": 240.0,
+        "diameter_mm": 120.0,
+    },
+    "mug": {
+        "height": 1.50,
+        "radius": 1.05,
+        "thickness_ratio": 0.062,
+        "foot_ratio": 0.86,
+        "foot_height_ratio": 0.045,
+        "rim_round_ratio": 0.040,
+        "anchors": [
+            (0.00, 0.78), (0.06, 0.83), (0.20, 0.92), (0.45, 0.99),
+            (0.62, 1.00), (0.82, 0.985), (0.94, 0.97), (1.00, 0.965),
+        ],
+        "height_mm": 105.0,
+        "diameter_mm": 85.0,
+    },
+    "bowl": {
+        "height": 1.20,
+        "radius": 1.40,
+        "thickness_ratio": 0.080,
+        "foot_ratio": 0.72,
+        "foot_height_ratio": 0.090,
+        "rim_round_ratio": 0.045,
+        "anchors": [
+            (0.00, 0.33), (0.08, 0.36), (0.20, 0.45), (0.32, 0.57),
+            (0.45, 0.65), (0.58, 0.75), (0.70, 0.87), (0.82, 0.95),
+            (0.92, 1.00), (1.00, 0.985),
+        ],
+        "height_mm": 72.0,
+        "diameter_mm": 145.0,
+    },
+}
+
+# ── Dáng PHẲNG (ảnh là mặt bằng nhìn từ trên) ──────────────────────────────────
+# Neo ở đây CHỈ dùng khi ảnh không đo được đường viền; khi đo được thì
+# `outline.plan_outline` quyết định hình dạng, và mỗi họ trong `families/`
+# (round/square/scalloped/leaf) giữ neo + độ sâu riêng của mình.
+FLAT = {
+    "plate": {
+        "height": 0.32,
+        "radius": 1.55,
+        "thickness_ratio": 0.048,
+        "foot_ratio": 0.66,
+        "foot_height_ratio": 0.160,
+        "rim_round_ratio": 0.030,
+        "anchors": [
+            (0.00, 0.42), (0.10, 0.55), (0.24, 0.72), (0.42, 0.87),
+            (0.62, 0.96), (0.80, 1.00), (0.92, 1.00), (1.00, 0.99),
+        ],
+        "height_mm": 32.0,
+        "diameter_mm": 220.0,
+    },
+}
+
+ALL = {**TALL, **FLAT}
+
+
+def spec(model_type):
+    return ALL.get(model_type) or TALL["vase"]
