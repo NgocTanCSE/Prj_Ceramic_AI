@@ -498,6 +498,166 @@ def test_corner_mask_fallback_matches_rembg_verdict():
     assert geometry["status"] == "ok", geometry["status"]
 
 
+def _process_lathe_glb(product_id):
+    """Dựng `pottery-<product_id>` qua main._process, trả GLB mesh + texture nhúng."""
+    raw = open(os.path.join(SAMPLES, f"pottery-{product_id}.png"), "rb").read()
+    result = main._process(raw, f"pottery-{product_id}")
+    assert result.get("uvMode") == "lathe-decal", (
+        f"{product_id}: uvMode={result.get('uvMode')} status={result.get('status')}"
+    )
+    assert result.get("glbBase64"), f"{product_id}: không có GLB"
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(result["glbBase64"])),
+        file_type="glb",
+        force="mesh",
+    )
+    assert mesh.visual.uv is not None, f"{product_id}: GLB thiếu UV"
+    texture = np.asarray(
+        mesh.visual.material.baseColorTexture.convert("RGB"), dtype=np.float64
+    )
+    return result, mesh, texture
+
+
+def _sample_embedded_texture(mesh, texture_rgb, vertex_mask):
+    """Lấy màu texture tại UV đỉnh (trimesh đã lật v so với raw glTF)."""
+    uv = np.asarray(mesh.visual.uv, dtype=np.float64)[vertex_mask]
+    h, w, _ = texture_rgb.shape
+    col = np.clip((uv[:, 0] * w).astype(int), 0, w - 1)
+    # Loaded trimesh v=1 tương ứng hàng 0 của ảnh (glTF v=0 là mép trên).
+    row = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
+    return texture_rgb[row, col], uv
+
+
+def _geometry_radial_inward(mesh):
+    """Phân loại hướng kính vào trong độc lập với UV/code _decal_uv."""
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    normals = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    radius = np.hypot(verts[:, 0], verts[:, 2])
+    safe = np.where(radius > 1e-9, radius, 1.0)
+    inward = (normals[:, 0] * verts[:, 0] + normals[:, 2] * verts[:, 2]) / safe
+    # Thành trong thật: normal hướng kính vào trong, loại đáy lõm phía dưới (ny<-0.35).
+    inner_wall = (inward < -0.15) & (normals[:, 1] > -0.35)
+    # Đáy lõm phía dưới của vỏ ngoài: hướng kính vào trong nhưng normal.y hướng xuống.
+    underside = (inward < -0.15) & (normals[:, 1] < -0.35)
+    return inner_wall, underside
+
+
+def test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe():
+    """Lòng bình lathe-decal phải là một màu phẳng lấy từ ảnh/men, không phải dải
+    màu ngoài (u hằng, v quét qua nhiều hàng ảnh) tạo các vòng vàng/xanh trong lòng."""
+    product_id = "vase-001"
+    result, mesh, texture = _process_lathe_glb(product_id)
+    inner_wall, _ = _geometry_radial_inward(mesh)
+    assert int(inner_wall.sum()) >= 100, (
+        f"{product_id}: chỉ có {int(inner_wall.sum())} đỉnh thành trong theo hình học"
+    )
+    colors, uv = _sample_embedded_texture(mesh, texture, inner_wall)
+    median_rgb = np.median(colors, axis=0)
+    dist_median = np.abs(colors - median_rgb).sum(axis=1)
+    p95_median = float(np.percentile(dist_median, 95))
+    glaze = np.asarray(
+        (result.get("texture") or {}).get("baseColor") or [0, 0, 0], dtype=np.float64
+    )
+    dist_glaze = np.abs(colors - glaze.reshape(1, 3)).sum(axis=1)
+    frac_outer_from_glaze = float((dist_glaze > 48.0).mean())
+    u_span = [float(uv[:, 0].min()), float(uv[:, 0].max())]
+    v_span = [float(uv[:, 1].min()), float(uv[:, 1].max())]
+    assert p95_median <= 12.0 and frac_outer_from_glaze <= 0.02, (
+        f"{product_id}: lòng không phẳng/màu nguồn: n={int(inner_wall.sum())}, "
+        f"p95 RGB-L1 tới median={p95_median:.1f} (ngưỡng <=12), "
+        f"median={median_rgb.round(1).tolist()}, "
+        f"tỉ lệ lệch >48 so với màu men {glaze.round(1).tolist()}"
+        f"={frac_outer_from_glaze * 100:.1f}% (ngưỡng <=2%), "
+        f"mean={colors.mean(axis=0).round(1).tolist()}, "
+        f"UV u={np.round(u_span, 4).tolist()} v={np.round(v_span, 4).tolist()}"
+    )
+
+
+def test_lathe_underside_is_not_classified_as_inner():
+    """Đáy lõm phía dưới (normal hướng kính vào nhưng y hướng xuống) không được
+    dùng chung vùng UV swatch lòng trong; lỗi hiện tại xếp 384 đỉnh underside là
+    inner nên u/v rơi đúng vùng lòng và tạo mặt mixed kéo giãn UV."""
+    product_id = "vase-001"
+    _result, mesh, _texture = _process_lathe_glb(product_id)
+    normals = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    inner_wall, underside = _geometry_radial_inward(mesh)
+    assert int(underside.sum()) >= 50, (
+        f"{product_id}: chỉ có {int(underside.sum())} đỉnh đáy lõm theo hình học"
+    )
+    uv = np.asarray(mesh.visual.uv, dtype=np.float64)
+    inner_uv = uv[inner_wall]
+    under_uv = uv[underside]
+    # Vùng swatch lòng: bbox UV của thành trong + dung sai nhỏ cho nội suy texel.
+    pad = 0.02
+    u0, u1 = float(inner_uv[:, 0].min()) - pad, float(inner_uv[:, 0].max()) + pad
+    v0, v1 = float(inner_uv[:, 1].min()) - pad, float(inner_uv[:, 1].max()) + pad
+    inside = (
+        (under_uv[:, 0] >= u0) & (under_uv[:, 0] <= u1)
+        & (under_uv[:, 1] >= v0) & (under_uv[:, 1] <= v1)
+    )
+    overlap_frac = float(inside.mean())
+    inner_box = [float(inner_uv[:, 0].min()), float(inner_uv[:, 0].max()),
+                 float(inner_uv[:, 1].min()), float(inner_uv[:, 1].max())]
+    under_box = [float(under_uv[:, 0].min()), float(under_uv[:, 0].max()),
+                 float(under_uv[:, 1].min()), float(under_uv[:, 1].max())]
+    assert overlap_frac <= 0.05, (
+        f"{product_id}: {int(underside.sum())} đỉnh đáy lõm bị đưa vào vùng UV lòng: "
+        f"{overlap_frac * 100:.1f}% nằm trong bbox lòng (ngưỡng <=5%), "
+        f"inner_uv_bbox={np.round(inner_box, 4).tolist()}, "
+        f"underside_uv_bbox={np.round(under_box, 4).tolist()}"
+    )
+
+
+def _photo_mouth_rgb(raw, mask_png, elevation_deg):
+    """Màu vùng miệng/lòng nhìn thấy trong ảnh gốc: ellipse đầu bình trong mask."""
+    mask = np.asarray(
+        Image.open(io.BytesIO(base64.b64decode(mask_png.split(",", 1)[1])))
+    ) > 128
+    ys, xs = np.nonzero(mask)
+    assert xs.size > 0, "mask rỗng"
+    h, w = mask.shape
+    photo = np.asarray(
+        Image.open(io.BytesIO(raw)).convert("RGB").resize((w, h), Image.LANCZOS),
+        dtype=np.float64,
+    )
+    ytop = int(ys.min())
+    half_w = (xs.max() - xs.min() + 1) / 2.0
+    axis_x = (xs.max() + xs.min()) / 2.0
+    elev = math.radians(max(0.0, float(elevation_deg or 0.0)))
+    rim_rise = half_w * math.sin(elev)
+    cy_p = ytop + max(1.0, rim_rise)
+    rx = max(1.5, 0.55 * half_w)
+    ry = max(1.5, 0.55 * rim_rise)
+    yy, xx = np.mgrid[0:h, 0:w]
+    inside = (((xx - axis_x) / rx) ** 2 + ((yy - cy_p) / ry) ** 2) <= 1.0
+    sel = inside & mask
+    assert int(sel.sum()) >= 12, f"ellipse miệng quá nhỏ: {int(sel.sum())} px"
+    return np.median(photo[sel], axis=0)
+
+
+def test_lathe_inner_color_matches_photo_mouth_on_dark_glaze():
+    """Với bình nền tối, lòng phải lấy màu vùng miệng/lòng thật trong ảnh,
+    không fallback về màu thân tối (vase-002/006) làm lệch >100/255 so ảnh."""
+    failures = []
+    for product_id in ("vase-002", "vase-006"):
+        raw = open(os.path.join(SAMPLES, f"pottery-{product_id}.png"), "rb").read()
+        result, mesh, texture = _process_lathe_glb(product_id)
+        inner_wall, _ = _geometry_radial_inward(mesh)
+        assert int(inner_wall.sum()) >= 100
+        colors, _uv = _sample_embedded_texture(mesh, texture, inner_wall)
+        inner_rgb = np.median(colors, axis=0)
+        mouth_rgb = _photo_mouth_rgb(
+            raw, result.get("maskPng"), result.get("viewElevationDeg")
+        )
+        delta = float(np.abs(inner_rgb - mouth_rgb).mean())
+        if delta > 60.0:
+            failures.append(
+                f"{product_id}: lòng={inner_rgb.round(1).tolist()} vs miệng ảnh="
+                f"{mouth_rgb.round(1).tolist()} Δ={delta:.1f} (>60)"
+            )
+    assert not failures, "; ".join(failures)
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

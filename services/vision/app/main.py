@@ -256,13 +256,17 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
             glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=True)
             result["uvMode"] = "planar-top"
         else:
-            lathe_texture, front_frac, mouth_band = texture_mod.build_lathe_texture(
-                texture_image, texture_meta.get("baseColor") or [236, 232, 220]
+            photo_mouth_color = texture_mod.estimate_mouth_color(
+                raw, mask, shape.get("viewElevationDeg")
+            )
+            lathe_texture, front_frac, mouth_band, inner_uv = texture_mod.build_lathe_texture(
+                texture_image, texture_meta.get("baseColor") or [236, 232, 220],
+                photo_mouth_color=photo_mouth_color,
             )
             glb_mod.apply_texture(
                 mesh, lathe_texture, options.roughness,
                 decal=True, front_frac=front_frac, vband=_texture_band(shape, tex_mask),
-                vband_mouth=mouth_band,
+                vband_mouth=mouth_band, inner_uv=inner_uv,
             )
             result["uvMode"] = "lathe-decal"
         result["texture"] = texture_meta

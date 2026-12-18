@@ -241,7 +241,44 @@ def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
     return None
 
 
-def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0):
+def estimate_mouth_color(image_bytes, mask, elevation_deg):
+    """Màu trung vị của vùng miệng/lòng nhìn thấy trong ảnh gốc.
+
+    Ellipse ở đầu bình: tâm hàng `ytop + half_w·sin(elev)`, bán trục
+    `0.55·half_w` và `0.55·half_w·sin(elev)`, chỉ lấy pixel nằm trong mask sản
+    phẩm. Dùng làm fallback màu lòng khi `_opening_rows` không tìm thấy dải miệng.
+    """
+    mask_bool = np.asarray(mask) > 0
+    if mask_bool.size == 0:
+        return None
+    ys, xs = np.nonzero(mask_bool)
+    if xs.size == 0:
+        return None
+    h, w = mask_bool.shape
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    if image.size != (w, h):
+        image = image.resize((w, h), Image.LANCZOS)
+    rgb = np.asarray(image, dtype=np.float64)
+    ytop = int(ys.min())
+    half_w = (xs.max() - xs.min() + 1) / 2.0
+    axis_x = (xs.max() + xs.min()) / 2.0
+    if half_w <= 1:
+        return None
+    elev = math.radians(max(0.0, float(elevation_deg or 0.0)))
+    rim_rise = half_w * math.sin(elev)
+    cy_p = ytop + max(1.0, rim_rise)
+    rx = max(1.5, 0.55 * half_w)
+    ry = max(1.5, 0.55 * rim_rise)
+    yy, xx = np.mgrid[0:h, 0:w]
+    inside = (((xx - axis_x) / rx) ** 2 + ((yy - cy_p) / ry) ** 2) <= 1.0
+    sel = inside & mask_bool
+    if int(sel.sum()) < 12:
+        return None
+    return np.median(rgb[sel], axis=0)
+
+
+def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
+                        photo_mouth_color=None):
     if size is None:
         size = front.width
     size = max(16, int(size))
@@ -267,6 +304,8 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0)
     out[:, :photo_w, :] = np.clip(photo, 0, 255).astype(np.uint8)
     rows = _opening_rows(out, base.reshape(3), photo_w)
     mouth_band = None
+    inner_color = base.reshape(3).copy()
+    has_mouth_color = False
     if rows is not None:
         # R4: miệng cốc/bình PHẢI giữ màu thật của chính vùng đó trong ảnh.
         # Trước đây ghi đè bằng màu thân (base) nên miệng trắng thành nắp đen.
@@ -275,9 +314,24 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0)
         if band.size:
             mouth = np.median(band.reshape(-1, 3), axis=0)
             out[rows[0]:rows[1] + 1, :photo_w, :] = np.clip(mouth, 0, 255).astype(np.uint8)
+            inner_color = mouth
+            has_mouth_color = True
         # R11: dải v của CHÍNH vùng miệng (đã phát hiện ở trên) là nguồn duy nhất
         # cho biết lòng cốc/bình màu gì. Trả về theo toạ độ v (0 = đáy texture).
         mouth_band = (1.0 - (rows[1] + 1.0) / size, 1.0 - float(rows[0]) / size)
+
+    if not has_mouth_color and photo_mouth_color is not None:
+        # R31: không có dải miệng → ước lượng màu miệng/lòng từ ảnh. Nếu màu men
+        # thân vốn đã gần màu miệng ảnh (L1 ≤ 80/255) thì giữ màu men sạch; nếu
+        # lệch xa (bình nền tối, hoa văn phủ thân) thì dùng màu ước lượng từ ảnh.
+        estimate = np.clip(
+            np.asarray(photo_mouth_color, dtype=np.float64).reshape(3), 0.0, 255.0
+        )
+        base_vec = base.reshape(3)
+        if float(np.abs(base_vec - estimate).sum()) <= 80.0:
+            inner_color = base_vec.copy()
+        else:
+            inner_color = estimate
 
     # R12: phần texture ngoài dải ảnh (mặt sau mô hình) KHÔNG được là một mảng
     # phẳng màu men. Nếu phẳng, vành/bevel ở mặt sau lấy đúng màu men trong khi
@@ -286,7 +340,24 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0)
     # toàn bộ phần còn lại: cột đó đã fade về màu men ở thân và đã mang màu miệng
     # ở vành, nên mặt sau biến thiên theo độ cao giống hệt mặt trước.
     out[:, photo_w:, :] = out[:, photo_w - 1:photo_w, :]
-    return Image.fromarray(out, mode="RGB"), photo_w / float(size), mouth_band
+
+    # R31: lòng trong dùng MỘT swatch màu phẳng (median dải miệng nếu có, không
+    # thì màu ước lượng từ vùng miệng ảnh hoặc giữ màu men base) đặt trong vùng cột sau photo_w + margin — mặt ngoài chỉ
+    # dùng u ≤ front_frac = photo_w/size nên không bao giờ chạm swatch này.
+    replica_w = size - photo_w
+    margin = max(2, min(8, replica_w // 4)) if replica_w >= 4 else 0
+    avail_start = min(size - 1, photo_w + margin)
+    avail_w = size - avail_start
+    swatch_w = max(1, min(16, avail_w))
+    swatch_h = max(1, min(16, size))
+    sx0 = avail_start + (avail_w - swatch_w) // 2
+    sy0 = max(0, min(size - swatch_h, size // 2 - swatch_h // 2))
+    out[sy0:sy0 + swatch_h, sx0:sx0 + swatch_w, :] = (
+        np.clip(inner_color, 0, 255).astype(np.uint8).reshape(1, 1, 3)
+    )
+    inner_u = (sx0 + swatch_w / 2.0) / float(size)
+    inner_uv = (inner_u, 0.5)
+    return (Image.fromarray(out, mode="RGB"), photo_w / float(size), mouth_band, inner_uv)
 
 
 def encode_png(texture):
