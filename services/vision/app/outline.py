@@ -38,15 +38,33 @@ def _contour_of(mask):
     return contour
 
 
-def _polar_outline(contour, cx, cy, theta, stretch, bins):
-    """r(θ) quanh tâm, sau khi xoay −θ và kéo trục phụ theo `stretch`."""
+def _polar_outline(contour, cx, cy, stretch_y, bins):
+    """r(θ) quanh tâm trong mặt bằng ĐÃ khử phối cảnh.
+
+    R16b: camera nâng góc e quanh trục NGANG của ảnh (trục x) nên đĩa tròn
+    trong mặt bằng bị NÉN dọc trục y ảnh đúng sin(e) = b/a của ellipse fit.
+    Khử phối cảnh đúng là kéo dọc trục y ảnh lên `stretch_y = 1/sin(e)` —
+    KHÔNG xoay theo trục dài ellipse rồi kéo trục phụ (cách cũ): với đĩa lá
+    nghiêng 108° (plate-001) cách cũ kéo lệch hướng nên mặt bằng bị méo, IoU
+    0.627; kéo dọc trục y cho IoU 0.936.
+
+    Bin i ứng với góc ẢNH TUYỆT ĐỐI θ = 2πi/bins (x phải, y xuống), không
+    cộng π (bản cũ cộng π làm radii lật 180° so với ảnh), không xoay theta
+    nên `theta = 0`. `mesh.apply_plan_outline` tra bin theo atan2(-y_rev, x)
+    = atan2(y_ảnh, x) — trùng đúng góc này.
+
+    R16c: bin i là bin ĐẶT GIỮA tại θ = 2πi/bins (idx = floor(θ·bins/2π + 0.5)),
+    không phải bin [i, i+1) như bản index bằng floor. Trước đây `radii[i]` là
+    max của bin bắt đầu ở i·step (tâm lệch nửa bin ≈ 1.9°), còn mesh lại nội
+    suyến radii tại đúng i·step ⇒ đỉnh đĩa lá bị lệch nửa bin: đo mesh top vs
+    ảnh plate-001 mean 0.0203/peak 0.129; đặt giữa thì 0.0119/peak 0.056.
+    """
     pts = contour.reshape(-1, 2).astype(np.float64) - np.array([cx, cy])
-    ca, sa = np.cos(-theta), np.sin(-theta)
-    rx = pts[:, 0] * ca - pts[:, 1] * sa
-    ry = (pts[:, 0] * sa + pts[:, 1] * ca) * stretch
-    ang = (np.arctan2(ry, rx) + np.pi) / (2.0 * np.pi) * bins
+    rx = pts[:, 0]
+    ry = pts[:, 1] * stretch_y
+    ang = (np.arctan2(ry, rx) % (2.0 * np.pi)) / (2.0 * np.pi) * bins
     rad = np.hypot(rx, ry)
-    idx = ang.astype(int) % bins
+    idx = np.floor(ang + 0.5).astype(int) % bins
     radii = np.zeros(bins)
     np.maximum.at(radii, idx, rad)
     seen = np.zeros(bins, dtype=bool)
@@ -63,9 +81,10 @@ def plan_outline(mask, bins=OUTLINE_BINS):
     Trả `radii` với trung bình = 1.0 để nhân trực tiếp vào bán kính profile,
     và các số đo dùng để phân loại (`families.classify_dish`).
 
-    `bins` hướng, `radii[i]` ứng với góc `2π·i/bins`, đo từ trục +x của ẢNH
-    (x sang phải, y xuống dưới). Bên mesh đổi sang toạ độ thế giới bằng
-    `theta = atan2(-y_image, x_image)` — xem `plate_mesh.apply_plan_outline`.
+    `bins` hướng, `radii[i]` ứng với góc ẢNH TUYỆT ĐỐI `2π·i/bins`, đo từ trục
+    +x của ẢNH (x sang phải, y xuống dưới), là tâm của bin thứ i (R16c). `theta`
+    luôn 0 vì đã khử phối cảnh theo trục ảnh; mesh dùng cùng góc (xem
+    `apply_plan_outline`).
     """
     contour = _contour_of(mask)
     if contour is None:
@@ -74,8 +93,9 @@ def plan_outline(mask, bins=OUTLINE_BINS):
     a, b = max(d1, d2) / 2.0, min(d1, d2) / 2.0
     if a <= 1e-6 or b <= 1e-6:
         return None
-    theta = np.radians(ang if d1 >= d2 else ang + 90.0)
-    radii = _polar_outline(contour, cx, cy, theta, a / b, bins)
+    theta = 0.0
+    sin_e = max(0.05, min(1.0, b / a))
+    radii = _polar_outline(contour, cx, cy, 1.0 / sin_e, bins)
     if radii is None:
         return None
 
@@ -97,12 +117,11 @@ def plan_outline(mask, bins=OUTLINE_BINS):
     return {
         "radii": [round(float(v), 5) for v in norm],
         "bins": int(bins),
-        # Góc của TRỤC DÀI ellipse trong hệ ảnh. `radii[0]` ứng với hướng này,
-        # không phải hướng +x. Bên mesh phải trừ đi góc này khi tra outline —
-        # nếu không, vật bất đối xứng (đĩa lá) bị xoay lệch: đo được sai 7.3%
-        # bán kính trung bình trong khi biên độ đã khớp tuyệt đối.
-        "theta": round(float(theta), 6),
+        # `radii[0]` ứng với trục +x ẢNH (đã khử phối cảnh dọc trục y) nên góc
+        # trục là 0; giữ khoá `theta` cho tương thích với `data_archetype`.
+        "theta": 0.0,
         "aspect": round(float(a / b), 4),
+        "elevationDeg": round(float(np.degrees(np.arcsin(sin_e))), 2),
         "harmonics": {f"k{key}": round(val, 4) for key, val in k.items()},
         # Biên độ lớn nhất của đường viền — dùng để biết có nên áp hay không.
         "amplitude": round(float(np.abs(norm - 1.0).max()), 4),

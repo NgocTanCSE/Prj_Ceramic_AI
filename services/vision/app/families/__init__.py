@@ -10,9 +10,9 @@ viện chỉ có 4 loại, còn ảnh thật có đĩa vuông, đĩa sóng, đĩ
 
 | họ | đo được | chỉ số |
 | --- | --- | --- |
-| leaf | plate-001 ×3 | biên độ outline ≥ 0.07 (hai đầu nhọn) |
-| square | plate-003 | hài bậc 4 ≥ 0.030 |
-| scalloped | plate-002/004/006 | hài bậc 6 ≥ 0.010 |
+| leaf | plate-001 | biên độ outline ≥ 0.20 (đo 0.576: hai đầu nhọn) |
+| square | plate-003 | hài bậc 4 ≥ 0.030 (đo k4 0.050) |
+| scalloped | plate-002/004/006 | hài bậc 6 ≥ 0.010 (đo 0.010–0.013) |
 | round | plate-005 | còn lại |
 """
 
@@ -31,7 +31,11 @@ DISH_FAMILIES = {
 }
 
 # Ngưỡng phân loại — mỗi ngưỡng kèm mẫu đã đo trong docstring của file này.
-LEAF_MIN_AMPLITUDE = 0.070
+# R13b: nâng 0.07 → 0.20 sau khi khử phối cảnh dọc trục y (R16b): đường viền
+# lá thật đo 0.576, còn đĩa vuông plate-003 chỉ 0.075 — ngưỡng 0.07 biết plate-003
+# thành lá (nó có aspect 1.159 ≥ 1.15 vì fit ellipse của hình vuông bị nghiêng).
+# 0.20 nằm giữa hai nhóm: 2.7× trên vuông, 2.9× dưới lá.
+LEAF_MIN_AMPLITUDE = 0.20
 SQUARE_MIN_K4 = 0.030
 SCALLOP_MIN_K6 = 0.010
 

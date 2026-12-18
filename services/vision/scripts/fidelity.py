@@ -297,7 +297,6 @@ def main_check():
         photo = Image.open(io.BytesIO(raw)).convert("RGB").resize((SIZE, SIZE), Image.LANCZOS)
         photo_rgb = np.asarray(photo, dtype=np.float64)
         seg = M.Segmenter("u2netp", 256)
-        photo_mask, _ = seg.alpha_mask(raw)
 
         # Truyền ĐÚNG như FE/API thật sự truyền: hint từ productId, và
         # `autoIsolate: true` (DesignContext luôn gửi cờ này). Trước đây cổng
@@ -315,6 +314,20 @@ def main_check():
         if status == "rejected":
             rows.append((name, status, model_type, None, None, None, None, None))
             continue
+
+        # R29: mask tham chiếu là ĐÚNG mask đường sản phẩm dựng dáng từ nó
+        # (`main` thay mask bằng `shape["mask"]` khi autoIsolate tách được một
+        # vật, và trả nó ở `maskPng`). Trước đây cổng dùng `alpha_mask` gốc:
+        # với plate-001 (3 đĩa lá rời) nó là mask của CẢ BA (11128 px) trong
+        # khi mesh là MỘT đĩa giữa (mask 3972 px) — IoU 0.417 giả; dùng mask
+        # sản phẩm thì IoU 0.936 (đúng đường sản phẩm). Fallback `alpha_mask`
+        # chỉ khi API không trả mask.
+        if res.get("maskPng"):
+            photo_mask = np.asarray(
+                Image.open(io.BytesIO(base64.b64decode(res["maskPng"].split(",", 1)[1])))
+            ) > 128
+        else:
+            photo_mask, _ = seg.alpha_mask(raw)
 
         scene = trimesh.load(
             trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
@@ -396,7 +409,7 @@ def main_check():
 
     flat_rows = [r for r in rows if r[2] in FLAT and r[5] is not None
                  and measured_from_photo(r)]
-    bad_flat = [(r[0], round(r[5], 3)) for r in flat_rows
+    bad_flat = [(r[0], round(r[3], 3)) for r in flat_rows
                 if r[3] is not None and r[3] < MIN_PLATE_IOU]
     check("đĩa/bát khớp silhouette ở góc nhìn thật", not bad_flat, str(bad_flat))
 

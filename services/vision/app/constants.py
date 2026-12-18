@@ -19,6 +19,24 @@ PLATE_MAX_HEIGHT_RATIO = 0.47
 BOWL_MAX_HEIGHT_RATIO = 0.75
 BOWL_MIN_RIM_RATIO = 0.88
 
+# R7d: đo góc nâng từ CUNG ELLIPSE MIỆNG bằng fit bậc hai w² = a·d + b·d² trên
+# L hàng đầu: cung vành bán kính R chiếu thành w² = 2R·sin(e)·d − d² (d = hàng
+# cách đỉnh), nên sin e = √(−1/b). Chọn L có rms ≤ tol·maxR và d0 = −a/2b sát L
+# nhất. Đo trên hình tổng hợp: e 10/20/30° lệch ≤ 0.5°, H/D lệch ≤ 2.5%.
+ELEVATION_ARC_TOL_REL = 0.03
+ELEVATION_ARC_MAX_L = 95
+ELEVATION_ARC_MIN_L = 4
+ELEVATION_ARC_MAX_SIN2 = 0.88
+# Bán kính vành đo được phải ≥ ngưỡng này (tỉ lệ maxR) mới tin cung; nếu không
+# (miệng hẹp, nắp/núm trên cốc như mug-003, tay quai) → dùng phép đo cũ.
+# Đo được: vase-003 rim=0.66 → nếu tin cung thì capDark 60.8 (fail >60);
+# loại cung → giữ góc cũ 7.6° và capDark 44.0.
+ELEVATION_ARC_MIN_RIM_FRAC = 0.70
+# Đáy cung ellipse cũng nằm trong silhouette: w² = α·d + β·d² với β = −1/sin²e
+# cố định; R_foot = α·sin(e)/2 (trung vị qua các L khớp rms).
+FOOT_ARC_TOL_REL = 0.03
+FOOT_ARC_MAX_L = 75
+
 # Góc nâng TIN ĐƯỢC của một silhouette. Ảnh chụp sản phẩm gốm thật hầu như luôn
 # ở 0–40°: máy ảnh đặt ngang tầm món hàng, không bao giờ chúc xuống 77°. Khi phép
 # đo từ silhouette trả về góc lớn hơn trần này thì nguyên nhân KHÔNG phải "ảnh

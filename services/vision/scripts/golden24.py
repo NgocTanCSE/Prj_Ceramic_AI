@@ -8,11 +8,15 @@ from app import main
 SAMPLES = "FE/src/data/processed"
 
 if __name__ == "__main__":
-    expected_rejected = {
-        "bowl-001": "pile", "bowl-003": "pile", "bowl-006": "pile",
-        "plate-001": "group", "vase-005": "group",
+    # R25: ảnh chồng vật + có nhãn (ở đây là `pottery-…`) dựng DÁNG MẪU
+    # `partial` (không rejected); R16: đĩa mặt bằng cũng `partial` (rim outline,
+    # section reference). Nên 10 ảnh partial, 0 rejected, 14 ok.
+    expected_rejected = {}
+    expected_partial = {
+        "bowl-001", "bowl-003", "bowl-006",
+        "plate-001", "plate-002", "plate-003", "plate-004", "plate-005", "plate-006",
+        "vase-005",
     }
-    expected_partial = {"plate-002", "plate-003", "plate-004", "plate-005", "plate-006"}
     expected_ok = {
         "bowl-002", "bowl-004", "bowl-005",
         "mug-001", "mug-002", "mug-003", "mug-004", "mug-005", "mug-006",
@@ -45,8 +49,9 @@ if __name__ == "__main__":
     rejected = {n: r["reason"] for n, r in rows if r["status"] == "rejected"}
 
     check("14 ảnh dựng hoàn toàn từ ảnh", ok_names == expected_ok, f"{len(ok_names)}: {sorted(ok_names)}")
-    check("5 đĩa top-down là partial", partial_names == expected_partial, f"{len(partial_names)}: {sorted(partial_names)}")
-    check("5 ảnh bị loại đúng lý do", rejected == expected_rejected, str(rejected))
+    check("10 ảnh partial (đĩa mặt bằng + chồng có nhãn dáng mẫu)",
+          partial_names == expected_partial, f"{len(partial_names)}: {sorted(partial_names)}")
+    check("không ảnh nào bị loại khi có nhãn (R25)", rejected == expected_rejected, str(rejected))
 
     wrong_types = {n: by_name[n]["modelType"] for n in expected_types
                    if by_name[n]["modelType"] != expected_types[n]}

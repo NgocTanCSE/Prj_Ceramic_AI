@@ -120,6 +120,14 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
         full_mask = np.asarray(
             Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
         ) > 128
+        # R14b: `body_center`/`body_half` là tỉ lệ theo bề rộng ẢNH GỐC (main
+        # chia `axisX / mask_w` với mask_w = chiều rộng ảnh đo). Crop bbox phía
+        # dưới làm đổi gốc toạ độ: phải nhân với bề rộng ảnh TRƯỚC khi crop rồi
+        # trừ x0, không được nhân với (x1−x0+1) của bbox. Trước đây trộn hai
+        # đơn vị này nên vật lệch tâm (cốc có quai) bị cắt lệch hẳn sang phải:
+        # đo trên ảnh tổng hợp thân xanh/đỏ tâm 180/400 → texture chỉ còn 1.6%
+        # xanh (mất nửa trái thân).
+        photo_w_orig = float(img.width)
         ys, xs = np.nonzero(full_mask)
         if xs.size:
             pad = max(2, int(0.02 * max(xs.max() - xs.min(), ys.max() - ys.min())))
@@ -139,12 +147,12 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
         # pixel: `axisX` bên silhouette đo trên mask 256px còn ảnh gốc 750px,
         # trộn hai đơn vị này từng làm dải bị cắt lệch hẳn sang một bên.
         if body_center is not None and body_half is not None:
-            cx_img = x0 + float(body_center) * float(x1 - x0 + 1)
-            half_img = float(body_half) * float(x1 - x0 + 1)
-            bx0 = int(round(max(x0, min(x1 - 2, cx_img - half_img))))
-            bx1 = int(round(max(bx0 + 2, min(x1, cx_img + half_img))))
-            img = img.crop((bx0 - x0, 0, bx1 - x0 + 1, img.height))
-            full_mask = full_mask[:, bx0 - x0:bx1 - x0 + 1]
+            cx_img = float(body_center) * photo_w_orig - x0
+            half_img = float(body_half) * photo_w_orig
+            bx0 = int(round(max(0, min(img.width - 2, cx_img - half_img))))
+            bx1 = int(round(max(bx0 + 2, min(img.width - 1, cx_img + half_img))))
+            img = img.crop((bx0, 0, bx1 + 1, img.height))
+            full_mask = full_mask[:, bx0:bx1 + 1]
 
         img = _resize_to(img, size)
         mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.BILINEAR)

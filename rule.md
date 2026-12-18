@@ -180,6 +180,56 @@ bị che trước đây vì `_open_form_rim` luôn san phẳng phần đuôi; R6
 aspect để quyết định có cắt hay không. Hai đại lượng phải tách bạch: `curve` quyết
 định **hình dáng** thân, `span_rows` của cả silhouette quyết định **bề cao** H.
 
+### R7d. Góc nâng và bán kính vành/chân phải lấy từ CUNG ELLIPSE, không từ tỉ lệ một hàng
+
+**Triệu chứng:** `estimate_view_elevation` từng chỉ lấy điểm đầu/cuối silhouette;
+trên hình tổng hợp biết trước cung ellipse, e = 10° đo ra 6.9° (sai 3.1°), kéo
+theo H/D lệch 8–30% ở vật đứng.
+
+**Nguyên nhân:** bán kính hàng `w(d)` của cung ellipse vành có dạng bậc hai
+`w² = 2R·sin(e)·d − d²`; lấy một hàng (hoặc đỉnh cung) làm `R` là trộn hình
+chiếu với bán kính thật.
+
+**Luật:** fit `w² = a·d + b·d²` trên L hàng đầu (`_fit_rim_arc`),
+`sin e = √(−1/b)`, `R_rim = a·sin e / 2`; chọn L có
+`rms ≤ ELEVATION_ARC_TOL_REL·maxR = 0.03·maxR` và `d0 = −a/(2b)` sát L nhất,
+`sin²e < ELEVATION_ARC_MAX_SIN2 = 0.88`. Đáy cũng là cung ellipse
+(`β = −1/sin²e` cố định): `_fit_foot_arc` lấy trung vị `R_foot` qua ≥2 L khớp
+`rms ≤ FOOT_ARC_TOL_REL·maxR = 0.03·maxR`; cắt hàng cung đáy khỏi `curve`
+(`cut = round(foot_frac·maxR·sin e) − trim_rows`) và truyền `foot_radius` từ cung
+khi có.
+
+**Fallback legacy:** `_legacy_rim_elevation` khi fit fail hoặc
+`rim_frac = R_rim/maxR < ELEVATION_ARC_MIN_RIM_FRAC = 0.70` (miệng hẹp/nắp trên
+cốc; vase-003 rim=0.66, mug-003 0.13, vase-002 0.43 — tin cung thì capDark 60.8
+> 60 và H/D hỏng).
+
+**Bù H/D:** `A = span/(2·maxR) = (H/D)·cos e + ½·(rim_frac + foot_frac)·sin e`
+(vành trên lùi `R_rim·sin e`, đáy dưới tiến `R_foot·sin e` — hai phía nên trung
+bình ½) ⇒ `H/D = (A − ½·(rim+foot)·sin e)/cos e`. Nhánh fallback giữ công thức
+cũ `(rimRatio + footR/maxR)·sin e` đã canh trên ảnh thật vì rim/foot đo không
+đủ tin.
+
+**Bằng chứng số** (`test_elevation_arc_fit_recovers_angle_and_height_on_synthetic`
+— đỏ trước: e=10° → 6.9°; sau xanh): sau sửa trên hình tổng hợp cyl
+e 10/20/30/40° → 9.1/20.0/30.3/40.6° (H/D lệch +2/+1/0/0%), tall
+9.0/20.0/30.3/40.5°, bowl 9.1/19.0/31.2/40.6° (≤4%), mug 9.0/20.0/30.3/40.8°,
+vase-001 9.0/19.6/30.1/40.5°; vase/narrown fallback legacy lệch ≤13% ở 40°
+(không tin cung vì rim < 0.70 hoặc fit fail). Trên ảnh thật, cung nhận cho
+bowl-002/004/005 và mug-001/002/005; còn lại fallback.
+
+### R7e. Góc nghiêng đĩa phải là `asin(minor/major)`, không `acos`
+
+**Bất biến:** `pipeline.plan_footprint.tiltDeg = degrees(asin(min(1, 1/aspect)))`
+với `aspect = major/minor` của ellipse fit.
+
+**Kiểm:** `test_plan_footprint_tilt_deg_uses_asin_of_minor_over_major` — đỏ với
+code cũ: aspect=2 cho 60° (góc phụ) thay vì 30°; sau xanh 30°. plate-004 thật
+aspect 1.7871 → 34.03° (cũ 55.97°).
+
+**Lý do:** đĩa tròn nghiêng e chiếu thành ellipse có `minor/major = sin e` ⇒
+`e = asin(minor/major)`.
+
 ---
 
 ## R8. `u` phải theo phép chiếu của ảnh (sin φ), không theo góc φ hay theo x
@@ -334,6 +384,22 @@ với ngưỡng tự chọn; cùng một ảnh, đỉnh phụ trên thân/thành
 (kẹp tối thiểu 1). Hai thuật toán khác nhau cho hai câu trả lời khác nhau là lỗi
 thiết kế, không phải lỗi ngưỡng.
 
+### R13b. Ngưỡng họ lá đo bằng biên độ sau khử phối cảnh, ngưỡng 0.20 không 0.07
+
+**Triệu chứng:** sau khi khử phối cảnh dọc trục y (R16b), plate-003 (đĩa vuông)
+bị gọi `plate-leaf` và làm `test_top_down_plate_is_partial_with_measured_rim` đỏ.
+
+**Nguyên nhân:** đường viền lá thật đo 0.576 nhưng đĩa vuông plate-003 đo
+0.075 và aspect fit ellipse 1.159 ≥ 1.15 (fit ellipse của hình vuông nghiêng
+cũng dài hơn rộng) — ngưỡng cũ 0.07 đủ để plate-003 lọt vào họ lá. Vuông có
+`k4 = 0.050 ≥ 0.030`, lá có hài bậc 2/4 lớn và biên độ gấp 7.7 lần.
+
+**Luật:** `LEAF_MIN_AMPLITUDE = 0.20` (2.7× trên vuông 0.075, 2.9× dưới lá
+0.576), giữ `aspect ≥ 1.15` để loại đĩa tròn nhiễu.
+
+**Kiểm:** `families/__init__.py` — đỏ trước (plate-003 = plate-leaf), xanh sau
+(plate-003 = plate-square — `test_top_down_plate_is_partial_with_measured_rim`).
+
 ---
 
 ## R14. Dải ảnh dùng cho texture là BỀ MẶT TRÒN XOAY, không phải cả bbox
@@ -369,6 +435,26 @@ bằng mắt — một texture 75% màu phẳng là dấu hiệu crop sai, khôn
 còn lý do tồn tại — và nó chính là thứ biến quai cốc thành phiến xám (quai là vật
 không tròn xoay, `u` trải theo x nên rơi đúng vào vùng bị fade).
 
+### R14b. Đơn vị `body_center`/`body_half` là bề rộng ẢNH GỐC trước crop
+
+**Triệu chứng:** với vật lệch tâm (cốc có quai), dải texture bị cắt lệch hẳn sang
+một bên; đo trên ảnh tổng hợp thân xanh/đỏ tâm 180/400 (bề rộng ảnh gốc 400px):
+texture chỉ còn 1.6% xanh (mất nửa trái thân).
+
+**Nguyên nhân:** `main` truyền `body_center = axisX / mask_w`, `body_half =
+maxRowRadius·1.02/mask_w` với `mask_w` là bề rộng ẢNH GỐC. `texture.build_texture`
+crop bbox mask rồi còn nhân `body_center` với `(x1 − x0 + 1)` của bbox rồi cộng
+`x0` — trộn hai đơn vị. Gốc toạ độ đổi sau crop nên phải nhân với bề rộng ảnh
+TRƯỚC khi crop rồi trừ `x0`:
+
+```python
+cx_img   = body_center * photo_w_orig - x0
+half_img = body_half   * photo_w_orig
+```
+
+**Kiểm:** `test_texture_crop_uses_photo_width_units` — ảnh tổng hợp tâm 180/400:
+code cũ 1.6% xanh; sau sửa 41.9% xanh / 57.5% đỏ (đúng hai nửa thân).
+
 ---
 
 ## R15. Một họ dáng = một module; số dùng chung chỉ một nguồn
@@ -389,12 +475,57 @@ chỉnh đĩa lá làm lệch đĩa sóng.
 ## R16. Đĩa phẳng: bán kính theo góc phải lấy từ đường viền ĐO ĐƯỢC
 
 **Bất biến:** với mọi đĩa, `shapeSource["rim"] == "outline"` và
-`abs(mesh_radius(θ) - photo_radius(θ)) ≤ 0.02` tại mọi θ (trung bình).
+`abs(mesh_radius(θ) − photo_radius(θ)) ≤ 0.020` tại mọi θ (trung bình), đỉnh
+≤ 0.060.
 
-**Kiểm:** `scripts/outline_check.py` — sai số trung bình ≤ 0.02. Đo được: 0.000–0.008
-trên 6 đĩa.
+**Kiểm:** `scripts/outline_check.py` (trung bình + đỉnh), `compare` + `direct_top_compare`.
+Sau sửa: 6 đĩa trung bình 0.0004–0.0078, đỉnh 0.002–0.041.
 
 **Lý do:** dựng từ 4 hài FFT với biên độ kẹp `0.08` thì đĩa vuông/sóng/lá đều ra tròn.
+
+### R16b. Khử phối cảnh đĩa: kéo DỌC TRỤC Y 1/sin e, không xoay theo trục dài ellipse
+
+**Bất biến:** `outline._polar_outline(contour, cx, cy, stretch_y = 1/sin e, bins)`
+với `sin e = min(b/a)` của ellipse fit, **thông xoay theta** (`theta = 0`); bin
+i ứng với góc ẢNH TUYỆT ĐỐI `θ = 2πi/bins` (`x` phải, `y` xuống), không cộng `π`.
+`mesh.apply_plan_outline` tra bin theo `atan2(-y_revolve, x) = atan2(y_ảnh, x)`
+— trùng đúng góc ảnh. `outline_check.direct_top_compare` đo mesh top-view với
+mask ảnh TRỰC TIẾP (shift 0°), không dùng chung quy ước với bên dựng.
+
+**Red-proof:** thêm `+π`: 6/6 đĩa FAIL, plate-001 lệch 0.0824 và chỉ khớp khi
+xoay 180°; bỏ `+π` + kéo dọc trục y: plate-001 0.0078@0° (trước đây 0.0102
+nhưng phép khử cũ xoay theo trục dài ellipse nên IoU ảnh thật của plate-001 chỉ
+0.627; kéo dọc trục y cho IoU 0.936). Trên hình vuông tổng hợp xoay 0/30/45/60°:
+mesh-vs-ảnh trung bình 0.0138–0.0151 (cùng phép đo). Các đĩa khác: plate-002
+0.0010, plate-003 0.0021, plate-004 0.0010, plate-005 0.0004, plate-006 0.0008.
+
+### R16c. Bin `radii[i]` là bin ĐẶT GIỮA tại `θ = 2πi/bins`
+
+**Bất biến:** mọi bên bin theo cùng quy ước
+`idx = floor(ang/(2π)·bins + 0.5) mod bins` (`outline._polar_outline`,
+`outline_check.photo_top_radial`, `mesh_top_radial`, `mesh_outline`); `radii[i]`
+là bán kính tại góc `i·2π/bins`, `apply_plan_outline`/`sample_outline` nội suyến
+tại `pos = θ/(2π)·bins` (trùng tâm bin).
+
+**Triệu chứng:** bản cũ `floor(ang/(2π)·bins)` (bin bắt đầu tại `i·step`, tâm
+lệch nửa bin ≈ 1.9°) trong khi mesh nội suyến `radii` tại đúng `i·step` — đỉnh
+lá plate-001 lệch nửa bin: `direct_top_compare` trung bình **0.0203** (> 0.020
+FAIL), đỉnh **0.129**. Đặt giữa: 0.0127 (còn đỉnh 0.069) → sau R16d 0.0078/0.041.
+
+**Kiểm:** `test_plate_mesh_top_view_matches_photo_without_rotation` (assert trung
+bình ≤ 0.020 — đỏ với bin cũ).
+
+### R16d. Làm mượt ĐỐI XỨNG hai vế với cùng kernel trước khi so bán kính
+
+**Bất biến:** `outline.plan_outline` lọc `radii` bằng kernel [1,2,3,2,1]/9 trên
+96 hướng (≈19°); `outline_check.photo_top_radial` phải lọc ĐÚNG kernel đó trước
+khi chuẩn hoá (đây là phép đo, không phải nới ngưỡng: giữ nguyên 0.020/0.060).
+
+**Triệu chứng:** chỉ outline được lọc còn ảnh lấy max thô: đỉnh lá plate-001 hụt
+3.5% ở bin 24 — peak **0.069** > 0.060 (FAIL); lọc cả hai vế: peak **0.041**.
+
+**Kiểm:** `test_plate_mesh_top_view_matches_photo_without_rotation` (assert đỉnh
+≤ 0.060 — đỏ khi bỏ lọc ảnh).
 
 ---
 
@@ -575,3 +706,49 @@ texture theo thân".
 trả `partial`, nên bát đứng bị UV chiếu phẳng từ trên (u=x, v=z) → hoa văn lộn
 ngược, hoa ở đáy thay vì miệng. Đã chứng minh cổng đỏ được: bỏ điều kiện
 `footprint is not None` → cổng đỏ cả 4 ảnh bowl-001/003/006, vase-005.
+
+---
+
+## R28. `estimate_modulation` phải được gọi, và mesh chỉ ép MỘT trong hai (outline hặc modulation)
+
+**Bất biến 1:** với `model_type in ("plate", "bowl")`, `pipeline.analyze` phải
+gọi `estimate_modulation(mask)` và trả `modulation.source == "measured"` khi
+đường viền có hài thật (`k ≥ 3`, `0.010 ≤ amplitude ≤ 0.08`), `"none"` khi tròn
+(plate-005). Trước đây nhánh đĩa trả literal `source: none` nên
+`estimate_modulation` là dead code — mọi đĩa mất thông tin múi mà không cổng nào
+đỏ (`test_plate_modulation_measures_scalloped_and_square_outline` đỏ trước:
+plate-003 source none; sau xanh: plate-002 k=6 a=0.0139, plate-003 k=4 a=0.0527,
+plate-004 k=6 a=0.0127, plate-006 k=6 a=0.0134; plate-001/005 none —
+`test_round_plate_and_vase_do_not_invent_modulation`).
+
+**Bất biến 2:** `mesh.build_mesh`: `if plan_outline: apply_plan_outline(mesh,
+points, plan_outline) else: apply_modulation(mesh, points, modulation)` — KHÔNG
+cộng cả hai. Cả hai đều là cùng biên độ bán kính theo góc lấy từ cùng một đường
+viền ảnh; cộng lại thành nhân đôi.
+
+**Bằng chứng số:** trước gating, plate-003 top-view lệch **0.0357** (> 0.02),
+`meshAmp` 0.104 so với ảnh 0.069; sau gating plate-003 top 0.0021/đỉnh 0.006
+(`outline_check.py`). Các đĩa khác giữ ≤ 0.0078.
+
+**Lý do:** `analyze` trả `"none"` từng che lỗi nhân đôi này cho tới khi R28 bật
+`estimate_modulation` — hai sửa phải đi cùng nhau.
+
+---
+
+## R29. `fidelity.py` chấm IoU trên ĐÚNG mask đường sản phẩm dựng từ đó
+
+**Bất biến:** với ảnh mà `autoIsolate` tách được một vật, `fidelity.py` phải lấy
+mask tham chiếu từ `res["maskPng"]` (mask `main` đã thay bằng `shape["mask"]` và
+người dùng thấy), chỉ fallback `alpha_mask` gốc khi API không trả mask. Đồng
+thời cổng "đĩa/bát khớp silhouette" phải in **IoU** (r[3]), không in H/D (r[5]).
+
+**Bằng chứng số:** plate-001 là 3 đĩa lá rời: `alpha_mask` gốc = 11128 px (cả ba
+đĩa), mesh là MỘT đĩa giữa (mask sản phẩm 3972 px). So mesh đơn với mask ba đĩa:
+IoU **0.417** (FAIL giả); với mask sản phẩm: **0.936**. Sau sửa `fidelity.py`
+PASS 0 lỗi (trước đây báo FAIL plate-001 `('plate-001', 0.156)` — con số 0.156
+là H/D in nhầm chỗ, IoU thật 0.652).
+
+**Lý do:** cổng phải đo đúng đường sản phẩm đi: `main` dựng dáng từ mask đã tách
+và trả nó ra `maskPng`; chấm một mesh đơn với mask của bộ ba vật là câu hỏi vô
+nghĩa. Số IoU giả 0.417 → 0.936 cũng cho thấy vì sao phải sửa cổng chứ không
+phải sửa hình học.

@@ -183,7 +183,10 @@ def plan_footprint(mask, bbox):
         }
     tilt_deg = None
     if ellipse is not None and ellipse["aspect"] > 1e-6:
-        tilt_deg = round(math.degrees(math.acos(min(1.0, min(1.0, 1.0 / ellipse["aspect"])))), 2)
+        # R7e: đĩa tròn nghiêng góc e ⇒ ellipse mặt bằng có minor/major = sin e,
+        # nên góc nghiêng = asin(minor/major) = asin(1/aspect). Bản cũ dùng acos
+        # → góc PHỤ (aspect=2: 60° thay vì 30°).
+        tilt_deg = round(math.degrees(math.asin(min(1.0, 1.0 / ellipse["aspect"]))), 2)
     return {
         "halfWidth": half_width,
         "sceneScale": scene_scale,
@@ -529,6 +532,12 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
             # kiểm tra được mà không phải đoán lại.
             result["planOutline"] = dish_outline
             result["shapeSource"]["rim"] = "outline"
+        # R28: đo lại chuỗi hài vành từ silhouette mặt bằng (k=4 vuông, k=6 sóng).
+        # `analyze` từng trả literal `source: none` khiến `estimate_modulation`
+        # thành dead code: mọi đĩa mất thông tin múi mà không cổng nào đỏ.
+        # Chỉ đo cho đĩa/bát; luôn giữ `rim: outline` (outline là nguồn hình dạng).
+        if want_modulation and model_type in ("plate", "bowl"):
+            result["modulation"] = estimate_modulation(mask)
         elevation = families_elevation(dish_outline, model_type, mask)
         result["viewElevationDeg"] = None if elevation is None else round(elevation, 1)
         return result

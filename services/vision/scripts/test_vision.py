@@ -1,18 +1,96 @@
 import base64
 import io
+import math
 import os
 import sys
 
 import cv2
 import numpy as np
 import trimesh
+from PIL import Image, ImageDraw
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
-from app import main, mesh as mesh_mod, silhouette
+from app import archetype, main, mesh as mesh_mod, silhouette
 
 SAMPLES = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "..", "..",
                        "FE", "src", "data", "processed")
+
+
+def _synthetic_mask(anchors, true_aspect, model_type, elevation_deg, size=256):
+    """Silhouette của vật biết trước H/D, chụp ở góc nâng cho trước.
+
+    Dùng chính `archetype` + `mesh.build_mesh` của sản phẩm để hình chiếu có cùng
+    phép chiếu trực giao `y' = y·cos e − z·sin e` với `fidelity.py`.
+    """
+    radius = 0.5
+    height = true_aspect * 2.0 * radius
+    spec = archetype.PROFILE_SPEC[model_type]
+    xs = [a[0] for a in anchors]
+    rs = [a[1] for a in anchors]
+    outer = [{"y": (i / 128.0) * height,
+              "r": float(np.interp(i / 128.0, xs, rs)) * radius}
+             for i in range(129)]
+    closed = archetype.build_closed_profile_from_outer(outer, {
+        "model_type": model_type, "height": height, "max_radius": radius,
+        "thickness_ratio": spec["thickness_ratio"], "foot_ratio": spec["foot_ratio"],
+        "foot_height_ratio": spec["foot_height_ratio"],
+        "rim_round_ratio": spec["rim_round_ratio"],
+        "outer_samples": 128, "rim_segments": 12,
+    })
+    points = [{"x": round(p["x"], 5), "y": round(p["y"] - height / 2.0, 5)}
+              for p in closed["points"]]
+    mesh = mesh_mod.build_mesh(points, {"k": 0, "amplitude": 0, "phase": 0,
+                                        "source": "none", "harmonics": []}, [], model_type)
+    v = mesh.vertices
+    e = math.radians(elevation_deg)
+    pts = np.stack([v[:, 0], v[:, 1] * math.cos(e) - v[:, 2] * math.sin(e)], axis=1)
+    lo, hi = pts.min(0), pts.max(0)
+    span = np.maximum(hi - lo, 1e-9)
+    canvas = 512
+    margin = 30
+    scale = (canvas - 2 * margin) / span.max()
+    norm = (pts - lo) * scale + margin
+    norm[:, 1] = (canvas - 1) - norm[:, 1]
+    img = Image.new("L", (canvas, canvas), 0)
+    draw = ImageDraw.Draw(img)
+    for tri in norm[mesh.faces]:
+        draw.polygon([tuple(map(float, p)) for p in tri], fill=255)
+    return (np.asarray(img.resize((size, size), Image.BILINEAR)) > 127).astype(np.uint8)
+
+
+def test_elevation_arc_fit_recovers_angle_and_height_on_synthetic():
+    """Góc nâng đo từ CUNG ELLIPSE MIỆNG phải đo được trên hình tổng hợp có đáp án.
+
+    R7d: phép đo cũ (chỗ biên "thôi nở") đọc thấp hơn thật: trụ e=30° đo ra
+    13.0° và bù thiếu ½ hệ số hình chiếu → H/D phóng +17%. Hình tổng hợp dựng
+    bằng chính archetype + mesh của sản phẩm nên đáp án biết chắc: e và H/D.
+    """
+    cases = [
+        ("cyl", [(0.0, 1.0), (1.0, 1.0)], 1.0, "mug"),
+        ("vase-001", [(0.0, 0.25), (0.25, 0.45), (0.5, 0.9),
+                      (0.75, 1.0), (1.0, 0.99)], 1.304, "vase"),
+    ]
+    for name, anchors, true_aspect, mt in cases:
+        for e_true in (10, 20, 30):
+            mask = _synthetic_mask(anchors, true_aspect, mt, e_true)
+            box = silhouette.bbox_of(mask)
+            profile = silhouette.measure_profile(mask, box, mt)
+            est = silhouette._rim_ellipse_elevation(mask)
+            assert est is not None, f"{name} e={e_true}: không đo được góc nâng"
+            err_deg = abs(math.degrees(est) - e_true)
+            assert err_deg <= 2.0, (
+                f"{name} e={e_true}: đo {math.degrees(est):.1f}°, lệch {err_deg:.1f}°"
+            )
+            prod_est = silhouette.estimate_view_elevation(profile, mt, mask)
+            assert prod_est is not None, f"{name} e={e_true}: estimate trả None"
+            lathe = silhouette.extract_lathe_profile(mask, box, mt, elevation=prod_est)
+            got = lathe["meta"]["heightUnits"] / (2.0 * lathe["meta"]["maxRadius"])
+            err_hd = abs(got / true_aspect - 1.0)
+            assert err_hd <= 0.03, (
+                f"{name} e={e_true}: H/D {got:.3f} so với thật {true_aspect:.3f} "
+                f"(lệch {err_hd * 100:.1f}%)"
+            )
 
 
 def rasterize(vertices, faces, size=256):
@@ -137,6 +215,7 @@ def test_noise_amplitude_is_not_reported_as_petals():
     raw = open(os.path.join(SAMPLES, "pottery-plate-005.png"), "rb").read()
     result = main._process(raw, "pottery-plate-005")
     assert result["status"] == "partial", result["status"]
+    # R28: đĩa tròn không có họa tiết vành ⇒ modulation phải là `none`.
     assert result["modulation"]["source"] == "none", result["modulation"]
 
     canvas = np.zeros((256, 256), np.uint8)
@@ -144,6 +223,45 @@ def test_noise_amplitude_is_not_reported_as_petals():
     ellipse = (canvas > 127).astype(np.uint8)
     mod = pipeline.estimate_modulation(ellipse)
     assert mod["source"] == "none", mod
+
+
+def test_plate_modulation_measures_scalloped_and_square_outline():
+    """R28: `estimate_modulation` phải được GỌI trong `analyze` cho đĩa — không
+    phải dead code. Trước đây `analyze` trả literal `source: none` nên mọi đĩa
+    mất thông tin múi đã đo được (plate-003 vuông k=4, plate-002/004/006 sóng
+    k=6), trong khi MỌI cổng khác vẫn xanh.
+    """
+    expected = {
+        "plate-003": (4, 0.030, 0.080),
+        "plate-002": (6, 0.010, 0.080),
+        "plate-004": (6, 0.010, 0.080),
+        "plate-006": (6, 0.010, 0.080),
+    }
+    for name, (k, lo, hi) in expected.items():
+        raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
+        result = main._process(raw, "pottery-" + name, options=main.Options(autoIsolate=True))
+        mod = result["modulation"]
+        assert mod["source"] == "measured", (name, mod)
+        assert mod["k"] == k, (name, mod)
+        assert lo <= mod["amplitude"] <= hi, (name, mod)
+        # Đường viền thực (`planOutline`) vẫn là nguồn hình dạng chính; cờ
+        # `rim` không đổi.
+        assert result["shapeSource"]["rim"] == "outline", result["shapeSource"]
+        assert mod["harmonics"], (name, mod)
+
+
+def test_round_plate_and_vase_do_not_invent_modulation():
+    """R28: chỉ đĩa/bát mới đo modulation; thân tròn và bình không bịa múi."""
+    for name in ("plate-005", "vase-006", "bowl-002", "mug-002"):
+        raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
+        result = main._process(raw, "pottery-" + name, options=main.Options(autoIsolate=True))
+        mod = result["modulation"]
+        if name == "plate-005":
+            assert mod["source"] == "none", (name, mod)
+        else:
+            assert mod["source"] in ("none", "measured"), (name, mod)
+            if mod["source"] == "measured":
+                assert name in ("bowl-002",), f"{name} không được bịa múi: {mod}"
 
 
 def test_group_photo_without_hint_is_rejected():
@@ -268,6 +386,105 @@ def test_capacity_is_integrated_not_constant():
     assert bowl["volumeMl"] != mug["volumeMl"], "dung tích phải tính từ mesh, không dùng hằng số"
     assert 50 < mug["volumeMl"] < 1000, mug["volumeMl"]
     assert 100 < bowl["volumeMl"] < 2000, bowl["volumeMl"]
+
+
+def test_texture_crop_uses_photo_width_units():
+    """R14b: `body_center`/`body_half` tính theo bề rộng ẢNH GỐC, không theo bbox.
+
+    Ảnh tổng hợp 400×300: thân tròn tâm x=180 bán kính 60 (nửa trái xanh, nửa
+    phải đỏ) + quai kéo sang x=320 (bbox rộng 201px, lệch tâm). Texture phải
+    thấy cả nửa trái xanh lẫn nửa phải đỏ của thân. Lỗi cũ nhân tỉ lệ theo bề
+    rộng bbox (sau crop) → cắt lệch sang phải → chỉ còn 1.6% xanh.
+    """
+    from app import texture as texture_mod
+
+    width, height = 400, 300
+    img = Image.new("RGB", (width, height), (128, 128, 128))
+    draw = ImageDraw.Draw(img)
+    draw.ellipse((120, 90, 240, 210), fill=(30, 160, 60))
+    draw.rectangle((180, 90, 240, 210), fill=(200, 40, 40))
+    draw.rectangle((235, 120, 320, 180), fill=(200, 40, 40))
+    buf = io.BytesIO()
+    img.save(buf, format="PNG")
+    raw = buf.getvalue()
+    mask_img = Image.new("L", (width, height), 0)
+    md = ImageDraw.Draw(mask_img)
+    md.ellipse((120, 90, 240, 210), fill=255)
+    md.rectangle((235, 120, 320, 180), fill=255)
+    mask = np.asarray(mask_img) > 0
+    tex, _meta = texture_mod.build_texture(
+        raw, mask, size=128,
+        body_center=180.0 / width, body_half=60.0 * 1.02 / width,
+    )
+    arr = np.asarray(tex.convert("RGB"), dtype=np.float64)
+    band = arr[40:120]
+    green = float(((band[:, :, 1] > band[:, :, 0] + 30)).mean())
+    red = float(((band[:, :, 0] > band[:, :, 1] + 30)).mean())
+    assert green > 0.35, f"mất nửa trái thân: green={green:.3f} red={red:.3f}"
+    assert red > 0.35, f"mất nửa phải thân: green={green:.3f} red={red:.3f}"
+
+
+def test_plan_footprint_tilt_deg_uses_asin_of_minor_over_major():
+    """R7e: đĩa tròn nghiêng góc e có ellipse mặt bằng minor/major = sin e.
+
+    `tiltDeg` phải là asin(minor/major) = asin(1/aspect); bản cũ dùng
+    acos(1/aspect) — góc phụ (aspect=2 → 60° thay vì 30°).
+    """
+    from app import pipeline
+
+    canvas = np.zeros((300, 300), np.uint8)
+    cv2.ellipse(canvas, (150, 150), (80, 40), 0, 0, 360, 255, -1)
+    mask = (canvas > 127).astype(np.uint8)
+    footprint = pipeline.plan_footprint(mask, silhouette.bbox_of(mask))
+    assert footprint["ellipse"]["aspect"] > 1.5, footprint["ellipse"]
+    expected = math.degrees(math.asin(min(1.0, 1.0 / footprint["ellipse"]["aspect"])))
+    got = footprint["tiltDeg"]
+    assert got is not None, "tiltDeg phải có giá trị"
+    assert abs(got - expected) <= 0.5, f"tiltDeg={got} nhưng đúng là {expected:.2f}°"
+
+
+def test_outline_bin_angle_follows_image_axis_without_pi_flip():
+    """R16b: `radii[i]` ứng với góc ảnh TUYỆT ĐỐI θ_fit + 2πi/bins (không +π)."""
+    from app import outline as outline_mod
+
+    canvas = np.zeros((300, 300), np.uint8)
+    cv2.ellipse(canvas, (150, 150), (80, 40), 0, 0, 360, 255, -1)
+    cv2.circle(canvas, (150 + 82, 150), 14, 255, -1)  # bug ở phía +x ảnh
+    out = outline_mod.plan_outline(canvas > 127, bins=96)
+    assert out is not None
+    radii = np.asarray(out["radii"])
+    theta = float(out["theta"])
+    bins = int(out["bins"])
+    expected_idx = int(round(((0.0 - theta) % (2 * math.pi)) / (2 * math.pi) * bins)) % bins
+    got_idx = int(np.argmax(radii))
+    diff = min((got_idx - expected_idx) % bins, (expected_idx - got_idx) % bins)
+    assert diff <= 1, f"đỉnh outline ở bin {got_idx}, phải ở {expected_idx} (θ_fit={math.degrees(theta):.1f}°)"
+
+
+def test_plate_mesh_top_view_matches_photo_without_rotation():
+    """R16b: nhìn mesh TỪ TRÊN (y_world = +z) phải khớp bán kính ảnh ở shift 0°.
+
+    Phép đo trực tiếp trên đỉnh mesh, không đi qua `plan_outline` — nên không
+    thể "hai vế cùng sai cùng hướng" như `outline_check.compare` cũ (nó dùng
+    chung `_polar_outline` nên che lỗi lật 180°). Đo được khi còn `+π`:
+    plate-001 mean 0.0824, best khớp ở shift 180°; bỏ `+π`: 0.0102 ở 0°.
+    """
+    from scripts.outline_check import DISH_FAMILIES, MAX_MEAN_ERR, MAX_PEAK_ERR, direct_top_compare
+
+    for name in ("plate-001", "plate-003", "plate-004"):
+        raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
+        result = main._process(raw, "pottery-" + name, options=main.Options(autoIsolate=True))
+        assert result.get("family") in DISH_FAMILIES, result.get("family")
+        mask = np.asarray(Image.open(io.BytesIO(
+            base64.b64decode(result["maskPng"].split(",", 1)[1])))) > 128
+        stat = direct_top_compare(result, mask)
+        assert stat is not None, name
+        assert stat["mean"] <= MAX_MEAN_ERR, (
+            f"{name}: top-view lệch {stat['mean']:.4f} > {MAX_MEAN_ERR}")
+        assert stat["peak"] <= MAX_PEAK_ERR, (
+            f"{name}: đỉnh top-view lệch {stat['peak']:.4f} > {MAX_PEAK_ERR}")
+        assert stat["bestShiftBins"] == 0 or stat["bestShiftBins"] == -4, (
+            f"{name}: best shift {stat['bestShiftBins']} bin (lệch 180°?)")
 
 
 def test_corner_mask_fallback_matches_rembg_verdict():

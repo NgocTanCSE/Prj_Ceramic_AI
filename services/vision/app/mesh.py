@@ -235,9 +235,15 @@ def build_mesh(points, modulation=None, handles=None, archetype_type=None, heigh
     mesh, poly = _revolve(points, sections)
     if mesh is None:
         return None
-    mesh = apply_modulation(mesh, points, modulation)
+    # R28b: nếu đã ép `plan_outline` thì KHÔNG áp `modulation` nữa — cả hai đều
+    # là cùng biên độ bán kính theo góc lấy từ cùng một đường viền ảnh; cộng cả
+    # hai thành nhân đôi (plate-003: top-view lệch 0.0357 > 0.02, meshAmp 0.10 so
+    # với ảnh 0.069). Trước đây không lộ vì `analyze` trả modulation literal
+    # "none" nên `apply_modulation` chưa từng chạy cho đĩa.
     if plan_outline:
         mesh = apply_plan_outline(mesh, points, plan_outline)
+    else:
+        mesh = apply_modulation(mesh, points, modulation)
     mesh = _to_y_up(mesh)
     mesh.fix_normals()
 

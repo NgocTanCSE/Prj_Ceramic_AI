@@ -471,19 +471,148 @@ def measure_profile(mask, bbox, model_type="vase"):
     }
 
 
-def _rim_ellipse_elevation(mask):
-    """Góc nâng camera đo từ CUNG ELLIPSE MIỆNG trên silhouette (radian).
+def _half_width_rows(mask, model_type="vase"):
+    """Nửa bề rộng từng hàng từ TRÊN xuống, trừ tay quai nếu có.
 
-    Vật tròn xoay bán kính vành R nhìn ở góc nâng e: vành chiếu thành ellipse
-    bán trục ngang R, bán trục dọc R·sin(e). Đỉnh silhouette là điểm xa nhất của
-    vành; nửa bề rộng tăng dần tới R rồi mới thành đường gần thẳng đứng.
-    Vậy hàng mà biên "chuyển từ cong sang thẳng" (đạo hàm nửa bề rộng ≈ 0) cách
-    đỉnh đúng B = R·sin(e) hàng, và  e = asin(B / R).
-
-    Cách cũ dùng `heightRatio` cho CẢ hai vế của phương trình — mà `heightRatio`
-    chính là span/(2·maxR) — nên f(0) ≡ 0 và nó luôn trả 0° cho mọi vật không
-    phải đĩa. Đó là lý do mọi cốc/bình từng dựng như nhìn ngang hoàn toàn.
+    Cùng phép đo với `measure_profile` (trục đối xứng từ core span, bỏ cạnh quai
+    khi lệch > ASYM_RATIO) nhưng KHÔNG cắt bớt hàng — cung ellipse ở miệng và
+    đáy đều nằm ngoài khoảng `trimmed`. Trả (array, bbox, span_px, maxR).
     """
+    box = bbox_of(mask)
+    min_y, max_y = box["minY"], box["maxY"]
+    rows = []
+    for y in range(min_y, max_y + 1):
+        extent = _row_extent(mask, y)
+        if extent is None:
+            rows.append(None)
+            continue
+        core = _row_core_span(mask, y)
+        rows.append({
+            "y": y, "L": extent[0], "R": extent[1],
+            "coreWidth": core[1] - core[0] + 1,
+            "coreMid": (core[0] + core[1]) / 2.0,
+        })
+    solid = [r for r in rows if r]
+    if not solid:
+        return None
+    max_core = max(r["coreWidth"] for r in solid)
+    wide = [r for r in solid if r["coreWidth"] >= max_core * C.AXIS_ROW_KEEP_RATIO]
+    axis = _median([r["coreMid"] for r in (wide or solid)])
+
+    handle_band = None
+    if model_type == "mug":
+        hole = detect_handle_hole(mask, max(mask.shape))
+        if hole["box"]:
+            handle_band = (hole["box"]["minY"] - 2, hole["box"]["maxY"] + 2)
+
+    radii = []
+    for r in rows:
+        if not r:
+            radii.append(None)
+            continue
+        left = max(0.0, axis - r["L"])
+        right = max(0.0, r["R"] - axis)
+        in_handle = handle_band is not None and handle_band[0] <= r["y"] <= handle_band[1]
+        wide_ = max(left, right)
+        narrow = min(left, right)
+        asymmetric = wide_ > 1e-6 and (wide_ - narrow) / wide_ > C.ASYM_RATIO
+        radii.append(narrow if (in_handle or asymmetric) else (left + right) / 2.0)
+
+    filled = list(radii)
+    for i, v in enumerate(filled):
+        if v is not None:
+            continue
+        prev = next((filled[j] for j in range(i - 1, -1, -1) if filled[j] is not None), None)
+        nxt = next((filled[j] for j in range(i + 1, len(filled)) if filled[j] is not None), None)
+        filled[i] = (prev + nxt) / 2.0 if (prev is not None and nxt is not None) else (
+            prev if prev is not None else nxt)
+    arr = np.maximum(np.asarray(filled, dtype=np.float64), 0.0)
+    arr = _median_filter(arr, 1)
+    return arr, box, box["maxY"] - box["minY"] + 1, float(arr.max())
+
+
+def _fit_rim_arc(w, max_r):
+    """Fit `w² = a·d + b·d²` trên L hàng đầu (d = 1..L) — R7d.
+
+    Cung ellipse bán kính R dưới góc nâng e có nửa bề rộng ngang
+    w(d)² = 2·R·sin(e)·d − d² (d = số hàng cách đỉnh, vành ở d = R·sin e).
+    Vậy sin e = √(−1/b), R = a·sin(e)/2, d0 = −a/(2b) là hàng tới hạn. Chọn L
+    có rms ≤ tol·maxR và |d0 − L| nhỏ nhất, score ≤ max(6, 0.40·L) để bác fit
+    không chạm mép cung.
+    """
+    n = len(w)
+    if n < C.ELEVATION_ARC_MIN_L + 4 or max_r <= 2.0:
+        return None
+    tol = C.ELEVATION_ARC_TOL_REL * max_r
+    best = None
+    max_l = min(C.ELEVATION_ARC_MAX_L, n - 2)
+    for L in range(C.ELEVATION_ARC_MIN_L, max_l + 1):
+        d = np.arange(1, L + 1, dtype=np.float64)
+        obs = w[1:L + 1]
+        if np.any(obs <= 0):
+            continue
+        design = np.stack([d, d * d], axis=1)
+        coef, *_ = np.linalg.lstsq(design, obs * obs, rcond=None)
+        a, b = float(coef[0]), float(coef[1])
+        if a <= 1e-9 or b >= -1e-9:
+            continue
+        sin2 = -1.0 / b
+        if not (1e-4 < sin2 < C.ELEVATION_ARC_MAX_SIN2):
+            continue
+        sin_e = math.sqrt(sin2)
+        d0 = -a / (2.0 * b)
+        radius = a * sin_e / 2.0
+        pred = np.sqrt(np.maximum(0.0, design @ coef))
+        rms = float(np.sqrt(np.mean((pred - obs) ** 2)))
+        if rms > tol:
+            continue
+        score = abs(d0 - L)
+        if score > max(6.0, 0.40 * L):
+            continue
+        cand = (score, L, sin_e, radius, d0, rms)
+        if best is None or cand < best:
+            best = cand
+    if best is None:
+        return None
+    score, L, sin_e, radius, d0, rms = best
+    return {"sin": sin_e, "radius": radius, "d0": d0, "L": L, "rms": rms, "score": score}
+
+
+def _fit_foot_arc(w, sin_e, max_r):
+    """Fit cung ellipse ĐÁY với β = −1/sin²(e) cố định: w² = α·d + β·d².
+
+    w đảo từ đáy lên (d = hàng cách đáy). Bán kính chân R_foot = α·sin(e)/2; lấy
+    trung vị qua các L khớp rms ≤ tol (cần ≥ 2 L mới tin).
+    """
+    n = len(w)
+    if n < 6 or sin_e <= 1e-3 or max_r <= 2.0:
+        return None
+    bottom_up = w[::-1]
+    tol = C.FOOT_ARC_TOL_REL * max_r
+    beta = -1.0 / (sin_e * sin_e)
+    vals = []
+    max_l = min(C.FOOT_ARC_MAX_L, n - 2)
+    for L in range(2, max_l + 1):
+        d = np.arange(1, L + 1, dtype=np.float64)
+        obs = bottom_up[1:L + 1]
+        if np.any(obs <= 0):
+            continue
+        y = obs * obs - beta * d * d
+        alpha = float(np.dot(d, y) / max(float(np.dot(d, d)), 1e-9))
+        if alpha <= 1e-9:
+            continue
+        pred = np.sqrt(np.maximum(0.0, alpha * d + beta * d * d))
+        rms = float(np.sqrt(np.mean((pred - obs) ** 2)))
+        if rms > tol:
+            continue
+        vals.append(alpha * sin_e / 2.0)
+    if len(vals) < 2:
+        return None
+    return {"radius": float(np.median(vals)), "n": len(vals)}
+
+
+def _legacy_rim_elevation(mask):
+    """Phép đo CŨ (điểm biên thôi nở) — chỉ dùng làm dự phòng khi cung ellipse fail."""
     m = np.asarray(mask) > 0
     ys, xs = np.nonzero(m)
     if xs.size == 0:
@@ -499,15 +628,12 @@ def _rim_ellipse_elevation(mask):
     half = np.convolve(half, np.ones(3) / 3.0, mode="same")
     grad = np.gradient(half)
     peak = float(half.max())
-
-    # Hàng "chạm vành": nơi biên thôi nở ra (|dh| ≈ 0) sau khi đã đủ rộng.
     stop = None
     for i in range(2, half.size - 1):
         if abs(grad[i]) < 0.02 * peak and abs(grad[i + 1]) < 0.02 * peak and half[i] > 0.25 * peak:
             stop = i
             break
     if stop is None or stop < 1:
-        # Vật dạng trụ đứng: biên gần như thẳng ngay từ đầu → góc nâng nhỏ.
         return 0.0
     R = float(half[stop])
     if R <= 1e-6:
@@ -515,11 +641,59 @@ def _rim_ellipse_elevation(mask):
     return float(math.asin(min(1.0, max(0.0, stop / R))))
 
 
+def _arc_measurement(mask, model_type="vase"):
+    """Đo cung ellipse miệng + đáy; trả dict hoặc None nếu cung không đáng tin.
+
+    Bất biến: chỉ nhận khi bán kính vành đo được ≥ ELEVATION_ARC_MIN_RIM_FRAC
+    maxR (miệng hẹp/núm/tay quai làm cung đường kính hàng đầu không còn là
+    vành vật — tin nó sẽ đẩy góc nâng lệch, hậu quả là bù chiều cao sai).
+    """
+    measured = _half_width_rows(mask, model_type)
+    if measured is None:
+        return None
+    w, box, span_px, max_r = measured
+    top = _fit_rim_arc(w, max_r)
+    if top is None:
+        return None
+    rim_frac = min(1.2, top["radius"] / max(1e-6, max_r))
+    if rim_frac < C.ELEVATION_ARC_MIN_RIM_FRAC:
+        return None
+    foot = _fit_foot_arc(w, top["sin"], max_r)
+    foot_frac = min(1.2, foot["radius"] / max(1e-6, max_r)) if foot else None
+    return {
+        "elevation": math.asin(min(0.95, top["sin"])),
+        "sin": top["sin"],
+        "rimFrac": rim_frac,
+        "footFrac": foot_frac,
+        "footArc": foot,
+        "A": span_px / (2.0 * max_r),
+        "maxR": max_r,
+        "spanPx": span_px,
+        "top": top,
+    }
+
+
+def _rim_ellipse_elevation(mask, model_type="vase"):
+    """Góc nâng camera đo từ CUNG ELLIPSE MIỆNG trên silhouette (radian).
+
+    R7d: ưu tiên fit cung (`_arc_measurement`); nếu fit không đáng tin (miệng
+    hẹp, tay quai, cung bị cắt) quay về phép đo cũ `_legacy_rim_elevation` —
+    không bỏ luôn giá trị đo được như trước (bowl-001 từng ra None → dựng mất
+    tay quai). `model_type` để trừ tay quai khi đo.
+    """
+    arc = _arc_measurement(mask, model_type)
+    if arc is not None:
+        return arc["elevation"]
+    return _legacy_rim_elevation(mask)
+
+
 def estimate_view_elevation(profile, model_type, mask=None):
     """Góc nâng camera của ẢNH (radian) — đo từ hình dạng silhouette (R7).
 
     Đĩa nằm ngang: silhouette CHÍNH LÀ ellipse vành, nên bề dày/bề rộng = sin(e)
-    trực tiếp. Vật đứng: dùng cung ellipse ở đỉnh (`_rim_ellipse_elevation`).
+    trực tiếp. Vật đứng: cung ellipse ở đỉnh (`_rim_ellipse_elevation`), khớp
+    là fit bậc hai `w² = a·d + b·d²` (R7d) — phép đo cũ đọc thấp hơn thật 3–17°
+    tuỳ độ nở của vật.
     """
     max_r = float((profile or {}).get("maxR") or 0.0)
     span = float((profile or {}).get("spanRows") or 0.0)
@@ -527,15 +701,12 @@ def estimate_view_elevation(profile, model_type, mask=None):
     if model_type == "plate" and max_r > 1e-6 and span > 1e-6:
         return float(min(1.40, max(0.05, math.asin(min(1.0, span / (2.0 * max_r))))))
     if mask is not None:
-        arc = _rim_ellipse_elevation(mask)
+        arc = _rim_ellipse_elevation(mask, model_type)
         if arc is None:
             return None
         deg = math.degrees(arc)
         # Góc > MAX_TRUSTED_ELEVATION_DEG nghĩa là silhouette KHÔNG phải một vật
         # tròn xoay (chồng bát, đống bát, vật nằm nghiêng) — xem `constants.py`.
-        # Trả None để bên gọi dựng thẳng từ silhouette. Trước đây trả thẳng 77.3°
-        # cho bowl-003 và `1/cos(77.3°) = 4.55` thổi chiếc bát thành cái ống
-        # (H/D 2.647 so với ảnh 0.485).
         if deg > C.MAX_TRUSTED_ELEVATION_DEG:
             return None
         return float(min(1.35, max(0.0, arc)))
@@ -694,6 +865,24 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         curve = base_curve
         height_gain = 1.0
 
+    # R7d: hàng dưới cùng của silhouette là CUNG ELLIPSE CỦA CHÂN, không phải
+    # thành vật: nửa bề rộng chạy từ 0 lên tới R_foot trong R_foot·sin(e) hàng.
+    # Để nguyên các hàng đó trong `curve` thì thân mesh nhận bán kính đáy 0.18
+    # maxR thay vì 0.47 (bowl-005) → chiếu lại lệch 8%. Cắt đúng số hàng cung
+    # đáy để thân bắt đầu từ vành chân; `foot_radius` truyền vào là R_foot đo
+    # từ cung.
+    arc_info = None
+    elevation_rad = float(elevation or 0.0)
+    if elevation_rad > 1e-3:
+        arc_info = _arc_measurement(mask, model_type)
+    if arc_info is not None and arc_info["sin"] > 1e-3 and arc_info["footFrac"]:
+        foot_rows = arc_info["footFrac"] * max_r * arc_info["sin"]
+        trim_rows = max(0, int(round(box["maxY"] - profile["rowStart"])))
+        cut = int(round(foot_rows)) - trim_rows
+        if 0 < cut < curve.size - 8:
+            curve = curve[cut:]
+            height_gain = height_gain * (curve.size + cut) / max(1, curve.size)
+
     # Hai đại lượng KHÁC NHAU, phải giữ tách bạch:
     #   * `curve` (đã cắt ở hàng tiếp tuyến) quyết định HÌNH DÁNG thân;
     #   * bề cao của CẢ silhouette (`span_rows`) quyết định kích thước thật H.
@@ -710,22 +899,30 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         return float(curve[i0] * (1 - f) + curve[i1] * f)
 
     # R7: silhouette là HÌNH CHIẾU trực giao dưới góc nâng e. Với vật tròn xoay,
-    # bề cao biểu kiến = H·cos e + (R_rim + R_foot)·sin e — chú ý KHÔNG có ½:
-    # vành trên lùi về sau R_rim·sin e VÀ đáy dưới tiến ra trước R_foot·sin e,
-    # hai phần nằm về hai phía nên cộng đủ, không lấy trung bình.
-    #     H/D = (A − (rim+foot)·sin e) / cos e
-    # Kiểm chứng số: bowl-005 A=0.739, e=13.2°, rim=0.30, foot=0.26 → H/D=0.629;
-    # dựng mesh rồi chiếu lại ở e được 0.665 so với ảnh 0.735 (2 chỗ làm tròn
-    # của `rim`/`foot` đo từ mask). Bản dùng ½ cho 0.694 → mesh chiếu ra 0.809,
-    # sai 10.1%.
+    # bề cao biểu kiến A = span/(2R) = (H/D)·cos e + ½·(rim + foot)·sin e:
+    # vành trên lùi R_rim·sin e và đáy dưới tiến R_foot·sin e, cả hai chia cho
+    # đường kính 2R nên hệ số là ½. Bản trước ghi "không có ½" và lấy
+    # `rimRatio`/`footR` (đo ở hàng bị cắt) làm bán kính vành/chân → H/D sai
+    # +8…+54% trên hình tổng hợp ở e=20–40° (cyl +8%, bowl +23…+54%).
+    #
+    # R7d: nguồn `rim`/`foot` phải là CUNG ELLIPSE đo được (`_arc_measurement`)
+    # — cùng phép fit đã cho e. Khi cung không đáng tin (miệng hẹp, tay quai,
+    # nắp/núm) thì giữ nguyên công thức cũ với `rimRatio`/`footR` (đã canh
+    # trên 14 ảnh thật: H/D lệch ≤ 2%).
     core_width_px = max_r * 2.0
-    elevation = float(elevation or 0.0)
+    elevation = elevation_rad
     if aspect_ratio and aspect_ratio > 0:
         desired_aspect = float(aspect_ratio)
     elif elevation > 1e-3:
-        rim_ratio = float(profile.get("rimRatio") or 0.0)
-        foot_frac = float(foot_r) / max(1e-6, max_r)
-        apparent = (rim_ratio + foot_frac) * math.sin(elevation)
+        if arc_info is not None and arc_info["sin"] > 1e-3:
+            rim_ratio = arc_info["rimFrac"]
+            foot_frac = (arc_info["footFrac"] if arc_info["footFrac"] is not None
+                         else float(foot_r) / max(1e-6, max_r))
+            apparent = 0.5 * (rim_ratio + foot_frac) * math.sin(elevation)
+        else:
+            rim_ratio = float(profile.get("rimRatio") or 0.0)
+            foot_frac = float(foot_r) / max(1e-6, max_r)
+            apparent = (rim_ratio + foot_frac) * math.sin(elevation)
         desired_aspect = max(observed_aspect * 0.35,
                              (photo_aspect - apparent) / max(1e-6, math.cos(elevation)))
     else:
@@ -777,6 +974,11 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         })
 
     spec = PROFILE_SPEC.get(model_type) or PROFILE_SPEC["vase"]
+    # R7d: bán kính chân cũng lấy từ cung ellipse đáy khi cung đo được (foot_frac
+    # là tỉ lệ maxR, đã kiểm ≥ 2 độ dài L hội tụ); nếu không thì giữ footR cũ.
+    foot_pass_px = foot_r
+    if arc_info is not None and arc_info["footFrac"] is not None and arc_info["footFrac"] > 0:
+        foot_pass_px = arc_info["footFrac"] * max_r
     closed = build_closed_profile_from_outer(outer, {
         "model_type": model_type,
         "height": height_units,
@@ -785,7 +987,7 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         "foot_ratio": spec["foot_ratio"],
         "foot_height_ratio": spec["foot_height_ratio"],
         "rim_round_ratio": spec["rim_round_ratio"],
-        "foot_radius": foot_r * scene_scale * fit_scale,
+        "foot_radius": foot_pass_px * scene_scale * fit_scale,
         "outer_samples": num_samples,
         "rim_segments": 8,
     })
@@ -821,6 +1023,15 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
             "maxRowRadius": max_r,
             "footRadiusPx": foot_r,
             "rimRatio": profile["rimRatio"],
+        },
+        "arc": None if arc_info is None else {
+            "elevationDeg": round(math.degrees(arc_info["elevation"]), 2),
+            "rimFrac": round(float(arc_info["rimFrac"]), 4),
+            "footFrac": (None if arc_info["footFrac"] is None
+                         else round(float(arc_info["footFrac"]), 4)),
+            "L": int(arc_info["top"]["L"]),
+            "rmsRel": round(float(arc_info["top"]["rms"]) / max(1e-6, max_r), 4),
+            "footN": (0 if arc_info["footArc"] is None else int(arc_info["footArc"]["n"])),
         },
     })
 

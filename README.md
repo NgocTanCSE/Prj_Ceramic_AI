@@ -111,8 +111,8 @@ Ba trạng thái trả về, tất cả đều dán nhãn nguồn qua `shapeSour
 | status | ý nghĩa | ảnh thư viện |
 |---|---|---|
 | `ok` | dựng hoàn toàn từ tiết diện đo được | 14/24 |
-| `partial` | vành đo từ ảnh, tiết diện dọc lấy dáng mẫu (ảnh mặt bằng) | 5/24 |
-| `rejected` | hợp nhiều vật, không có chiều sâu | 5/24 |
+| `partial` | 5 đĩa mặt bằng (vành outline + tiết diện dáng mẫu) và 5 ảnh chồng có nhãn (dáng mẫu `reference`, R25) | 10/24 |
+| `rejected` | hợp nhiều vật không có nhãn (không đoán) | 0/24 |
 
 `dimensions.source` và `wallThickness.source` luôn nói rõ số nào đo, số nào giả định/reference — không in cm như số đo thật khi chưa có tham chiếu xưởng.
 
