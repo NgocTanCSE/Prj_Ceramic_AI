@@ -785,3 +785,99 @@ chụp lại bằng Playwright cho hoa sen đủ, đúng vị trí như ảnh g�
 24/24 pass, `render-fidelity` 3/3 pass, `outline_check.py`/`fidelity.py` vẫn
 PASS. (Khác biệt nhỏ giữa host Python 3.14/NumPy 2.5/OpenCV 5.0 và container
 Python 3.12/NumPy 2.2/OpenCV 4.10 chỉ là nhiễu mask ≤ 60 px, không đổi hình.)
+
+**Bổ sung R30 (FE):** cùng lý do với `vision`, `fe` là container nginx phục vụ
+bundle production đã build sẵn. Sửa `FE/src` mà không `docker compose up -d --build fe`
+thì `http://localhost:3000` vẫn chạy bundle cũ (E2E Playwright dùng Vite dev
+:3300 nên vẫn xanh). Luật: sửa FE → build lại container `fe`, rồi kiểm trên
+:3000; bằng chứng bundle mới là `window.__ceramicDiag().cameraElevationDeg`
+xuất hiện (bundle cũ không có field này).
+
+---
+
+## R31. Lòng trong phải là MỘT MÀU PHẲNG lấy từ ảnh/men, không quét dọc theo cột ảnh ngoài
+
+**Triệu chứng:** bấm "Xem miệng" hoặc nhìn bình nằm nghiêng lộ lòng, lòng trong
+hiện các vòng/dải vàng-xanh đồng tâm (vase-001: 11.4% pixel vàng, 0.85% xanh;
+thành trong RGB trung bình [173,175,156], lệch chroma `(R+G)/2−B = 17.9`).
+
+**Nguyên nhân:** `_decal_uv` đặt `u` hằng cho `inner` nhưng vẫn cho `v` chạy
+`0.90..0.96`; khi `_opening_rows` không tìm thấy dải miệng (trả `None`), v quét
+qua các hàng ảnh ngoài 41..96 — đúng vùng lá sen vàng/xanh — nên lòng thành một
+dải màu ngoài. Khi sửa thành swatch phẳng lại lấy `base_color` làm fallback:
+vase-001/mug-003 đúng, nhưng bình nền tối (vase-002/006) lấy màu thân đen
+[25,23,24]/[23,25,23] trong khi miệng/lòng nhìn thấy trong ảnh là sáng/hồng/vàng.
+
+**Luật:**
+1. Mọi đỉnh `inner` (thành trong + đáy lòng + vành miệng) dùng **đúng một cặp
+   `(u,v)` hằng** trỏ vào một swatch phẳng trong vùng texture mà mặt ngoài không
+   dùng (sau `photo_w + margin`), không quét `v`.
+2. Màu swatch: nếu có `mouth_band` → median dải miệng; nếu không → ước lượng
+   `photo_mouth_color` từ ellipse miệng/lòng nhìn thấy trong ảnh gốc (mask sản
+   phẩm + `viewElevationDeg`). Nếu L1 giữa `base_color` và màu ước lượng ≤ 80/255
+   thì giữ `base_color`; ngược lại dùng màu ước lượng. Không hardcode theo tên mẫu.
+3. Kiểm bằng số: trên đỉnh thành trong phân loại hình học độc lập
+   (`inward < −0.15`, `normal.y > −0.35`), p95 RGB-L1 tới median ≤ 12/255 và tỉ lệ
+   lệch >48 so với màu nguồn ≤ 2%; `fidelity.py` capDark của mọi bình ≤ 60.
+
+**Bằng chứng số** (test đỏ trước sửa `test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe`:
+n=7552, p95=69.0, 74.6% lệch >48, UV v=[0.905,0.960]; sau sửa p95=0.0, 0.0%,
+UV=[0.8936,0.5]; test đỏ `test_lathe_inner_color_matches_photo_mouth_on_dark_glaze`:
+vase-002 lòng [25,23,24] vs miệng ảnh [249,231,241] Δ=216.3, vase-006 Δ=147.7;
+sau sửa Δ=0.0/0.0). `fidelity.py`: vase-002 216.3→0.0, vase-003 94.3→0.0,
+vase-006 147.7→0.0, vase-001 24.3→24.3 (giữ men [228,229,217]). App thật :3000
+sau rebuild: `view_mouth` còn 0.00% vàng/xanh trong lòng, chroma dev 17.86→4.19;
+live API vase-001 lòng [228,229,217] p95=0.0, vase-002 [249,231,241], vase-003
+[143,149,118], vase-006 [209,191,113].
+
+---
+
+## R32. Đáy lõm hướng xuống KHÔNG phải mặt trong
+
+**Triệu chứng:** đáy lõm phía dưới của vỏ ngoài (normal hướng kính vào nhưng
+`normal.y` hướng xuống) bị xếp `inner`; UV lòng kéo giãn thành 640 mặt mixed
+(0.17% diện tích), nhìn đáy thấy vệt UV lạ.
+
+**Nguyên nhân:** điều kiện `inner` chỉ xét `inward < −0.15`; đáy lõm có
+`inward < −0.15` và `normal.y < −0.35` nên lọt vào nhánh inner.
+
+**Luật:** nhánh inward của `inner` phải kèm `normals[:, 1] > −0.35`; giữ nguyên
+nhánh đáy lòng/vành (`normal.y > 0.55`). Kiểm: số đỉnh đáy lõm rơi vào bbox UV
+lòng ≤ 5%, và tổng đỉnh inner không giảm quá 384 (không mất thành trong thật).
+
+**Bằng chứng số** (test đỏ trước sửa `test_lathe_underside_is_not_classified_as_inner`:
+384 đỉnh đáy lõm, 100.0% nằm trong bbox UV lòng [0.3901,0.3901,0.9054,0.96];
+sau sửa 0.0%, UV đáy lõm [0.0–0.7803, 0.0357–0.0829], tổng inner 8705→8321
+đỉnh, mất đúng 384 đỉnh đáy lõm; live API vase-001 xác nhận lại 0.0%.
+
+---
+
+## R33. Kéo dọc trên canvas = orbit camera, KHÔNG nghiêng object
+
+**Triệu chứng:** người dùng kéo chuột để xoay bình, bình lật nằm ngang miệng
+hướng phải, chỉ còn một mảng sen nhỏ trên thân trắng và lộ lòng có vệt; ảnh
+giống "lỗi texture cũ" dù texture mặt trước đã đúng. Tái hiện trên app thật:
+kéo `dx=+120, dy=+200` → `rotation.x=+88.18°`, `rotation.y=+55°`, silhouette
+h/w=0.80 (nằm ngang); tổ hợp `dx=+240, dy=+200` cũng lật 88.18°.
+
+**Nguyên nhân:** `CeramicCanvas3D` có biến `elevation` cho camera (các nút
+"Xem miệng/Xem đáy/Chính diện" đổi biến này), nhưng kéo dọc lại cộng `dy` vào
+`group.rotation.x`; kéo ngang cộng vào `group.rotation.y`. Hai trục Euler kết
+hợp làm bình lật ngang, không còn là orbit quanh trục đứng.
+
+**Luật:** kéo dọc và quán tính dọc cập nhật `elevation = clamp(elevation + dy·speed,
+minPolar, maxPolar)` rồi `applyCameraDistance()`; `group.rotation.x` phải luôn = 0.
+Kéo ngang vẫn đổi `group.rotation.y`. `getDiagnostics()` phải trả
+`cameraElevationDeg` để đo được. Test canh: `FE/e2e/vase001-controls.spec.js`
+(load đúng sản phẩm đầu qua UI, kéo dọc +160px: `|rotation.x| < 0.2`,
+`cameraElevationDeg` tăng ≥15°, silhouette cao/rộng >1.05; kéo ngang +90px:
+`rotation.y` đổi >0.2, `rotation.x` vẫn <0.2).
+
+**Bằng chứng số** (đỏ trước sửa `/tmp/opencode/red_controls.txt`: sau kéo dọc
+`rotation.x=1.440`, `rotation.y` sau kéo ngang 0.84, ratio 1.299→1.160; xanh sau
+sửa `/tmp/opencode/green_controls.txt`: `rotation.x=0`, elevation 15.1°→88.18°,
+ratio 1.299→1.299). App thật :3000 sau rebuild bundle
+`/assets/index-DwPlzoVz.js` (có `cameraElevationDeg`): cả 10 state
+`bodyParentRot.x=0`; `drag_vertical_plus160` elevation +88.18°, `user_old_combo`
+(cũ là bình nằm ngang) nay elevation +88.18° và vẫn đứng; `yaw_plus90/+180/-110`
+vẫn h/r=1.26 (bình đứng).
