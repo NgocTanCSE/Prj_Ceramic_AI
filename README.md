@@ -125,11 +125,15 @@ uvicorn app.main:app --host 0.0.0.0 --port 8100
 ```
 
 ```bash
-# kiểm 24 ảnh thật + 8 test pipeline
+# kiểm 24 ảnh thật + test pipeline
 python3 services/vision/scripts/golden24.py
 python3 services/vision/scripts/test_vision.py
 python3 -m pytest services/vision/tests/test_pipeline.py -q
 ```
+
+> Sau khi sửa `services/vision/app`, phải `docker compose up -d --build vision`
+> rồi kiểm qua API thật (`FE/e2e/photo-3d-real.spec.js`). Cổng local xanh mà
+> container chưa build lại thì app vẫn phục vụ model cũ (R30 trong `rule.md`).
 
 ---
 

@@ -752,3 +752,36 @@ là H/D in nhầm chỗ, IoU thật 0.652).
 và trả nó ra `maskPng`; chấm một mesh đơn với mask của bộ ba vật là câu hỏi vô
 nghĩa. Số IoU giả 0.417 → 0.936 cũng cho thấy vì sao phải sửa cổng chứ không
 phải sửa hình học.
+
+---
+
+## R30. Sửa xong trong repo chưa phải là xong — phải build lại container và kiểm qua API thật
+
+**Triệu chứng:** mọi cổng local (`test_vision.py`, `fidelity.py`,
+`outline_check.py`, `golden24.py`) đều xanh sau commit `70c3df7`, nhưng mở app
+vẫn thấy mẫu cũ: `vase-001` bị kéo giãn ngang, hoa sen bị cắt mất nửa bên phải,
+dải màu kéo thành vệt ngang ở rìa texture — đúng lỗi crop R14b trước sửa.
+
+**Nguyên nhân:** `ceramic_vision` (`docker compose` service `vision`) vẫn là image
+build ngày 15/12 (trước `855b9f2`/`70c3df7`). `ceramic_api` gọi
+`http://vision:8100` trong mạng Docker, nên mọi request của FE đi vào code cũ;
+các cổng Python chạy code trong working tree nên không bao giờ thấy.
+
+**Luật:** sau mỗi thay đổi trong `services/vision/app`, phải
+
+```bash
+docker compose up -d --build vision
+```
+
+rồi kiểm **qua cổng API thật** (`FE/e2e/photo-3d-real.spec.js` +
+`render-fidelity.spec.js`) hoặc gọi `POST http://localhost:8000/api/ai/image-to-3d`
+và so GLB trả về với code hiện tại. Không kết luận "đã sửa" chỉ dựa vào cổng
+local.
+
+**Bằng chứng số:** trước rebuild, GLB `vase-001` API trả (`1839040` byte, texture
+kéo ngang — cột phải 1024 px chỉ còn vệt màu lặp); sau rebuild, texture API trả
+trùng code local tới **mean|Δ| = 0.024/255** (cùng model, cùng `maskPng`), ảnh app
+chụp lại bằng Playwright cho hoa sen đủ, đúng vị trí như ảnh gốc. `photo-3d-real`
+24/24 pass, `render-fidelity` 3/3 pass, `outline_check.py`/`fidelity.py` vẫn
+PASS. (Khác biệt nhỏ giữa host Python 3.14/NumPy 2.5/OpenCV 5.0 và container
+Python 3.12/NumPy 2.2/OpenCV 4.10 chỉ là nhiễu mask ≤ 60 px, không đổi hình.)
