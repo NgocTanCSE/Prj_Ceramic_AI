@@ -492,7 +492,11 @@ export function createStudioOrbitControls({
     prevPointer = { x: event.clientX, y: event.clientY };
     if (!dx && !dy) return;
     group.rotation.y += dx * rotationSpeed;
-    group.rotation.x = clamp(group.rotation.x + dy * rotationSpeed, minPolar, maxPolar);
+    // Kéo dọc = orbit camera (đổi elevation), KHÔNG nghiêng object: bình luôn
+    // đứng, đồng nhất với các nút Chính diện/Xem miệng/Xem đáy. dy dương
+    // (kéo xuống) nâng camera lên nhìn từ trên xuống như hành vi cũ.
+    elevation = clamp(elevation + dy * rotationSpeed, minPolar, maxPolar);
+    applyCameraDistance();
     velocity = { y: dx * rotationSpeed, x: dy * rotationSpeed };
   };
 
@@ -569,7 +573,11 @@ export function createStudioOrbitControls({
 
       if (!dragging && (velocity.y !== 0 || velocity.x !== 0)) {
         group.rotation.y += velocity.y * frames;
-        group.rotation.x = clamp(group.rotation.x + velocity.x * frames, minPolar, maxPolar);
+        // Quán tính dọc tiếp tục orbit camera thay vì xoay object quanh trục X.
+        if (velocity.x !== 0) {
+          elevation = clamp(elevation + velocity.x * frames, minPolar, maxPolar);
+          applyCameraDistance();
+        }
         const decay = Math.pow(damping, frames);
         velocity.y *= decay;
         velocity.x *= decay;
@@ -1386,6 +1394,11 @@ export default function CeramicCanvas3D({
         getDiagnostics: () => {
           const body = ceramicMeshRef.current;
           const out = {
+            // Góc nâng camera hiện tại (độ). Kéo dọc/đặt góc nhìn đổi giá trị
+            // này; rotation.x của object phải luôn giữ 0.
+            cameraElevationDeg: controlsRef.current
+              ? controlsRef.current.measureElevationDeg()
+              : null,
             decalMeshes: decalMeshesRef.current.length,
             decalNames: decalMeshesRef.current.map((m) => m.name),
             // Vì sao decal bị bỏ (rỗng = không bị bỏ).
