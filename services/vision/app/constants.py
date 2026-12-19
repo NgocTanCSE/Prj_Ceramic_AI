@@ -37,6 +37,12 @@ ELEVATION_ARC_MIN_RIM_FRAC = 0.70
 # cố định; R_foot = α·sin(e)/2 (trung vị qua các L khớp rms).
 FOOT_ARC_TOL_REL = 0.03
 FOOT_ARC_MAX_L = 75
+# R41: fit cung đáy chỉ đủ dài để dùng cho góc nâng khi L ≥ ngưỡng này; cung
+# 6 hàng (vase-001) khớp rms thấp nhưng bán kính/góc bị nhiễu bởi chân loe.
+FOOT_ELEV_MIN_L = 8
+# R41: bình có bán kính cung trên ≥ tỉ lệ này của maxR là bình miệng loe rộng
+# (vase-006 ≈0.93); bình vai thuôn/miệng hẹp có tỉ lệ 0.4–0.7.
+VASE_WIDE_RIM_FRAC = 0.70
 
 # Góc nâng TIN ĐƯỢC của một silhouette. Ảnh chụp sản phẩm gốm thật hầu như luôn
 # ở 0–40°: máy ảnh đặt ngang tầm món hàng, không bao giờ chúc xuống 77°. Khi phép

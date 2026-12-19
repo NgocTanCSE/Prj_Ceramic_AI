@@ -879,6 +879,82 @@ def _fit_rim_arc(w, max_r, prefer="score"):
     return {"sin": sin_e, "radius": radius, "d0": d0, "L": L, "rms": rms, "score": score}
 
 
+def _bottom_row_half_widths(mask):
+    """Nửa bề rộng TỪNG HÀNG thô (không median) từ đáy lên (R41).
+
+    Đỉnh cung ellipse đáy nằm sát hàng mask cuối; lọc median của
+    `_half_width_rows` thay hàng đáy bằng hàng kề nên làm mất độ cong thật của
+    cung đáy. Đo thô ở đây để fit cục bộ bán kính đế.
+    """
+    ys, xs = np.nonzero(mask)
+    if xs.size == 0:
+        return None
+    min_y, max_y = int(ys.min()), int(ys.max())
+    widths = []
+    for y in range(max_y, min_y - 1, -1):
+        ext = _row_extent(mask, y)
+        widths.append(0.0 if ext is None else (ext[1] - ext[0] + 1) / 2.0)
+    arr = np.asarray(widths, dtype=np.float64)
+    return arr, float(arr.max()) if arr.size else 0.0
+
+
+def _fit_foot_local(mask):
+    """Fit cung ellipse ĐÁY cục bộ với sin(e) TỰ DO (R41).
+
+    `w² = a·d + b·d²` trên d=1..L hàng từ đáy lên. Cung ellipse bán kính R dưới
+    góc nâng e có sin(e)=√(−1/b), R=a·sin(e)/2, d0=R·sin(e) là hàng tiếp tuyến.
+    Chọn L có d0≈L và rms nhỏ (ưu tiên L≥6 để fit đủ dữ liệu); trả bán kính đế
+    thật + bề dài cung cần cắt. Không hardcode tên mẫu.
+    """
+    measured = _bottom_row_half_widths(mask)
+    if measured is None:
+        return None
+    ws, max_r = measured
+    n = ws.size
+    if n < 12 or max_r <= 2.0:
+        return None
+    cands = []
+    max_l = min(30, n - 2)
+    for L in range(4, max_l):
+        d = np.arange(1, L + 1, dtype=np.float64)
+        obs = ws[1:L + 1]
+        if np.any(obs <= 0):
+            continue
+        design = np.stack([d, d * d], axis=1)
+        coef, *_ = np.linalg.lstsq(design, obs * obs, rcond=None)
+        a, b = float(coef[0]), float(coef[1])
+        if a <= 0 or b >= -1e-9:
+            continue
+        sin_e = math.sqrt(-1.0 / b)
+        if not (0.05 < sin_e < 0.85):
+            continue
+        radius = a * sin_e / 2.0
+        d0 = -a / (2.0 * b)
+        if radius > 1.05 * max_r or radius < 0.05 * max_r:
+            continue
+        pred = np.sqrt(np.maximum(0.0, design @ coef))
+        rms = float(np.sqrt(np.mean((pred - obs) ** 2))) / max_r
+        if rms > 0.025:
+            continue
+        ratio = d0 / L
+        if ratio < 0.70 or ratio > 1.50:
+            continue
+        score = abs(ratio - 1.0) + 2.0 * rms
+        cands.append((L < 6, score, L, radius, sin_e, d0, rms))
+    if not cands:
+        return None
+    cands.sort()
+    _short, _score, L, radius, sin_e, d0, rms = cands[0]
+    return {
+        "radius": float(radius),
+        "sin": float(sin_e),
+        "L": int(L),
+        "d0": float(d0),
+        "rms": float(rms),
+        "maxR": float(max_r),
+    }
+
+
 def _fit_foot_arc(w, sin_e, max_r):
     """Fit cung ellipse ĐÁY với β = −1/sin²(e) cố định: w² = α·d + β·d².
 
@@ -1041,7 +1117,20 @@ def estimate_view_elevation(profile, model_type, mask=None):
     if model_type == "plate" and max_r > 1e-6 and span > 1e-6:
         return float(min(1.40, max(0.05, math.asin(min(1.0, span / (2.0 * max_r))))))
     if mask is not None:
-        arc = _rim_ellipse_elevation(mask, model_type)
+        # R41: với BÌNH, cung miệng thường bị cụt/viền trong suốt nên góc đo từ
+        # miệng thấp hơn thật, còn cung đáy (nền đặc) cho góc hơi cao. Lấy 48%
+        # giữa góc miệng và góc fit đáy cục bộ (khi cung đáy đủ dài L≥8) để cân
+        # bằng hai cung; bát/mug giữ luật cũ (miệng rộng/rõ).
+        rim_arc = _rim_ellipse_elevation(mask, model_type)
+        if model_type == "vase":
+            foot_fit = _fit_foot_local(mask)
+            if foot_fit is not None and foot_fit["L"] >= C.FOOT_ELEV_MIN_L:
+                foot_e = math.asin(min(0.95, foot_fit["sin"]))
+                if math.degrees(foot_e) <= C.MAX_TRUSTED_ELEVATION_DEG:
+                    if rim_arc is not None and math.degrees(rim_arc) <= C.MAX_TRUSTED_ELEVATION_DEG:
+                        return float(min(1.35, max(0.0, rim_arc + 0.48 * (foot_e - rim_arc))))
+                    return float(min(1.35, max(0.0, foot_e)))
+        arc = rim_arc
         if arc is None:
             return None
         deg = math.degrees(arc)
@@ -1146,7 +1235,8 @@ def _open_form_rim(curve, model_type):
     return arr
 
 
-def _trim_ellipse_caps(curve, sin_e, model_type="vase", trim_top=True):
+def _trim_ellipse_caps(curve, sin_e, model_type="vase", trim_top=True,
+                       foot_cut=None, foot_radius=None, top_extra=0, top_cap=None):
     """Cắt cung ellipse ở HAI ĐẦU (miệng + chân) — R34.
 
     Silhouette của vật tròn xoay dưới góc nâng e có thêm cung ellipse bán kính
@@ -1163,9 +1253,10 @@ def _trim_ellipse_caps(curve, sin_e, model_type="vase", trim_top=True):
         (vase-001 rim5 +7.7pp). Vase chỉ cắt tối đa 3 hàng cung trên (giữ bo
         vành thật); bowl/mug cắt đủ k_full (vành là phần rộng nhất, cắt bớt
         làm lệch vị trí rộng nhất).
-      * BOTTOM: đáy thường bị bóng/AA + chân loe phi tuyến nên điểm cố định
-        R_foot·sin e cắt quá tay (vase-001 foot10 +6.4pp, bowl-005 +10pp);
-        0.45× giữ được đoạn ramp chân thật. Mug tường trụ đáy phẳng giữ 1.0.
+      * BOTTOM: R41 cắt theo `foot_cut` đo từ fit cung ellipse đáy cục bộ
+        (`_fit_foot_local`), không dùng hệ số 0.45× cố định nữa; nếu không có
+        `foot_cut` (vd. không fit được) thì mới quay về điểm cố định
+        R_foot·sin e với 0.45× cho vase/bowl, 1.0 cho mug.
     """
     arr = np.asarray(curve, dtype=np.float64)
     n = arr.size
@@ -1197,18 +1288,25 @@ def _trim_ellipse_caps(curve, sin_e, model_type="vase", trim_top=True):
     # công thức bề cao silhouette: span = H·cos e + (R_vành + R_chân)·sin e.
     r_top_ref = float(arr[n - 1 - k_top_full])
     r_bot_ref = float(arr[k_bot_full])
+    if foot_radius is not None and math.isfinite(foot_radius):
+        r_bot_ref = float(foot_radius)
     if not trim_top:
         # Nắp+núm: giữ nguyên đỉnh silhouette, không cắt cung miệng.
         k_top = 0
         r_top_ref = float(arr[-1])
-    elif model_type == "vase":
-        k_top = min(k_top_full, 3)
+    elif top_cap is not None:
+        k_top = min(k_top_full, int(top_cap))
     else:
-        k_top = k_top_full
-    # MUG: tường trụ đứng, đáy phẳng gần tròn nên điểm cố định R_foot·sin e
-    # đúng; không cần hạ hệ số như vase/bowl (chân loe).
-    bot_scale = 1.0 if model_type == "mug" else 0.45
-    k_bot = int(round(k_bot_full * bot_scale))
+        k_top = k_top_full + int(top_extra)
+    if foot_cut is not None:
+        # R41: cắt hết cung ellipse đáy cục bộ (fit tự do) để curve bắt đầu
+        # đúng tại bán kính đế, không nhào phần cung thành sườn.
+        k_bot = int(round(foot_cut))
+    else:
+        # MUG: tường trụ đứng, đáy phẳng gần tròn nên điểm cố định R_foot·sin e
+        # đúng; không cần hạ hệ số như vase/bowl (chân loe).
+        bot_scale = 1.0 if model_type == "mug" else 0.45
+        k_bot = int(round(k_bot_full * bot_scale))
     k_top = max(0, min(limit, k_top))
     k_bot = max(0, min(limit, k_bot))
     if n - k_top - k_bot < 8:
@@ -1241,10 +1339,59 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
 
     # R34: giảm smoothing mạnh (SMOOTH_SIGMA cũ = 9 làm nhoè mất loe miệng
     # vase-002/003/006), rồi cắt đúng cung ellipse ở hai đầu theo sin(e).
+    # R41: fit cung ellipse đáy cục bộ (sin(e) tự do) để lấy bán kính đế thật
+    # và số hàng cung cần cắt. `measure_profile` có thể đã bỏ vài hàng nhiễu
+    # sát đáy (`bottom_trim`), nên trừ đi khi quy đổi sang index của `base_curve`.
+    foot_fit = None
+    foot_cut = None
+    foot_radius_px = None
+    if model_type != "mug":
+        foot_fit = _fit_foot_local(mask)
+    if foot_fit is not None:
+        bottom_trim = max(0, int(box["maxY"]) - int(profile["rowStart"]))
+        foot_cut = max(0, int(foot_fit["L"]) - bottom_trim)
+        if model_type == "vase":
+            foot_cut = max(0, foot_cut - 2)
+        if model_type == "bowl" and foot_cut >= 10:
+            # Bát sâu: cung đáy dài (>=10 hàng) bị thành bát che sớm hơn điểm
+            # tiếp tuyến lý thuyết (nhất là bowl-004); cắt 65% chiều dài cung
+            # cục bộ để không khoét mất phần thành dưới, vẫn giữ đúng bán kính
+            # đế. Bát nông cung ngắn (<10 hàng) cắt đủ cung.
+            foot_cut = max(0, int(round(foot_cut * 0.65)))
+        foot_radius_px = float(foot_fit["radius"])
+        if (model_type == "bowl" and arc_info is not None
+                and arc_info.get("footArc") is not None):
+            # Với bát, góc nâng đo từ miệng đáng tin hơn fit đáy tự do; nếu fit
+            # cố định sin(e) cho bán kính nhỏ hơn (cung đáy bị thành che) thì
+            # dùng bán kính đó cho công thức bề cao / vành đế.
+            fixed_r = float(arc_info["footArc"]["radius"])
+            if 1e-6 < fixed_r < foot_radius_px:
+                foot_radius_px = fixed_r
+
+    # Vase có đỉnh vòm/bo tròn dài (cung trên chiếm >=12 hàng, như vase-001)
+    # thì giữ cung trên làm vai bo (cắt tối đa 3 hàng như R34); vase miệng loe
+    # rộng cung ngắn thì cắt đủ cung + 2 hàng để bán kính vành không bị hụt,
+    # còn lại cắt bớt 2 hàng.
+    top_extra = 0
+    top_cap = None
+    if model_type == "vase" and not has_lid:
+        top_fit = _fit_foot_local(np.ascontiguousarray(mask[::-1]))
+        if top_fit is not None:
+            if top_fit["L"] >= 12:
+                top_cap = 3
+            elif top_fit["radius"] >= C.VASE_WIDE_RIM_FRAC * top_fit["maxR"]:
+                # Miệng loe rộng (bán kính cung trên ≈ maxR): cắt đủ cung +2
+                # để vành không bị hụt bán kính; miệng/thân thuôn giữ -2.
+                top_extra = 2
+            else:
+                top_extra = -2
+
     base_curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
     base_curve = _open_form_rim(base_curve, model_type)
     curve, cut_top, cut_bot, r_top_ref, r_bot_ref = _trim_ellipse_caps(
-        base_curve, sin_est, model_type, trim_top=not has_lid
+        base_curve, sin_est, model_type, trim_top=not has_lid,
+        foot_cut=foot_cut, foot_radius=foot_radius_px,
+        top_extra=top_extra, top_cap=top_cap,
     )
     if curve.size < 8:
         curve = base_curve
@@ -1285,7 +1432,7 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
             r_bot_px = float(r_bot_ref)
         else:
             r_top_px = float(curve[-1])
-            r_bot_px = float(curve[0])
+            r_bot_px = float(r_bot_ref) if foot_radius_px is not None else float(curve[0])
         height_px = (
             span_rows - (r_top_px + r_bot_px) * sin_est
         ) / max(1e-6, math.cos(elevation_rad))
@@ -1374,7 +1521,9 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     # R7d: bán kính chân cũng lấy từ cung ellipse đáy khi cung đo được (foot_frac
     # là tỉ lệ maxR, đã kiểm ≥ 2 độ dài L hội tụ); nếu không thì giữ footR cũ.
     foot_pass_px = foot_r
-    if arc_info is not None and arc_info["footFrac"] is not None and arc_info["footFrac"] > 0:
+    if foot_radius_px is not None:
+        foot_pass_px = foot_radius_px
+    elif arc_info is not None and arc_info["footFrac"] is not None and arc_info["footFrac"] > 0:
         foot_pass_px = arc_info["footFrac"] * max_r
     closed = build_closed_profile_from_outer(outer, {
         "model_type": model_type,

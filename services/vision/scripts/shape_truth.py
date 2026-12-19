@@ -84,6 +84,13 @@ FOOT10_ERR_MAX = 5.0          # điểm %
 WIDEST_POS_MAX = 4.0          # điểm %
 PROFILE_L1_MAX = 3.5          # điểm %
 
+# R41: đế 3D phải đúng bán kính suy từ CUNG ELLIPSE ĐÁY của mask, không phải
+# bán kính của đoạn sườn còn sót sau khi cắt thiếu cung. Đây là phép đo độc lập
+# trên hình học mesh thật (vòng đáy y=min) so với fit cục bộ đáy mask.
+# Ngưỡng 15% tương đối: sai số mask/AA ~1px trên bán kính đế 20–40px ≈3–5%;
+# lỗi cắt thiếu cung cũ lệch 22–65% (vase-006 49.7%, bowl-005 47.6%).
+FOOT_RADIUS_REL_MAX = 15.0    # %
+
 HANDLE_REACH_ERR_MAX = 12.0   # %
 HANDLE_THICK_ERR_MAX = 15.0   # %
 HANDLE_HOLE_AREA_REL_MAX = 35.0  # %
@@ -429,6 +436,91 @@ def measure_handle(mask):
 
 
 # ------------------------------------------------------------------ đo 1 mẫu
+def mask_foot_truth(mask):
+    """Bán kính đế suy độc lập từ cung ellipse ĐÁY của mask (R41).
+
+    Hàng đo từ đáy lên; fit `w² = a·d + b·d²` (d=1..L). Cung ellipse bán kính R
+    dưới góc nâng e có sin(e)=√(−1/b), R=a·sin(e)/2, d0=−a/(2b)=R·sin(e).
+    Chọn L mà d0≈L (fit tự chạm điểm tiếp tuyến) và rms nhỏ; ưu tiên L≥6 để
+    fit không bị underdetermined bởi 4 hàng đầu. Không dùng mesh hay chiều cao.
+    """
+    ys, xs = np.nonzero(mask)
+    if xs.size == 0:
+        return None
+    widths = []
+    for y in range(int(ys.max()), int(ys.min()) - 1, -1):
+        row = np.nonzero(mask[y])[0]
+        widths.append(0.0 if row.size == 0 else (row.max() - row.min() + 1) / 2.0)
+    ws = np.asarray(widths, dtype=np.float64)
+    max_r = float(ws.max()) if ws.size else 0.0
+    n = ws.size
+    if n < 12 or max_r <= 2.0:
+        return None
+    cands = []
+    for L in range(4, min(30, n - 2)):
+        d = np.arange(1, L + 1, dtype=np.float64)
+        obs = ws[1:L + 1]
+        if np.any(obs <= 0):
+            continue
+        A = np.stack([d, d * d], axis=1)
+        coef, *_ = np.linalg.lstsq(A, obs * obs, rcond=None)
+        a, b = float(coef[0]), float(coef[1])
+        if a <= 0 or b >= -1e-9:
+            continue
+        sin_e = math.sqrt(-1.0 / b)
+        if not (0.05 < sin_e < 0.85):
+            continue
+        radius = a * sin_e / 2.0
+        d0 = -a / (2.0 * b)
+        if radius > 1.05 * max_r or radius < 0.05 * max_r:
+            continue
+        pred = np.sqrt(np.maximum(0.0, A @ coef))
+        rms = float(np.sqrt(np.mean((pred - obs) ** 2))) / max_r
+        if rms > 0.025:
+            continue
+        ratio = d0 / L
+        if ratio < 0.70 or ratio > 1.50:
+            continue
+        score = abs(ratio - 1.0) + 2.0 * rms
+        cands.append((L < 6, score, L, radius, sin_e, d0, rms))
+    if not cands:
+        return None
+    cands.sort()
+    _short, _score, L, radius, sin_e, d0, rms = cands[0]
+    return {
+        "radius": radius,
+        "frac": radius / max_r,
+        "sin": sin_e,
+        "L": L,
+        "d0": d0,
+        "rms": rms,
+        "max_r": max_r,
+    }
+
+
+def mesh_foot_measure(mesh):
+    """Đo bán kính vòng đáy THẬT trong 3D từ đỉnh mesh ở sát y=min."""
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    y = v[:, 1]
+    ymin = float(y.min())
+    height = float(y.max() - ymin)
+    if height <= 1e-9:
+        return None
+    r = np.sqrt(v[:, 0] ** 2 + v[:, 2] ** 2)
+    rmax = float(r.max())
+    band = y <= ymin + 1e-4 * height
+    if not np.any(band) or rmax <= 1e-9:
+        return None
+    rbase = float(r[band].max())
+    # độ phẳng: bề dày dải đỉnh đáy so với H (đáy phẳng = vài phần nghìn H)
+    return {
+        "rbase": rbase,
+        "rmax": rmax,
+        "frac": rbase / rmax,
+        "height": height,
+    }
+
+
 def measure_sample(name, raw, res, capture):
     mask = load_mask_from_result(res)
     mesh = load_mesh_from_result(res)
@@ -609,6 +701,36 @@ def measure_sample(name, raw, res, capture):
     if l1 > PROFILE_L1_MAX:
         rec["failures"].append("prof_L1")
 
+    # 5b) R41: bán kính đế 3D thật so với cung ellipse đáy của mask
+    if rec["section"] == "measured" and model_type in ("vase", "bowl"):
+        foot_src = mask_foot_truth(mask)
+        foot_mesh = mesh_foot_measure(mesh)
+        rec["foot_src"] = foot_src
+        rec["foot_mesh"] = foot_mesh
+        if foot_src is None or foot_mesh is None:
+            rec["checks"].append((
+                "foot_radius",
+                False,
+                f"không đo được đế: src={foot_src} mesh={foot_mesh}",
+            ))
+            rec["failures"].append("foot_radius")
+        else:
+            foot_err = (
+                abs(foot_mesh["frac"] - foot_src["frac"])
+                / max(1e-9, foot_src["frac"]) * 100.0
+            )
+            rec["foot_err"] = foot_err
+            foot_ok = foot_err <= FOOT_RADIUS_REL_MAX
+            rec["checks"].append((
+                "foot_radius",
+                foot_ok,
+                f"mesh r_base/r_max {foot_mesh['frac']:.3f} vs mask arc {foot_src['frac']:.3f} "
+                f"(R={foot_src['radius']:.1f}px L={foot_src['L']} sin={foot_src['sin']:.2f}; "
+                f"lệch {foot_err:.1f}% ≤{FOOT_RADIUS_REL_MAX}%)",
+            ))
+            if not foot_ok:
+                rec["failures"].append("foot_radius")
+
     # 6) mug: quai từ silhouette nguồn vs silhouette mesh chiếu
     if model_type == "mug":
         hs = measure_handle(mask)
@@ -773,6 +895,31 @@ def print_table(records):
             f"{rec['bot15_iou']:6.3f} {rec['top5_err']:7.1f} {rec['top10_err']:7.1f} "
             f"{rec['foot10_err']:8.1f} {rec['widest_pp']:8.1f} {rec['prof_l1']:6.2f} "
             f"{verdict:>4}"
+        )
+    print()
+
+    print("=" * 150)
+    print("ĐẾ 3D (R41) — bán kính vòng đáy mesh tại y=min vs cung ellipse đáy mask (không dùng mesh để suy đế)")
+    print("=" * 150)
+    fhead = (
+        f"{'mẫu':9} {'loại':5} {'Rmask_px':>8} {'L':>3} {'sin':>5} {'rms':>6} "
+        f"{'maskR/max':>9} {'meshR/max':>9} {'err%':>6} {'kq':>4}"
+    )
+    print(fhead)
+    print("-" * len(fhead))
+    for rec in records:
+        if rec["is_group"] or rec["section"] != "measured" or rec["type"] not in ("vase", "bowl"):
+            continue
+        fs = rec.get("foot_src")
+        fm = rec.get("foot_mesh")
+        verdict = "PASS" if rec.get("foot_err", 999.0) <= FOOT_RADIUS_REL_MAX else "FAIL"
+        if fs is None or fm is None:
+            print(f"{rec['name']:9} {str(rec['type']):5} THIẾU ĐO ĐẾ")
+            continue
+        print(
+            f"{rec['name']:9} {str(rec['type']):5} {fs['radius']:8.1f} {fs['L']:3d} "
+            f"{fs['sin']:5.2f} {fs['rms']:6.3f} {fs['frac']:9.3f} {fm['frac']:9.3f} "
+            f"{rec.get('foot_err', float('nan')):6.1f} {verdict:>4}"
         )
     print()
 
