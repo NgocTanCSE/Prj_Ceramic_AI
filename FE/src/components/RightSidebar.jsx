@@ -514,7 +514,10 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   max="0.55"
                   step="0.05"
                   value={glazeRoughness}
-                  onChange={(e) => setGlazeRoughness(parseFloat(e.target.value))}
+                  onChange={(e) => {
+                    setGlazeRoughness(parseFloat(e.target.value));
+                    setGlazeOverride(true);
+                  }}
                   className="w-full accent-ceramic-terracotta cursor-pointer"
                   aria-label="Điều chỉnh độ bóng men"
                 />

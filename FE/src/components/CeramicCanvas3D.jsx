@@ -175,6 +175,7 @@ export function upgradeToPhysicalMaterial(material) {
   // ném lỗi. Chép tường minh các trường thực sự dùng.
   const up = new THREE.MeshPhysicalMaterial();
   up.name = material.name;
+  up.userData = material.userData || {};
   if (material.color) up.color.copy(material.color);
   up.map = material.map || null;
   up.aoMap = material.aoMap || null;
@@ -1236,15 +1237,30 @@ export default function CeramicCanvas3D({
           if (!mat) continue;
           if (mat.metalness !== undefined) mat.metalness = 0.02;
           if (mat.map) {
-            // S4: GLB mang texture ẢNH THẬT (vision nướng sẵn). Độ bóng phải
-            // theo slider, không phải hằng số 0.32 của computePhotoSurface —
-            // nếu không, kéo "Độ bóng men" không làm đổi gì.
+            // R42: GLB mang roughness + normal map ĐO TỪ ẢNH (vision nướng
+            // sẵn: men bóng 0.15, chạm khắc ~0.60 + normal map). Khi người
+            // dùng CHƯA ghi đè men (`glazeOverride=false`) phải tôn trọng
+            // đúng men ảnh, không ép về slider 0.15 (làm mọi mẫu bóng phẳng).
             if (mat.color) mat.color.set(0xffffff);
-            mat.roughness = surface.roughness;
-            mat.clearcoat = surface.clearcoat;
-            mat.clearcoatRoughness = surface.clearcoatRoughness;
-            mat.envMapIntensity = surface.envMapIntensity;
-            if (mat.sheen !== undefined) mat.sheen = 0.15;
+            if (glazeOverride) {
+              mat.roughness = surface.roughness;
+              mat.clearcoat = surface.clearcoat;
+              mat.clearcoatRoughness = surface.clearcoatRoughness;
+              mat.envMapIntensity = surface.envMapIntensity;
+              if (mat.sheen !== undefined) mat.sheen = 0.15;
+            } else {
+              const ud = mat.userData || (mat.userData = {});
+              const bakedR = Number.isFinite(ud.bakedRoughness)
+                ? ud.bakedRoughness
+                : (Number.isFinite(mat.roughness) ? mat.roughness : surface.roughness);
+              ud.bakedRoughness = bakedR;
+              const baked = computeGlazeSurface(bakedR);
+              mat.roughness = bakedR;
+              mat.clearcoat = baked.clearcoat;
+              mat.clearcoatRoughness = baked.clearcoatRoughness;
+              mat.envMapIntensity = baked.envMapIntensity;
+              if (mat.sheen !== undefined) mat.sheen = 0.15 * baked.gloss;
+            }
             // S4: nếu người dùng ĐÃ chọn men thì tô lại texture ảnh theo men đó.
             // Chưa chọn thì giữ nguyên men thật của ảnh (bảo toàn fidelity).
             const store = bakedPhotoImagesRef.current;
@@ -1796,12 +1812,18 @@ export default function CeramicCanvas3D({
               mat.side = THREE.DoubleSide;
               if (mat.metalness !== undefined) mat.metalness = 0.02;
               if (mat.map) {
-                const photo = computePhotoSurface();
-                if (mat.roughness !== undefined) mat.roughness = photo.roughness;
+                // R42: độ bóng + normal/roughness map lấy từ GLB (đo từ ảnh).
+                // Trước đây ép roughness=0.32 + clearcoat=0.10 + env=0.22 nên
+                // mẫu men bóng mất ánh men, mẫu chạm khắc vẫn bóng phẳng.
+                const bakedR = Number.isFinite(mat.roughness) ? mat.roughness : 0.15;
+                mat.userData = mat.userData || {};
+                mat.userData.bakedRoughness = bakedR;
+                const photo = computeGlazeSurface(bakedR);
+                mat.roughness = bakedR;
                 mat.clearcoat = photo.clearcoat;
                 mat.clearcoatRoughness = photo.clearcoatRoughness;
                 mat.envMapIntensity = photo.envMapIntensity;
-                if (mat.sheen !== undefined) mat.sheen = photo.sheen;
+                if (mat.sheen !== undefined) mat.sheen = 0.15 * photo.gloss;
                 if (mat.color) mat.color.set(0xffffff);
               } else if (mat.roughness !== undefined) {
                 mat.roughness = glazeRoughnessRef.current;
