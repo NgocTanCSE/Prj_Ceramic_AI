@@ -1165,3 +1165,67 @@ không bắt được.
   chạy riêng sau khi nhóm 5 spec vượt budget 30 phút do SwiftShader chậm).
 
 **Chưa làm:** phần khuất 360° (hông ±90° / mặt sau) — chờ ảnh/hint từ người dùng.
+
+---
+
+## R42. Bề mặt đo từ ảnh (nhẵn/bóng vs chạm khắc) + vị trí hoa văn bám góc nâng; FE tôn trọng men đã nướng
+
+**Người dùng báo:** nhiều mẫu sai tỉ lệ; có chỗ cần nhẵn/bóng nhưng không có,
+có chỗ cần lồi lõm nhưng không có; hoa văn in lệch thấp/cao.
+
+### Bất biến kỹ thuật (có cổng canh)
+1. **Bề mặt suy từ ảnh, không hằng số:** `texture.analyze_surface(rgba, alpha)`
+   đo chi tiết tần số cao ít sắc (`achromaticDetail`) → `relief =
+   clip((detail-6)/6, 0, 1)`; `roughness = clip(0.15 + 0.45·relief, 0, 1)`.
+   `build_surface_maps(texture, relief)` sinh normal map tangent-space khi
+   `relief ≥ 0.35` và metallic-roughness map (G=255, B=255). `build_texture`
+   trả `meta["surface"]`; `main._process` trả `result["surface"]` và đưa
+   `roughness`, `normalTexture`, `metallicRoughnessTexture` vào GLB.
+   `flatGlaze` (men trơn) ép `relief=0 / roughness=0.15`.
+2. **Không phá ảnh gốc:** `build_texture` giữ nguyên pixel ảnh trong mask
+   (`motif | alpha`) thay vì kéo về màu nền; `build_lathe_texture` KHÔNG ghi đè
+   dải miệng bằng màu trung vị phẳng (chỉ dùng dải để lấy `inner_color`/`mouth_band`).
+3. **Hoa văn bám phép chiếu thật:** `glb._decal_uv(..., elevation_deg)` map `v`
+   mặt ngoài theo `S = y·cos(e) − z·sin(e)` chuẩn hoá theo min/max `S` của mesh
+   (trước đây map theo `y` nên lệch dọc −2.7%..−54% tuỳ mẫu); `apply_texture`
+   nhận `elevation_deg`, `normal_texture`, `roughness_texture`.
+4. **FE tôn trọng men đã nướng:** `applyGlazeMaterials` + loader GLB giữ
+   `mat.roughness`/normalMap/roughnessMap từ GLB khi `!glazeOverride`; slider
+   "Độ bóng men" bật `glazeOverride=true` mới ghi đè; `upgradeToPhysicalMaterial`
+   chép `userData` để giữ `bakedRoughness`.
+5. **Cổng `services/vision/scripts/surface_check.py` (24 mẫu qua `main._process`):**
+   - `surface` khớp material GLB (`roughnessFactor`, `normalTexture`,
+     `metallicRoughnessTexture`);
+   - dải đỉnh texture giữ ảnh gốc (L1 ≤ ngưỡng, trừ planar/pile phẳng);
+   - hàng texture `1 − uv.v` trùng hàng chiếu trực giao `S` của đỉnh: lệch
+     trung vị ≤ 2%, p90 ≤ 3% chiều cao bbox (chỉ đo mẫu lathe không pile/men phẳng);
+   - phân biệt bề mặt: spread roughness giữa mẫu chạm khắc (vase-005) và men
+     bóng (mug-001, vase-001/003, bowl-002/003) ≥ 0.45.
+6. **Test:** `test_glb_surface_maps_follow_photo_not_constant`,
+   `test_surface_gate_all_24_samples` trong `test_vision.py`.
+
+### Red-proof (đỏ trước sửa)
+- `/tmp/opencode/surface_red_full.txt`: **90 mục FAIL / 24 mẫu** — thiếu
+  `surface` 24×, GLB roughness cố định 0.15, dải đỉnh bị ghi đè L1 15–51,
+  lệch dọc nhiều mẫu tới ±15%, corr thấp.
+
+### Xanh sau sửa
+- `/tmp/opencode/surface_green1.txt`: **PASS — 0 mục FAIL / 24 mẫu**.
+  vase-005 `relief=1.00 rough=0.60 normal=yes`; mug-001/vase-001/vase-003/
+  bowl-002/003 `relief=0.00 rough=0.15 normal=no`; vase-004 `relief=0.31
+  rough=0.29 normal=no`; bowl-005 `relief=0.83 rough=0.53 normal=yes`;
+  spread roughness 0.45; mọi mẫu lathe shift trong [−0.6%, +0.0%], p90 ≤ 0.7%,
+  topL1=0 (trừ planar/pile).
+- `pytest -q scripts/test_vision.py`: **28 passed** (`/tmp/opencode/pytest_r42_full.txt`).
+- `fidelity.py` PASS 0 lỗi; `shape_truth.py` PASS — 0 mục FAIL/24; `golden24.py`
+  PASS — 14 ok + 10 partial + 0 rejected; `outline_check.py` PASS
+  (`/tmp/opencode/{fidelity,shape_truth,golden24,outline}_r42.txt`).
+- Live API :8000: vase-005 `glbR=0.5349 normal=True mr=True`; mug-001
+  `glbR=0.15 normal=False mr=True`; vase-004 `glbR=0.29`; bowl-002 `glbR=0.15`.
+- App :3000 (Playwright, ảnh `/tmp/opencode/fe_r42b.json`): vase-005
+  `roughness=0.5349 clearcoat=0.0302 env=0.4576 hasNormalMap=true
+  hasRoughnessMap=true`; mug-001 `roughness=0.15 clearcoat=0.8 env=0.65
+  hasNormalMap=false hasRoughnessMap=true`.
+- E2E `sidebar-controls.spec.js`: **7/7 passed** (`/tmp/opencode/e2e_sidebar_r42.txt`).
+
+**Chưa làm:** phần khuất 360° (hông ±90° / mặt sau) — chờ ảnh/hint từ người dùng.
