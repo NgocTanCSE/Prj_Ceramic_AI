@@ -658,6 +658,20 @@ def test_lathe_inner_color_matches_photo_mouth_on_dark_glaze():
     assert not failures, "; ".join(failures)
 
 
+def test_shape_truth_gate_all_24_samples():
+    """Cổng hình học thật (shape_truth.py): silhouette, đỉnh/chân, quai, pile."""
+    from scripts import shape_truth
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    cwd = os.getcwd()
+    os.chdir(repo_root)
+    try:
+        code = shape_truth.main_entry()
+    finally:
+        os.chdir(cwd)
+    assert code == 0, "shape_truth.py còn mục FAIL"
+
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_")]
     failed = 0

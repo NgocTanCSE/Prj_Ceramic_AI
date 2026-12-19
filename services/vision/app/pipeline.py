@@ -7,6 +7,7 @@ from . import archetype
 from . import constants as C
 from . import families
 from . import outline as outline_mod
+from . import pile
 from . import silhouette
 
 
@@ -481,24 +482,63 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
     if pile_reference:
         # Dáng mẫu của loại trong thư viện. `section: "reference"` là nhãn trung
         # thực: hình dạng thân lấy từ mẫu, KHÔNG đo từ ảnh.
+        #
+        # Ảnh chồng bát/bình: dùng spec RIÊNG cho pile (bát tròn thường, bình/
+        # cốc trụ cao) thay vì spec bát nông/bình bầu cổ thắt mặc định.
         result["modelType"] = hint
         result["status"] = "partial"
         result["shapeSource"] = {"rim": "none", "section": "reference"}
         result["viewElevationDeg"] = None
+        pile_spec_name = {"bowl": "bowl-pile", "vase": "vase-tumbler"}.get(hint, hint)
+        if pile_spec_name not in archetype.PROFILE_SPEC:
+            pile_spec_name = hint
+        pile_spec = archetype.PROFILE_SPEC[pile_spec_name]
         reference = archetype.build_lathe_profile(
-            hint, {"height": archetype.PROFILE_SPEC[hint]["height"],
-                   "max_radius": archetype.PROFILE_SPEC[hint]["radius"]})
+            pile_spec_name, {"height": pile_spec["height"],
+                             "max_radius": pile_spec["radius"]})
         result["lathePoints"] = reference["points"]
         # `build_lathe_profile` trả khoá `height`/`maxRadius`; `main` đọc
         # `heightUnits`/`maxRadius`. Ghi cả hai tên để không phải sửa hai nơi —
         # nếu chỉ có một tên thì `describe_dimensions` nhận 0 và trả aspect=None.
         reference_meta = dict(reference["meta"])
+        reference_meta["modelType"] = hint
+        reference_meta["profileSpec"] = pile_spec_name
         reference_meta["heightUnits"] = reference_meta.get("height")
-        result["latheMeta"] = reference_meta
         result["outerProfile"] = None
+
+        # Chọn MỘT vùng đại diện (hoặc mẩu men nhỏ) cho texture, không dùng cả
+        # pile. `textureMask` cũng là nguồn cho dải hàng `trim`/`axisX`.
+        sel = pile.select_region(mask, hint)
+        texture_region = None
+        if sel is not None:
+            texture_region = sel["mask"]
+            result["textureMask"] = texture_region
+            result["metrics"]["textureRegion"] = pile.describe_selection(
+                sel, int(mask.sum())
+            )
+            if hint != "plate":
+                region_meta = pile.texture_region_meta(texture_region, hint)
+                if region_meta.get("axisX") is not None:
+                    reference_meta["axisX"] = region_meta["axisX"]
+                if region_meta.get("trim"):
+                    reference_meta["trim"] = region_meta["trim"]
+                reference_meta["textureSource"] = sel["source"]
+                if sel.get("fallback"):
+                    # Không tách được vật đơn: dùng men phẳng lấy màu từ mẩu men
+                    # nhỏ (main dùng cờ này để không phóng to hoa văn mảnh vụn).
+                    result["flatGlaze"] = True
+
+        result["latheMeta"] = reference_meta
         if hint == "plate":
-            footprint = plan_footprint(mask, box)
-            dish_outline = outline_mod.plan_outline(mask)
+            # Đĩa chồng/nhiều lá: KHÔNG đo outline/footprint trên toàn mask
+            # (contour gộp 3 lá thành một chiếc đĩa khổng lồ). Dùng mask MỘT
+            # lá đã tách cho cả footprint, outline và texture.
+            work_mask = mask
+            if texture_region is not None and int(texture_region.sum()) < int(mask.sum()):
+                work_mask = texture_region
+            work_box = silhouette.bbox_of(work_mask)
+            footprint = plan_footprint(work_mask, work_box)
+            dish_outline = outline_mod.plan_outline(work_mask)
             family = families.classify_dish(dish_outline, hint)
             section = _reference_section_for(
                 family, footprint["halfWidth"], footprint["sceneScale"])
@@ -509,6 +549,13 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
             if dish_outline is not None:
                 result["planOutline"] = dish_outline
                 result["shapeSource"]["rim"] = "outline"
+            if work_mask is not mask:
+                result["metrics"]["plateLeafBBox"] = {
+                    "minX": int(work_box["minX"]), "minY": int(work_box["minY"]),
+                    "maxX": int(work_box["maxX"]), "maxY": int(work_box["maxY"]),
+                    "width": int(work_box["maxX"] - work_box["minX"] + 1),
+                    "height": int(work_box["maxY"] - work_box["minY"] + 1),
+                }
         return result
 
     if plan_view:
@@ -560,6 +607,8 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
         result["reason"] = "degenerate"
         return result
 
+    if lathe.get("mask") is not None:
+        result["mask"] = lathe["mask"]
     result["modelType"] = model_type
     result["lathePoints"] = lathe["points"]
     result["outerProfile"] = lathe["outerProfile"]

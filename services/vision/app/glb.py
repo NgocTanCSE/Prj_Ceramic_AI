@@ -111,6 +111,31 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
     return np.stack([u, v], axis=1).astype(np.float64)
 
 
+def _handle_vertex_mask(mesh):
+    """Đỉnh thuộc component quai (mesh ghép từ thân + quai rời).
+
+    Thân là component nhiều đỉnh nhất (tròn xoay 128 lát cắt); các component
+    nhỏ còn lại là quai. Không đụng tới UV của thân.
+    """
+    n = len(mesh.vertices)
+    if n == 0 or len(mesh.faces) == 0:
+        return np.zeros(n, dtype=bool)
+    try:
+        edges = mesh.edges_unique
+        comps = trimesh.graph.connected_components(
+            edges, nodes=np.arange(n), min_len=1
+        )
+    except Exception:
+        return np.zeros(n, dtype=bool)
+    if len(comps) <= 1:
+        return np.zeros(n, dtype=bool)
+    comps = sorted(comps, key=lambda c: -len(c))
+    mask = np.zeros(n, dtype=bool)
+    for comp in comps[1:]:
+        mask[np.asarray(comp, dtype=int)] = True
+    return mask
+
+
 def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=False,
                   decal=False, front_frac=0.78, vband=None, vband_mouth=None,
                   inner_uv=None, name="ceramic"):
@@ -119,6 +144,13 @@ def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=Fals
     elif decal:
         uv = _decal_uv(mesh, front_frac, vband=vband, vband_mouth=vband_mouth,
                        inner_uv=inner_uv)
+        handle_mask = _handle_vertex_mask(mesh)
+        if handle_mask.any():
+            uv = np.asarray(uv, dtype=np.float64).copy()
+            # Một màu men phẳng cho cả quai (cột sát biên trái = men nền, giữa
+            # chiều cao) để không kéo hoa văn/vệt từ thân sang.
+            uv[handle_mask, 0] = 0.005
+            uv[handle_mask, 1] = 0.5
     else:
         uv = _front_uv(mesh)
     material = trimesh.visual.material.PBRMaterial(

@@ -200,6 +200,52 @@ def build_closed_profile_from_outer(outer_points, options=None):
     outer_samples = max(16, int(options.get("outer_samples") or 72))
     rim_segments = max(3, int(options.get("rim_segments") or 8))
 
+    if options.get("solid_top") or options.get("lid"):
+        # Nắp+núm / vật đóng đỉnh: thân ngoài đi đúng silhouette tới đỉnh (kể cả
+        # núm), đóng kín bằng mặt trên tròn về trục — không có miệng hở/lòng rỗng
+        # nên không cắt mất núm hay biến nắp thành vành.
+        outer_base_r = outer_at(0)
+        measured_foot_r = options.get("foot_radius")
+        if measured_foot_r is None or not math.isfinite(measured_foot_r) or measured_foot_r <= 1e-5:
+            foot_r = outer_base_r
+        else:
+            foot_r = clamp(measured_foot_r, 0.55 * outer_base_r, outer_base_r)
+        contact_ratio = min(0.94, max(0.30, foot_ratio))
+        contact_r = foot_r * contact_ratio
+        recess_depth = foot_height
+        pts = [
+            {"x": 0.0, "y": recess_depth},
+            {"x": contact_r * 0.26, "y": recess_depth * 0.90},
+            {"x": contact_r * 0.62, "y": recess_depth * 0.55},
+            {"x": contact_r, "y": 0.0},
+            {"x": outer_base_r, "y": 0.0},
+        ]
+        for i in range(outer_samples + 1):
+            y = (H * i) / outer_samples
+            x = outer_at(y)
+            prev = pts[-1]
+            if abs(prev["x"] - x) < 1e-6 and abs(prev["y"] - y) < 1e-6:
+                continue
+            pts.append({"x": x, "y": y})
+        pts.append({"x": 0.0, "y": H})
+        cleaned = dedupe_consecutive(pts)
+        surface_native = [
+            {"y": (H * i) / outer_samples, "r": outer_at((H * i) / outer_samples)}
+            for i in range(outer_samples + 1)
+        ]
+        meta = {
+            "modelType": options.get("model_type") or "bowl",
+            "height": H,
+            "maxRadius": max(p["x"] for p in cleaned),
+            "thickness": thickness,
+            "footHeight": foot_height,
+            "innerFloorY": foot_height,
+            "rimRound": 0.0,
+            "solidTop": True,
+        }
+        return {"points": cleaned, "surface_native": surface_native,
+                "profile_space": "raw", "meta": meta}
+
     outer_ys = [(rim_top_y * i) / outer_samples for i in range(outer_samples + 1)]
     wall_ys = [y for y in outer_ys if y >= inner_floor_y - 1e-9]
     if not wall_ys or wall_ys[0] > inner_floor_y + 1e-9:

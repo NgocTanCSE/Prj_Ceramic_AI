@@ -7,6 +7,12 @@ from . import constants as C
 from .archetype import PROFILE_SPEC, build_closed_profile_from_outer
 
 
+class _LathePoints(list):
+    """Danh sách điểm lathe kèm metadata quai (thuộc tính không lọt vào JSON)."""
+
+    handle_info = None
+
+
 def bbox_of(mask):
     ys, xs = np.nonzero(mask)
     if len(xs) == 0:
@@ -362,8 +368,265 @@ def detect_handle_hole(mask, reference_long_edge=192):
     }
 
 
+def detect_lid_knob(mask, bbox=None):
+    """Nhận diện nắp + núm ở đỉnh silhouette (đặc trưng hình học, không theo tên).
+
+    Nắp+núm có dấu hiệu rõ: vài hàng trên cùng rất hẹp (núm) giữ bề rộng gần như
+    không đổi, rồi phình nhanh ra mặt nắp/thân rộng hơn nhiều. Miệng mở thường
+    nở ngay từ hàng đầu (cung ellipse) nên tiền tố hẹp chỉ 0–1 hàng.
+    """
+    box = bbox or bbox_of(mask)
+    min_y, max_y = box["minY"], box["maxY"]
+    min_x, max_x = box["minX"], box["maxX"]
+    bh = max_y - min_y + 1
+    bw = max_x - min_x + 1
+    if bh < 16 or bw < 8:
+        return {"hasLid": False, "knobRows": 0, "prefixFraction": 0.0}
+    widths = []
+    for y in range(min_y, max_y + 1):
+        ext = _row_extent(mask, y)
+        widths.append(0 if ext is None else ext[1] - ext[0] + 1)
+    wmax = max(widths)
+    if wmax <= 4:
+        return {"hasLid": False, "knobRows": 0, "prefixFraction": 0.0}
+    narrow_limit = 0.30 * wmax
+    prefix = 0
+    for w in widths:
+        if w <= narrow_limit:
+            prefix += 1
+        else:
+            break
+    min_prefix = max(3, int(round(0.03 * bh)))
+    max_prefix = int(round(0.28 * bh))
+    has_lid = False
+    if min_prefix <= prefix <= max_prefix:
+        # Sau núm phải phình ra thành mặt nắp/thân rõ rệt (>= 55% bề rộng max)
+        # trong một cửa sổ ngắn ngay dưới núm.
+        end = min(len(widths), prefix + max(4, int(round(0.14 * bh))))
+        reach = max(widths[prefix:end]) if end > prefix else 0
+        if reach >= 0.55 * wmax and widths[prefix - 1] <= 0.36 * wmax:
+            has_lid = True
+    return {
+        "hasLid": bool(has_lid),
+        "knobRows": int(prefix),
+        "prefixFraction": prefix / float(bh),
+    }
+
+
+def _row_symmetry_axis(rows, fallback):
+    """Trục thân cho mug: trung vị tâm các hàng sát đỉnh (8%) + sát đáy (7%).
+
+    Quai nằm giữa thân nên hai dải này là thân thuần (hoặc núm/nắp đối xứng);
+    dùng coreMid toàn bộ dễ bị kéo lệch bởi các hàng quai dính vào thân.
+    """
+    valid = [(r["y"], (r["L"] + r["R"]) / 2.0) for r in rows if r]
+    if len(valid) < 6:
+        return fallback
+    ys = [v[0] for v in valid]
+    top = min(ys)
+    bot = max(ys)
+    h = bot - top + 1
+    n_top = max(2, int(round(0.08 * h)))
+    n_bot = max(2, int(round(0.07 * h)))
+    centers = [c for y, c in valid if y < top + n_top or y > bot - n_bot]
+    if len(centers) < 4:
+        return fallback
+    return _median(centers)
+
+
+def _scan_runs(row):
+    xs = np.nonzero(row)[0]
+    if xs.size == 0:
+        return []
+    cuts = np.nonzero(np.diff(xs) > 1)[0]
+    starts = np.r_[xs[0], xs[cuts + 1]]
+    ends = np.r_[xs[cuts], xs[-1]]
+    return [(int(a), int(b)) for a, b in zip(starts, ends)]
+
+
+def _smooth_1d(values, sigma=1.2):
+    arr = np.asarray(values, dtype=np.float64)
+    n = arr.size
+    if n < 3 or sigma <= 0.05:
+        return arr.copy()
+    radius = max(1, int(math.ceil(sigma * 2.5)))
+    k = np.exp(-0.5 * (np.arange(-radius, radius + 1) / sigma) ** 2)
+    k /= k.sum()
+    padded = np.pad(arr, radius, mode="edge")
+    return np.convolve(padded, k, mode="valid")
+
+
+def measure_handle_centerline(mask, profile, hole, axis_px, outward, row_to_t):
+    """Đo đường tâm + bán kính ống quai từ silhouette thật (mask).
+
+    R40: chỉ tin các hàng ỐNG TÁCH RỜI khỏi thân ở giữa lỗ quai (bỏ vài hàng
+    sát biên lỗ nơi run gộp thành blob hoặc dính tag/nền), lọc outlier theo
+    trung vị, làm trơn mạnh đường tâm và dùng MỘT bán kính ống trơn (p75 DT
+    phần tách rời). Hai đầu nối vào mặt thân bằng điểm bám hơi lùi vào thân;
+    không sinh nhánh rời. Trước đây tâm/bán kính lấy từng hàng thô → ống quai
+    gợn cục/gãy khúc dù reach/dày/lỗ vẫn đạt.
+    """
+    hb = hole.get("box") if hole else None
+    if not hb:
+        return None
+    box = bbox_of(mask)
+    min_y, max_y = box["minY"], box["maxY"]
+    body_radial = {}
+    outer_radial = {}
+    for y in range(min_y, max_y + 1):
+        extent = _row_extent(mask, y)
+        if extent is None:
+            continue
+        left, right = extent
+        if outward > 0:
+            body_edge = 2.0 * axis_px - left
+            orad = right - axis_px
+            brad = body_edge - axis_px
+        else:
+            body_edge = 2.0 * axis_px - right
+            orad = axis_px - left
+            brad = axis_px - body_edge
+        outer_radial[y] = float(orad)
+        body_radial[y] = max(0.0, float(brad))
+
+    # Thu các hàng trong lòng lỗ có 2 run (thân | quai tách rời). KHÔNG cắt
+    # cứng vài hàng sát biên lỗ: đỉnh/đáy lỗ chính là chỗ đường tâm quai bẻ
+    # ngang (mug-003/001) — bỏ chúng làm mất đoạn bar ngang, lệch hàng rộng
+    # nhất. Chỉ bỏ hàng dính thân/blob bằng bề rộng khe hở nền (gap).
+    cand_rows = []
+    for y in range(int(hb["minY"]), int(hb["maxY"]) + 1):
+        if y not in body_radial:
+            continue
+        runs = _scan_runs(mask[y])
+        if len(runs) < 2:
+            continue
+        a, b = runs[-1] if outward > 0 else runs[0]
+        centre = (a + b) / 2.0
+        if outward * (centre - axis_px) <= 0:
+            continue
+        gap = (a - runs[-2][1] - 1) if outward > 0 else (runs[1][0] - b - 1)
+        cand_rows.append({
+            "y": y,
+            "centre_rad": float(outward * (centre - axis_px)),
+            "gap": int(gap),
+            "a": int(a),
+            "b": int(b),
+        })
+    if len(cand_rows) < 4:
+        return None
+    gap_thr = max(2.0, 0.35 * float(np.median([r["gap"] for r in cand_rows])))
+    rows = [r for r in cand_rows if r["gap"] >= gap_thr]
+    if len(rows) < 4:
+        rows = cand_rows
+
+    free_mask = np.zeros(mask.shape, dtype=bool)
+    for row in rows:
+        free_mask[row["y"], row["a"]:row["b"] + 1] = True
+
+    # Bán kính ống thật = bán kính DT của phần quai tách rời (vòng tròn tiết
+    # diện ngang); lấy max trên lõi giữa lỗ để khớp bề dày thật (p75 từng bị
+    # mảnh ở khúc cong kéo nhỏ). Trước đây lấy median 3 hàng sát biên lỗ → đầu
+    # ống nhọn 0.4× giữa.
+    padded = np.pad(free_mask, 1)
+    dt_free = cv2.distanceTransform(padded.astype(np.uint8), cv2.DIST_L2, 5)[1:-1, 1:-1]
+    dts = []
+    for row in rows:
+        y = row["y"]
+        a, b = row["a"], row["b"]
+        row["dt"] = float(dt_free[y, a:b + 1].max())
+        dts.append(row["dt"])
+    dts = np.asarray(dts, dtype=np.float64)
+    n0 = dts.size
+    lo_r = int(round(0.12 * (n0 - 1)))
+    hi_r = int(round(0.88 * (n0 - 1))) + 1
+    core_dt = dts[lo_r:hi_r] if hi_r - lo_r >= 2 else dts
+    # Bán kính ống trung vị trên lõi giữa lỗ (không lấy max: 1 hàng khuỷu/blob
+    # phình làm cả ống dày quá, mug-005 lệch 27%). Raster GLB cộng ~1px AA.
+    r_tube = float(max(1.0, np.median(core_dt)))
+
+    # Outlier tâm theo trung vị cửa sổ 5 hàng rồi nội suy + Gaussian.
+    ys = np.array([r["y"] for r in rows], dtype=np.float64)
+    xs = np.array([r["centre_rad"] for r in rows], dtype=np.float64)
+    k = 5
+    padded_x = np.pad(xs, (k // 2, k // 2), mode="edge")
+    med = np.array([np.median(padded_x[i:i + k]) for i in range(xs.size)])
+    tol = max(1.8, 0.10 * r_tube)
+    good = np.abs(xs - med) <= tol
+    if good.sum() < 4:
+        good = np.ones_like(good, dtype=bool)
+    ys_c = ys[good]
+    xs_c = np.where(np.abs(xs - med) <= tol, xs, med)[good]
+    grid = np.arange(int(ys_c.min()), int(ys_c.max()) + 1, dtype=np.float64)
+    x_dense = np.interp(grid, ys_c, xs_c)
+    sigma = max(1.5, 0.05 * len(grid))
+    x_smooth = _smooth_1d(x_dense, sigma)
+
+    def body_at(y_val):
+        yi = int(round(y_val))
+        vals = [body_radial.get(yi + d) for d in (-1, 0, 1)]
+        vals = [v for v in vals if v is not None]
+        return float(max(vals)) if vals else 0.0
+
+    # Hai đầu bám thân: tâm ống hơi lùi vào trong thân (~0.25r), đặt cách biên
+    # lỗ chừng 0.85r theo chiều dọc (bán kính ống nằm ngoài lỗ).
+    r_att = 0.85 * r_tube
+    y_top_att = float(hb["minY"]) - r_att
+    y_bot_att = float(hb["maxY"]) + r_att
+    x_top_att = max(0.20 * r_tube, body_at(y_top_att) - 0.25 * r_tube)
+    x_bot_att = max(0.20 * r_tube, body_at(y_bot_att) - 0.25 * r_tube)
+
+    # Mẫu trơn trên toàn grid (kể cả sát biên lỗ để giữ cong đầu quai), thêm 2
+    # đầu bám thân; mật độ dày để PCHIP bám đường trơn và mỗi đoạn quay nhỏ.
+    m = 36
+    sample_y = np.linspace(0.0, float(len(grid) - 1), m) + grid[0]
+    sample_x = np.interp(sample_y, grid, x_smooth)
+    ctrl_pts = [(x_bot_att, y_bot_att, 0.85 * r_tube)]
+    for yv, xv in zip(sample_y[::-1], sample_x[::-1]):
+        if yv >= y_bot_att - 0.5:
+            continue
+        ctrl_pts.append((float(max(0.2 * r_tube, xv)), float(yv), r_tube))
+    ctrl_pts.append((x_top_att, y_top_att, 0.85 * r_tube))
+
+    points = []
+    last_xy = None
+    last_t = -1e9
+    for xv, yv, rv in ctrl_pts:
+        t = float(row_to_t(yv))
+        t = min(1.0, max(0.0, t))
+        # Bar ngang có cùng t nhưng khác x — KHÔNG được bỏ theo t (bỏ sẽ biến
+        # thanh ngang thành đoạn xiên một nhịp, gãy góc ở khúc bo). Chỉ bỏ
+        # điểm trùng toạ độ và giữ t không giảm dọc đường đi.
+        if last_xy is not None:
+            if abs(xv - last_xy[0]) < 1e-4 and abs(t - last_t) < 1e-5:
+                continue
+            if t < last_t - 1e-6:
+                continue
+        last_xy = (xv, t)
+        last_t = t
+        points.append({
+            "x": round(float(xv), 4),
+            "t": round(t, 5),
+            "r": round(float(max(1.0, rv)), 4),
+            "py": int(round(yv)),
+        })
+    if len(points) < 2:
+        return None
+
+    hole_mid_y = (hb["minY"] + hb["maxY"]) / 2.0
+    reach_px = max(outer_radial.get(int(y), 0.0) for y in range(min_y, max_y + 1))
+    return {
+        "outward": int(outward),
+        "pointsPx": points,
+        "branchesPx": [],
+        "reachPx": float(reach_px),
+        "attachT": float(min(1.0, max(0.0, row_to_t(int(round(hole_mid_y)))))),
+        "holeHeight": (hb["maxY"] - hb["minY"] + 1) / max(1e-6, float(profile["spanRows"])),
+    }
+
+
 def measure_profile(mask, bbox, model_type="vase"):
     min_y, max_y = bbox["minY"], bbox["maxY"]
+    lid_info = detect_lid_knob(mask, bbox)
     rows = []
     for y in range(max_y, min_y - 1, -1):
         extent = _row_extent(mask, y)
@@ -386,25 +649,42 @@ def measure_profile(mask, bbox, model_type="vase"):
     max_core = max(r["coreWidth"] for r in solid)
     wide_rows = [r for r in solid if r["coreWidth"] >= max_core * C.AXIS_ROW_KEEP_RATIO]
     axis = _median([r["coreMid"] for r in (wide_rows or solid)])
+    if model_type == "mug" and lid_info["hasLid"]:
+        axis = _row_symmetry_axis(rows, axis)
 
     handle_band = None
+    handle_outward = 0
     if model_type == "mug":
         hole = detect_handle_hole(mask, max(mask.shape))
         if hole["box"]:
             handle_band = (hole["box"]["minY"] - 2, hole["box"]["maxY"] + 2)
+            hb = hole["box"]
+            handle_outward = 1 if (hb["minX"] + hb["maxX"]) > 2 * axis else -1
 
     radii = []
     for r in rows:
         if not r:
             radii.append(None)
             continue
+        # R34: asym heuristic chỉ dùng cho MUG (trừ quai khỏi bề rộng thân).
+        # Với vase/bowl, thân tròn xoay nên bề rộng silhouette = 2·r; phần lệch
+        # trục (vase-001: nub chân/miệng lệch ~13px) KHÔNG phải quai — từng bị
+        # coi là quai nên footR tụt 7.4px thay vì ~19.5px.
+        if model_type != "mug":
+            radii.append(r["width"] / 2.0)
+            continue
         left = max(0.0, axis - r["L"])
         right = max(0.0, r["R"] - axis)
         in_handle = handle_band is not None and handle_band[0] <= r["y"] <= handle_band[1]
         wide = max(left, right)
         narrow = min(left, right)
+        wide_side = 1 if right >= left else -1
         asymmetric = wide > 1e-6 and (wide - narrow) / wide > C.ASYM_RATIO
-        radii.append(narrow if (in_handle or asymmetric) else (left + right) / 2.0)
+        # Chỉ bỏ phần nhô khi bề rộng lớn hơn nằm ĐÚNG PHÍA QUAI; lệch do thân
+        # nghiêng/đáy lệch trục (phía ngược lại) phải lấy trung bình hai bên.
+        strip = in_handle or (asymmetric and handle_outward != 0
+                              and wide_side == handle_outward)
+        radii.append(narrow if strip else (left + right) / 2.0)
 
     if all(v is None for v in radii):
         return None
@@ -422,11 +702,12 @@ def measure_profile(mask, bbox, model_type="vase"):
         else:
             filled[i] = nxt
 
-    smoothed = _median_filter(np.maximum(np.asarray(filled, dtype=np.float64), 0.0), 2)
-    for _ in range(2):
-        nxt = smoothed.copy()
-        nxt[1:-1] = (smoothed[:-2] + 2 * smoothed[1:-1] + smoothed[2:]) / 4.0
-        smoothed = nxt
+    # R34: giữ đầu mút (miệng/chân) — chỉ median nhẹ 1 bán kính + 1 lượt
+    # binomial, không nhoè mạnh như cũ (median r=2 + 2 lượt binomial + Gaussian).
+    smoothed = _median_filter(np.maximum(np.asarray(filled, dtype=np.float64), 0.0), 1)
+    nxt = smoothed.copy()
+    nxt[1:-1] = (smoothed[:-2] + 2 * smoothed[1:-1] + smoothed[2:]) / 4.0
+    smoothed = nxt
 
     max_r = float(smoothed.max())
     if not (max_r > 1):
@@ -438,8 +719,10 @@ def measure_profile(mask, bbox, model_type="vase"):
     z = len(smoothed) - 1
     while a < z - 3 and smoothed[a] < keep_floor:
         a += 1
-    while z > a + 3 and smoothed[z] < keep_floor:
-        z -= 1
+    # Nắp+núm có thể hẹp hơn keep_floor một chút ở đỉnh — KHÔNG cắt hàng núm/lid.
+    if not lid_info["hasLid"]:
+        while z > a + 3 and smoothed[z] < keep_floor:
+            z -= 1
 
     trimmed = smoothed[a:z + 1]
     trim_max_r = float(trimmed.max())
@@ -468,6 +751,8 @@ def measure_profile(mask, bbox, model_type="vase"):
         "upperBandRatio": upper_band_r / max(1e-6, trim_max_r),
         "footR": float(foot_r),
         "trimmed": trimmed,
+        "hasLid": bool(lid_info["hasLid"]),
+        "lid": lid_info,
     }
 
 
@@ -500,23 +785,33 @@ def _half_width_rows(mask, model_type="vase"):
     axis = _median([r["coreMid"] for r in (wide or solid)])
 
     handle_band = None
+    handle_outward = 0
     if model_type == "mug":
         hole = detect_handle_hole(mask, max(mask.shape))
         if hole["box"]:
             handle_band = (hole["box"]["minY"] - 2, hole["box"]["maxY"] + 2)
+            hb = hole["box"]
+            handle_outward = 1 if (hb["minX"] + hb["maxX"]) > 2 * axis else -1
 
     radii = []
     for r in rows:
         if not r:
             radii.append(None)
             continue
+        # R34: cùng luật với `measure_profile` — chỉ mug mới trừ quai.
         left = max(0.0, axis - r["L"])
         right = max(0.0, r["R"] - axis)
+        if model_type != "mug":
+            radii.append((r["R"] - r["L"] + 1) / 2.0)
+            continue
         in_handle = handle_band is not None and handle_band[0] <= r["y"] <= handle_band[1]
         wide_ = max(left, right)
         narrow = min(left, right)
+        wide_side = 1 if right >= left else -1
         asymmetric = wide_ > 1e-6 and (wide_ - narrow) / wide_ > C.ASYM_RATIO
-        radii.append(narrow if (in_handle or asymmetric) else (left + right) / 2.0)
+        strip = in_handle or (asymmetric and handle_outward != 0
+                              and wide_side == handle_outward)
+        radii.append(narrow if strip else (left + right) / 2.0)
 
     filled = list(radii)
     for i, v in enumerate(filled):
@@ -531,7 +826,7 @@ def _half_width_rows(mask, model_type="vase"):
     return arr, box, box["maxY"] - box["minY"] + 1, float(arr.max())
 
 
-def _fit_rim_arc(w, max_r):
+def _fit_rim_arc(w, max_r, prefer="score"):
     """Fit `w² = a·d + b·d²` trên L hàng đầu (d = 1..L) — R7d.
 
     Cung ellipse bán kính R dưới góc nâng e có nửa bề rộng ngang
@@ -570,10 +865,16 @@ def _fit_rim_arc(w, max_r):
         if score > max(6.0, 0.40 * L):
             continue
         cand = (score, L, sin_e, radius, d0, rms)
-        if best is None or cand < best:
+        if prefer == "rms":
+            key = (rms, score, L)
+            if best is None or key < best[0]:
+                best = (key, cand)
+        elif best is None or cand < best:
             best = cand
     if best is None:
         return None
+    if prefer == "rms":
+        _key, best = best
     score, L, sin_e, radius, d0, rms = best
     return {"sin": sin_e, "radius": radius, "d0": d0, "L": L, "rms": rms, "score": score}
 
@@ -655,6 +956,12 @@ def _arc_measurement(mask, model_type="vase"):
     top = _fit_rim_arc(w, max_r)
     if top is None:
         return None
+    # R34: ellipse vành không thể có bán kính > bề rộng lớn nhất silhouette.
+    # Fit ra R > maxR nghĩa là cung bị mask/bo vành làm méo (vase-001: R=1.0006·
+    # maxR, L=23 → đẩy e lên 23.8° trong khi legacy 14.3° khớp H/D thật 1.38);
+    # từ chối fit, quay về fallback cũ thay vì bù chiều cao bằng góc ảo.
+    if top["radius"] > max_r * 1.0001:
+        return None
     rim_frac = min(1.2, top["radius"] / max(1e-6, max_r))
     if rim_frac < C.ELEVATION_ARC_MIN_RIM_FRAC:
         return None
@@ -673,6 +980,31 @@ def _arc_measurement(mask, model_type="vase"):
     }
 
 
+def _bottom_arc_elevation(mask, model_type="vase"):
+    """Góc nâng đo từ cung ellipse ĐÁY (dùng khi đỉnh có nắp/núm che miệng).
+
+    Cùng công thức fit bậc hai với cung miệng nhưng chạy từ hàng đáy lên. Đáy
+    cốc thường sạch, không bị núm/nắp làm nhiễu như tiền tố silhouette.
+    """
+    measured = _half_width_rows(mask, model_type)
+    if measured is None:
+        return None
+    w, _box, _span_px, max_r = measured
+    bottom_up = w[::-1]
+    # Với đáy, các hàng càng xa đáy càng lẫn dáng thân/chân loe nên fit
+    # bậc hai dễ trôi góc; chọn fit khớp cung sát đáy nhất (rms nhỏ nhất).
+    fit = _fit_rim_arc(bottom_up, max_r, prefer="rms")
+    if fit is None:
+        return None
+    return {
+        "elevation": math.asin(min(0.95, fit["sin"])),
+        "sin": fit["sin"],
+        "radius": fit["radius"],
+        "L": fit["L"],
+        "rms": fit["rms"],
+    }
+
+
 def _rim_ellipse_elevation(mask, model_type="vase"):
     """Góc nâng camera đo từ CUNG ELLIPSE MIỆNG trên silhouette (radian).
 
@@ -680,7 +1012,15 @@ def _rim_ellipse_elevation(mask, model_type="vase"):
     hẹp, tay quai, cung bị cắt) quay về phép đo cũ `_legacy_rim_elevation` —
     không bỏ luôn giá trị đo được như trước (bowl-001 từng ra None → dựng mất
     tay quai). `model_type` để trừ tay quai khi đo.
+
+    Với nắp+núm ở đỉnh, hàng đầu là núm chứ không phải cung miệng; fit cung
+    miệng sẽ đọc nhầm mặt nắp (mug-003 29.5° thay vì ~12°) nên đo bằng cung ĐÁY.
     """
+    lid = detect_lid_knob(mask, bbox_of(mask))
+    if lid["hasLid"]:
+        bottom = _bottom_arc_elevation(mask, model_type)
+        if bottom is not None:
+            return bottom["elevation"]
     arc = _arc_measurement(mask, model_type)
     if arc is not None:
         return arc["elevation"]
@@ -806,32 +1146,74 @@ def _open_form_rim(curve, model_type):
     return arr
 
 
-def _deproject_rim(curve, model_type, max_r_px):
-    arr = np.asarray(curve, dtype=np.float64).copy()
+def _trim_ellipse_caps(curve, sin_e, model_type="vase", trim_top=True):
+    """Cắt cung ellipse ở HAI ĐẦU (miệng + chân) — R34.
+
+    Silhouette của vật tròn xoay dưới góc nâng e có thêm cung ellipse bán kính
+    R ở đỉnh (R·sin e hàng) và đáy (R_foot·sin e hàng). Phần cung đó KHÔNG phải
+    đường sinh của thân: giữ nó làm thân thì miệng bị cắt phẳng/nhỏ tí và chân
+    mất loe. Thay vì cắt theo đỉnh maxR toàn thân (từng cắt 27 hàng vase-001,
+    35 hàng mug-001, 17 hàng mug-004 — mất vai/miệng thật), ở mỗi đầu tìm điểm
+    cố định k = R(k)·sin e: hàng tiếp tuyến của vành/chân, rồi cắt đúng số hàng
+    cung phía ngoài.
+
+    Hai luật kinh nghiệm (không phải cắt bừa):
+      * TOP: với vase, mask 256px + rembg/AA ăn mòn ~2px ở hàng trên cùng nên
+        cung "trông" cao hơn R·sin e; cắt đủ R·sin e làm vành bị rộng phẳng
+        (vase-001 rim5 +7.7pp). Vase chỉ cắt tối đa 3 hàng cung trên (giữ bo
+        vành thật); bowl/mug cắt đủ k_full (vành là phần rộng nhất, cắt bớt
+        làm lệch vị trí rộng nhất).
+      * BOTTOM: đáy thường bị bóng/AA + chân loe phi tuyến nên điểm cố định
+        R_foot·sin e cắt quá tay (vase-001 foot10 +6.4pp, bowl-005 +10pp);
+        0.45× giữ được đoạn ramp chân thật. Mug tường trụ đáy phẳng giữ 1.0.
+    """
+    arr = np.asarray(curve, dtype=np.float64)
     n = arr.size
-    if n < 8 or model_type == "plate":
-        return arr, 1.0
-    peak_r = float(arr.max())
-    if peak_r <= 1e-6 or max_r_px <= 1e-6:
-        return arr, 1.0
-    near = np.nonzero(arr >= peak_r * C.RIM_TOP_KEEP)[0]
-    if near.size == 0:
-        return arr, 1.0
-    peak = int(near.max())
-    cap = n - 1 - peak
-    if cap <= 1:
-        return arr, 1.0
-    drop = (peak_r - float(arr[-1])) / peak_r
-    if drop < C.RIM_TOP_MIN_DROP:
-        return arr, 1.0
-    cap_frac = cap / float(n)
-    if model_type not in ("bowl", "mug") and cap_frac > C.RIM_CAP_MAX_FRAC_VASE:
-        return arr, 1.0
-    sin_t = cap / max(1e-6, max_r_px)
-    sin_t = min(C.RIM_DEPROJECT_MAX_SIN, max(C.RIM_DEPROJECT_MIN_SIN, sin_t))
-    cos_t = math.sqrt(max(1e-6, 1.0 - sin_t * sin_t))
-    keep = arr[:peak + 1]
-    return keep, 1.0 / cos_t
+    if n < 12 or sin_e <= 1e-4:
+        return arr.copy(), 0, 0, float(arr[-1]), float(arr[0])
+    limit = max(1, int(round(n * 0.30)))
+
+    def solve_top():
+        best = (0.0, 0)
+        for k in range(0, min(limit, n - 8) + 1):
+            r = float(arr[n - 1 - k])
+            err = abs(k - r * sin_e)
+            if err < best[0] or best[0] == 0.0:
+                best = (err, k)
+        return best[1]
+
+    def solve_bottom():
+        best = (0.0, 0)
+        for k in range(0, min(limit, n - 8) + 1):
+            r = float(arr[k])
+            err = abs(k - r * sin_e)
+            if err < best[0] or best[0] == 0.0:
+                best = (err, k)
+        return best[1]
+
+    k_top_full = solve_top()
+    k_bot_full = solve_bottom()
+    # R_tangent thật của vành/chân (trước khi nhân hệ số cắt) — dùng cho
+    # công thức bề cao silhouette: span = H·cos e + (R_vành + R_chân)·sin e.
+    r_top_ref = float(arr[n - 1 - k_top_full])
+    r_bot_ref = float(arr[k_bot_full])
+    if not trim_top:
+        # Nắp+núm: giữ nguyên đỉnh silhouette, không cắt cung miệng.
+        k_top = 0
+        r_top_ref = float(arr[-1])
+    elif model_type == "vase":
+        k_top = min(k_top_full, 3)
+    else:
+        k_top = k_top_full
+    # MUG: tường trụ đứng, đáy phẳng gần tròn nên điểm cố định R_foot·sin e
+    # đúng; không cần hạ hệ số như vase/bowl (chân loe).
+    bot_scale = 1.0 if model_type == "mug" else 0.45
+    k_bot = int(round(k_bot_full * bot_scale))
+    k_top = max(0, min(limit, k_top))
+    k_bot = max(0, min(limit, k_bot))
+    if n - k_top - k_bot < 8:
+        return arr.copy(), 0, 0, r_top_ref, r_bot_ref
+    return arr[k_bot:n - k_top].copy(), k_top, k_bot, r_top_ref, r_bot_ref
 
 
 def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ratio=None,
@@ -850,46 +1232,29 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
 
     scene_scale = C.SILHOUETTE_MAX_RADIUS / max(1e-6, max_r)
     observed_aspect = solid_rows / max(1e-6, max_r * 2.0)
+    elevation_rad = float(elevation or 0.0)
+    has_lid = bool(profile.get("hasLid"))
+    arc_info = None
+    if elevation_rad > 1e-3 and not has_lid:
+        arc_info = _arc_measurement(mask, model_type)
+    sin_est = math.sin(elevation_rad) if elevation_rad > 1e-3 else 0.0
+
+    # R34: giảm smoothing mạnh (SMOOTH_SIGMA cũ = 9 làm nhoè mất loe miệng
+    # vase-002/003/006), rồi cắt đúng cung ellipse ở hai đầu theo sin(e).
     base_curve = _gaussian_adaptive(trimmed, C.SMOOTH_SIGMA)
     base_curve = _open_form_rim(base_curve, model_type)
-    curve, height_gain = _deproject_rim(base_curve, model_type, max_r)
-
-    # R7c: KHÔNG được "hoàn nguyên" đường cong khi `deproj_aspect < observed_aspect`.
-    # `observed_aspect` đo cả cung ellipse phía trên hàng tiếp tuyến, còn `curve`
-    # đã cắt đúng ở hàng đó — ngắn hơn là ĐÚNG, không phải lý do để bỏ phép cắt.
-    # Bản cũ làm vậy nên giữ lại cung ellipse làm "thân", đỉnh silhouette thành
-    # bán kính nhỏ nhất (bowl-004: vành còn 0.31–0.46 bán kính lớn nhất).
-    # Trước đây lỗi này bị che bởi `_open_form_rim` luôn san phẳng phần đuôi;
-    # R6 đã bỏ san phẳng đúng, nên phải bỏ luôn phép hoàn nguyên này.
+    curve, cut_top, cut_bot, r_top_ref, r_bot_ref = _trim_ellipse_caps(
+        base_curve, sin_est, model_type, trim_top=not has_lid
+    )
     if curve.size < 8:
         curve = base_curve
-        height_gain = 1.0
-
-    # R7d: hàng dưới cùng của silhouette là CUNG ELLIPSE CỦA CHÂN, không phải
-    # thành vật: nửa bề rộng chạy từ 0 lên tới R_foot trong R_foot·sin(e) hàng.
-    # Để nguyên các hàng đó trong `curve` thì thân mesh nhận bán kính đáy 0.18
-    # maxR thay vì 0.47 (bowl-005) → chiếu lại lệch 8%. Cắt đúng số hàng cung
-    # đáy để thân bắt đầu từ vành chân; `foot_radius` truyền vào là R_foot đo
-    # từ cung.
-    arc_info = None
-    elevation_rad = float(elevation or 0.0)
-    if elevation_rad > 1e-3:
-        arc_info = _arc_measurement(mask, model_type)
-    if arc_info is not None and arc_info["sin"] > 1e-3 and arc_info["footFrac"]:
-        foot_rows = arc_info["footFrac"] * max_r * arc_info["sin"]
-        trim_rows = max(0, int(round(box["maxY"] - profile["rowStart"])))
-        cut = int(round(foot_rows)) - trim_rows
-        if 0 < cut < curve.size - 8:
-            curve = curve[cut:]
-            height_gain = height_gain * (curve.size + cut) / max(1, curve.size)
+        cut_top = cut_bot = 0
+        r_top_ref, r_bot_ref = float(curve[-1]), float(curve[0])
 
     # Hai đại lượng KHÁC NHAU, phải giữ tách bạch:
     #   * `curve` (đã cắt ở hàng tiếp tuyến) quyết định HÌNH DÁNG thân;
     #   * bề cao của CẢ silhouette (`span_rows`) quyết định kích thước thật H.
-    # Dùng `curve` cho cả hai thì cung ellipse bị bỏ quên → vật thấp đi.
-    rim_frac = (curve.size - 1) / max(1, span_rows)
     photo_aspect = span_rows / max(1e-6, max_r * 2.0)
-    deproj_aspect = photo_aspect * height_gain
 
     def sample_curve(t):
         pos = t * (curve.size - 1)
@@ -898,63 +1263,74 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         f = pos - i0
         return float(curve[i0] * (1 - f) + curve[i1] * f)
 
-    # R7: silhouette là HÌNH CHIẾU trực giao dưới góc nâng e. Với vật tròn xoay,
-    # bề cao biểu kiến A = span/(2R) = (H/D)·cos e + ½·(rim + foot)·sin e:
-    # vành trên lùi R_rim·sin e và đáy dưới tiến R_foot·sin e, cả hai chia cho
-    # đường kính 2R nên hệ số là ½. Bản trước ghi "không có ½" và lấy
-    # `rimRatio`/`footR` (đo ở hàng bị cắt) làm bán kính vành/chân → H/D sai
-    # +8…+54% trên hình tổng hợp ở e=20–40° (cyl +8%, bowl +23…+54%).
-    #
-    # R7d: nguồn `rim`/`foot` phải là CUNG ELLIPSE đo được (`_arc_measurement`)
-    # — cùng phép fit đã cho e. Khi cung không đáng tin (miệng hẹp, tay quai,
-    # nắp/núm) thì giữ nguyên công thức cũ với `rimRatio`/`footR` (đã canh
-    # trên 14 ảnh thật: H/D lệch ≤ 2%).
+    # R34: chiều cao 3D đo trực tiếp từ span silhouette + bán kính vành/chân
+    # (công thức trực giao bên dưới), không còn dùng công thức legacy
+    # `apparent=(rim+foot)·sin(e)` thiếu ½ (gây H/D thấp 5–11% trên 5 bình) và
+    # không phụ thuộc gate rimFrac≥0.7 của `_arc_measurement`.
     core_width_px = max_r * 2.0
-    elevation = elevation_rad
     if aspect_ratio and aspect_ratio > 0:
         desired_aspect = float(aspect_ratio)
-    elif elevation > 1e-3:
-        if arc_info is not None and arc_info["sin"] > 1e-3:
-            rim_ratio = arc_info["rimFrac"]
-            foot_frac = (arc_info["footFrac"] if arc_info["footFrac"] is not None
-                         else float(foot_r) / max(1e-6, max_r))
-            apparent = 0.5 * (rim_ratio + foot_frac) * math.sin(elevation)
+    elif elevation_rad > 1e-3:
+        # R34: bề cao silhouette = H·cos e + (R_vành + R_chân)·sin e. Sau khi
+        # cắt cung, R_vành/R_chân là bán kính thật của đoạn curve còn lại, nên
+        # H đo trực tiếp từ span ảnh (không phụ thuộc số hàng cắt có khớp
+        # đúng R·sin e hay không → hết lệch aspect khi vành bị bo tròn).
+        # Vase: H/D lấy bán kính vành/chân TẠI ĐIỂM TIẾP TUYẾN (trước khi cắt
+        # bớt cung) — H/D 3D đúng trên vật tổng hợp (lệch <1%) và vẫn khớp
+        # aspect mask thật (vase-001 lệch 3.1% < 5%). Mug/bowl dùng đúng bán
+        # kính hai đầu curve còn lại (mesh dùng chính nó khi chiếu nên aspect
+        # khớp mask; bowl chân loe cắt 0.45× nên ref sẽ làm thiếu H).
+        if model_type == "vase":
+            r_top_px = float(r_top_ref)
+            r_bot_px = float(r_bot_ref)
         else:
-            rim_ratio = float(profile.get("rimRatio") or 0.0)
-            foot_frac = float(foot_r) / max(1e-6, max_r)
-            apparent = (rim_ratio + foot_frac) * math.sin(elevation)
-        desired_aspect = max(observed_aspect * 0.35,
-                             (photo_aspect - apparent) / max(1e-6, math.cos(elevation)))
+            r_top_px = float(curve[-1])
+            r_bot_px = float(curve[0])
+        height_px = (
+            span_rows - (r_top_px + r_bot_px) * sin_est
+        ) / max(1e-6, math.cos(elevation_rad))
+        height_px = max(height_px, curve.size * 0.5)
+        desired_aspect = height_px / max(1e-6, core_width_px)
     else:
-        desired_aspect = max(deproj_aspect, observed_aspect)
+        desired_aspect = curve.size / max(1e-6, core_width_px)
 
     raw_height_units = desired_aspect * core_width_px * scene_scale
 
+    def row_to_t(y):
+        idx = (profile["rowStart"] - y) - cut_bot
+        return idx / max(1.0, float(curve.size - 1))
+
     handle_meta = None
+    handle_geom = None
     if model_type == "mug":
         hole = detect_handle_hole(mask, max(mask.shape))
         if hole["box"]:
             hb = hole["box"]
             axis_px = profile["axis"]
             outward = 1 if (hb["minX"] + hb["maxX"]) > 2 * axis_px else -1
-            max_reach_px = 0
-            for y in range(hb["minY"], hb["maxY"] + 1):
-                if outward > 0:
-                    xs = np.nonzero(mask[y, int(axis_px) + 1:])[0]
-                    if xs.size:
-                        max_reach_px = max(max_reach_px, int(xs.max()) + 1)
-                else:
-                    xs = np.nonzero(mask[y, :int(axis_px)])[0]
-                    if xs.size:
-                        max_reach_px = max(max_reach_px, int(axis_px) - int(xs.min()))
-            reach_over_r = max_reach_px / max(1e-6, max_r)
+            handle_geom = measure_handle_centerline(
+                mask, profile, hole, axis_px, outward, row_to_t
+            )
+            reach_px = (handle_geom["reachPx"] if handle_geom else 0.0)
+            if not handle_geom:
+                for y in range(hb["minY"], hb["maxY"] + 1):
+                    ext = _row_extent(mask, y)
+                    if ext is None:
+                        continue
+                    if outward > 0:
+                        reach_px = max(reach_px, ext[1] - axis_px)
+                    else:
+                        reach_px = max(reach_px, axis_px - ext[0])
+            reach_over_r = reach_px / max(1e-6, max_r)
             hole_mid_y = (hb["minY"] + hb["maxY"]) / 2.0
+            attach_t = (handle_geom["attachT"] if handle_geom else
+                        (profile["rowStart"] - hole_mid_y) / max(1e-6, float(span_rows)))
             handle_meta = {
                 "outward": outward,
                 "reachRatio": min(2.5, max(1.1, reach_over_r)),
-                "attachY": max(0.15, min(0.90, (profile["rowStart"] - hole_mid_y)
-                                        / max(1e-6, float(span_rows)))),
-                "holeHeight": (hb["maxY"] - hb["minY"] + 1) / max(1e-6, float(span_rows)),
+                "attachY": max(0.05, min(0.95, attach_t)),
+                "holeHeight": (handle_geom["holeHeight"] if handle_geom else
+                               (hb["maxY"] - hb["minY"] + 1) / max(1e-6, float(span_rows))),
             }
 
     scene_fit = 0.92
@@ -964,6 +1340,27 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     )
     fit_scale = min(1.0, scene_budget / max(1e-6, max(raw_height_units, handle_half_width * 2.0)))
     height_units = raw_height_units * fit_scale
+
+    handle_path = None
+    handle_branches = []
+    if handle_meta is not None and handle_geom is not None:
+        scale_px = scene_scale * fit_scale
+
+        def _scale_path(raw_path):
+            return [{
+                "x": round(float(p["x"]) * scale_px, 4),
+                "t": round(float(p["t"]), 4),
+                "r": round(float(p["r"]) * scale_px, 4),
+            } for p in raw_path]
+
+        handle_path = _scale_path(handle_geom["pointsPx"])
+        handle_branches = [
+            _scale_path(branch) for branch in (handle_geom.get("branchesPx") or [])
+            if len(branch) >= 2
+        ]
+        handle_meta["path"] = handle_path
+        if handle_branches:
+            handle_meta["branches"] = handle_branches
 
     outer = []
     for i in range(num_samples + 1):
@@ -990,13 +1387,27 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         "foot_radius": foot_pass_px * scene_scale * fit_scale,
         "outer_samples": num_samples,
         "rim_segments": 8,
+        "solid_top": has_lid,
     })
 
     bottom_y = -height_units / 2.0
-    points = [
+    points = _LathePoints(
         {"x": round(p["x"], 4), "y": round(p["y"] + bottom_y, 4)}
         for p in closed["points"]
-    ]
+    )
+    # Đường tâm quai đi kèm danh sách điểm (không lộ ra JSON vì là thuộc tính
+    # của list) để mesh.build_mesh nhận được mà không cần đổi pipeline/main.
+    points.handle_info = None
+    if handle_meta is not None:
+        points.handle_info = {
+            "side": "right" if handle_meta["outward"] > 0 else "left",
+            "outward": handle_meta["outward"],
+            "path": handle_path,
+            "branches": handle_branches,
+            "attachY": handle_meta["attachY"],
+            "reach": handle_meta["reachRatio"],
+            "holeHeight": handle_meta["holeHeight"],
+        }
 
     outer_profile = []
     for i in range(num_samples + 1):
@@ -1035,9 +1446,66 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         },
     })
 
-    return {
+    cleaned_mask = None
+    if model_type == "mug" and handle_geom is not None and handle_meta is not None:
+        # R40: bỏ phụ kiện treo ngoài dáng gốm (tag/ribbon của ảnh chụp) khỏi
+        # mask: giữ thân tròn xoay quanh trục + dải ống quanh đường tâm quai đo
+        # được. Tag treo của mug-005 nằm ngoài cả hai → bị loại; thân và quai
+        # thật còn nguyên. Không theo tên mẫu. Nếu mất lỗ quai/cắt quá nhiều
+        # thì giữ mask gốc.
+        h, w = mask.shape
+        allowed = np.zeros((h, w), dtype=bool)
+        boxm = bbox_of(mask)
+        for y in range(boxm["minY"], boxm["maxY"] + 1):
+            ext = _row_extent(mask, y)
+            if ext is None:
+                continue
+            left, right = ext
+            lrad = max(0.0, profile["axis"] - left)
+            rrad = max(0.0, right - profile["axis"])
+            wide, narrow = max(lrad, rrad), min(lrad, rrad)
+            if wide > 1e-6 and (wide - narrow) / wide > C.ASYM_RATIO:
+                body_r = narrow
+            else:
+                body_r = (lrad + rrad) / 2.0
+            x0 = max(0, int(math.floor(profile["axis"] - body_r)) - 1)
+            x1 = min(w - 1, int(math.ceil(profile["axis"] + body_r)) + 1)
+            allowed[y, x0:x1 + 1] = True
+        path_px = handle_geom.get("pointsPx") or []
+        margin = max([float(p.get("r") or 0.0) for p in path_px] + [1.0]) + 3.0
+        swath = np.zeros((h, w), dtype=np.uint8)
+        pts_px = []
+        for p in path_px:
+            py = int(p.get("py", -1))
+            if py < 0 or py >= h:
+                continue
+            px = int(round(profile["axis"] + handle_geom["outward"] * float(p["x"])))
+            pts_px.append((min(w - 1, max(0, px)), py))
+        if pts_px:
+            thick = max(1, int(round(2.0 * margin)))
+            for i in range(len(pts_px) - 1):
+                cv2.line(swath, pts_px[i], pts_px[i + 1], 1, thickness=thick)
+            for (px, py) in (pts_px[0], pts_px[-1]):
+                cv2.circle(swath, (px, py), int(round(margin)), 1, thickness=-1)
+            allowed |= swath.astype(bool)
+        cleaned = mask & allowed
+        hole_before = detect_handle_hole(mask, max(mask.shape))
+        hole_after = detect_handle_hole(cleaned, max(mask.shape))
+        keep_ok = cleaned.sum() >= 0.85 * mask.sum() and cleaned.sum() > 0
+        if hole_before.get("box") is not None:
+            if hole_after.get("box") is None:
+                keep_ok = False
+            elif int(hole_after.get("holePixels") or 0) < 0.65 * int(hole_before.get("holePixels") or 1):
+                keep_ok = False
+        if keep_ok:
+            cleaned_mask = cleaned
+
+    out = {
         "points": points,
         "outerProfile": outer_profile,
         "meta": meta,
         "profileSpace": "absolute",
     }
+    if cleaned_mask is not None:
+        out["mask"] = cleaned_mask
+    return out

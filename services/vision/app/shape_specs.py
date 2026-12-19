@@ -45,6 +45,24 @@ TALL = {
         "height_mm": 240.0,
         "diameter_mm": 120.0,
     },
+    # Bình/cốc trụ men tối (ảnh chồng vase-005): thành gần thẳng, hơi loe về
+    # miệng, đáy nhỏ, không thắt cổ và không có vành ngang giữa thân.
+    # H/D = 2.40 / (2*0.55) = 2.18 (dải thật 2.0–2.4).
+    "vase-tumbler": {
+        "height": 2.40,
+        "radius": 0.55,
+        "thickness_ratio": 0.058,
+        "foot_ratio": 0.68,
+        "foot_height_ratio": 0.040,
+        "rim_round_ratio": 0.045,
+        "anchors": [
+            (0.00, 0.72), (0.05, 0.78), (0.15, 0.83), (0.32, 0.88),
+            (0.50, 0.92), (0.68, 0.955), (0.84, 0.982),
+            (0.95, 0.997), (1.00, 1.00),
+        ],
+        "height_mm": 160.0,
+        "diameter_mm": 74.0,
+    },
     "mug": {
         "height": 1.50,
         "radius": 1.05,
@@ -72,6 +90,24 @@ TALL = {
             (0.92, 1.00), (1.00, 0.985),
         ],
         "height_mm": 72.0,
+        "diameter_mm": 145.0,
+    },
+    # Bát tròn thường trong ảnh chồng (bowl pile): lòng sâu vừa, chân nhỏ,
+    # không đế cao/pedestal, không múi lob. H/D = 1.10/(2*0.90) = 0.611
+    # (dải thật 0.55–0.65).
+    "bowl-pile": {
+        "height": 1.10,
+        "radius": 0.90,
+        "thickness_ratio": 0.080,
+        "foot_ratio": 0.62,
+        "foot_height_ratio": 0.060,
+        "rim_round_ratio": 0.045,
+        "anchors": [
+            (0.00, 0.38), (0.06, 0.42), (0.16, 0.52), (0.28, 0.64),
+            (0.42, 0.77), (0.56, 0.88), (0.70, 0.95), (0.84, 0.99),
+            (0.94, 1.00), (1.00, 0.985),
+        ],
+        "height_mm": 78.0,
         "diameter_mm": 145.0,
     },
 }

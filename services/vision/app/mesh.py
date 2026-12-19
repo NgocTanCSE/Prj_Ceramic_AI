@@ -74,6 +74,9 @@ def apply_modulation(mesh, points, modulation):
 
 
 def build_handle_sweep(handle, height_units, max_radius, radius_at=None):
+    path = handle.get("path")
+    if isinstance(path, (list, tuple)) and len(path) >= 2:
+        return _build_handle_path_sweep(handle, path, height_units)
     reach = max(1.12, min(2.30, float(handle.get("reach") or 1.35)))
     attach_y_ratio = float(handle.get("attachY") if handle.get("attachY") is not None else 0.55)
     attach_y_ratio = max(0.28, min(0.82, attach_y_ratio))
@@ -158,6 +161,108 @@ def build_handle_sweep(handle, height_units, max_radius, radius_at=None):
     handle_mesh = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=True)
     handle_mesh.fix_normals()
     return handle_mesh
+
+
+def _sweep_tube(centres, tube_r, tube_segments=14):
+    segments = len(centres)
+    ring = np.linspace(0.0, 2.0 * math.pi, tube_segments, endpoint=False)
+    verts = []
+    for i, c in enumerate(centres):
+        a = centres[max(0, i - 1)]
+        b = centres[min(len(centres) - 1, i + 1)]
+        tangent = b - a
+        norm = np.linalg.norm(tangent)
+        tangent = tangent / norm if norm > 1e-9 else np.array([0.0, 1.0, 0.0])
+        ref = np.array([0.0, 1.0, 0.0])
+        if abs(float(np.dot(tangent, ref))) > 0.9:
+            ref = np.array([1.0, 0.0, 0.0])
+        n1 = np.cross(tangent, ref)
+        n1 = n1 / max(1e-9, float(np.linalg.norm(n1)))
+        n2 = np.cross(tangent, n1)
+        tr = float(tube_r[i])
+        for ang in ring:
+            verts.append(c + tr * (math.cos(ang) * n1 + math.sin(ang) * n2))
+
+    faces = []
+    for i in range(segments - 1):
+        for j in range(tube_segments):
+            a = i * tube_segments + j
+            b = i * tube_segments + (j + 1) % tube_segments
+            c = (i + 1) * tube_segments + j
+            d = (i + 1) * tube_segments + (j + 1) % tube_segments
+            faces.append([a, b, d])
+            faces.append([a, d, c])
+
+    start_center = len(verts)
+    verts.append(centres[0])
+    end_center = len(verts)
+    verts.append(centres[-1])
+    last = (segments - 1) * tube_segments
+    for j in range(tube_segments):
+        faces.append([start_center, (j + 1) % tube_segments, j])
+        faces.append([end_center, last + j, last + (j + 1) % tube_segments])
+
+    handle_mesh = trimesh.Trimesh(vertices=np.asarray(verts), faces=np.asarray(faces), process=True)
+    handle_mesh.fix_normals()
+    return handle_mesh
+
+
+def _build_handle_path_sweep(handle, path, height_units):
+    """Sweep ống quai theo đường tâm đo từ silhouette (polyline mượt PCHIP).
+
+    `path` là danh sách có thứ tự (đáy→đỉnh, có thể móc ngược ở đầu bám thân);
+    tham số nội suy là độ dài cung nên không cần t đơn điệu.
+    """
+    side = -1.0 if handle.get("side") == "left" else 1.0
+    bottom = -height_units / 2.0
+    rows = []
+    for p in path:
+        try:
+            t = float(p["t"])
+            x = float(p["x"])
+            r = float(p["r"])
+        except (KeyError, TypeError, ValueError):
+            continue
+        if not (math.isfinite(t) and math.isfinite(x) and math.isfinite(r)):
+            continue
+        rows.append((
+            side * max(1e-4, x),
+            bottom + max(0.0, min(1.0, t)) * height_units,
+            max(1e-4, r),
+        ))
+    if len(rows) < 2:
+        return None
+    control = []
+    acc = 0.0
+    for i, row in enumerate(rows):
+        if i > 0:
+            prev = rows[i - 1]
+            dist = math.sqrt((row[0] - prev[0]) ** 2 + (row[1] - prev[1]) ** 2)
+            if dist < 1e-7:
+                continue
+            acc += dist
+        control.append((acc, row[0], row[1], row[2]))
+    if len(control) < 2:
+        return None
+    us = [c[0] for c in control]
+    xs = [c[1] for c in control]
+    ys = [c[2] for c in control]
+    rs = [c[3] for c in control]
+    ms_x = archetype.pchip_slopes(us, xs)
+    ms_y = archetype.pchip_slopes(us, ys)
+    ms_r = archetype.pchip_slopes(us, rs)
+    total = us[-1]
+    segments = max(32, min(160, int(math.ceil(total * 28.0)) + 24))
+    sample_us = np.linspace(0.0, total, segments)
+    centres = []
+    tube_r = []
+    for u in sample_us:
+        x = archetype.eval_pchip(us, xs, ms_x, float(u))
+        y = archetype.eval_pchip(us, ys, ms_y, float(u))
+        r = max(1e-4, archetype.eval_pchip(us, rs, ms_r, float(u)))
+        centres.append(np.array([x, 0.0, y]))
+        tube_r.append(r)
+    return _sweep_tube(centres, tube_r, 24)
 
 
 def _to_y_up(mesh):
@@ -258,8 +363,25 @@ def build_mesh(points, modulation=None, handles=None, archetype_type=None, heigh
         def radius_at(yv):
             return float(np.interp(yv, ys_u, outer_r))
 
+        handle_info = getattr(points, "handle_info", None)
         for handle in handles:
-            parts.append(_to_y_up(build_handle_sweep(handle, span, radius, radius_at)))
+            merged = dict(handle)
+            if handle_info:
+                for key in ("path", "side", "attachY", "reach", "holeHeight", "outward"):
+                    if merged.get(key) is None and handle_info.get(key) is not None:
+                        merged[key] = handle_info[key]
+            if not merged.get("path") and handle_info and handle_info.get("path"):
+                merged["path"] = handle_info["path"]
+            handle_mesh = build_handle_sweep(merged, span, radius, radius_at)
+            if handle_mesh is not None:
+                parts.append(_to_y_up(handle_mesh))
+            branches = merged.get("branches") or []
+            if not branches and handle_info:
+                branches = handle_info.get("branches") or []
+            for branch in branches:
+                branch_mesh = _build_handle_path_sweep(merged, branch, span)
+                if branch_mesh is not None:
+                    parts.append(_to_y_up(branch_mesh))
 
     if len(parts) == 1:
         return parts[0]

@@ -252,6 +252,23 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         texture_image, texture_meta = texture_mod.build_texture(
             raw, tex_mask, plan=plan, body_center=body_center, body_half=body_half
         )
+        if shape.get("flatGlaze") and not planar:
+            # Fallback cho pile không tách được vật đơn: men phẳng lấy màu men
+            # trội từ mẩu nhỏ, chỉ chuyển sắc nhẹ theo chiều cao (không hoa văn
+            # phóng to từ mảnh vụn, không ghost vật hàng xóm).
+            from PIL import Image
+
+            base = np.clip(
+                np.asarray(texture_meta.get("baseColor") or [236, 232, 220], dtype=np.float64),
+                0.0, 255.0,
+            ).reshape(1, 1, 3)
+            size = texture_image.size
+            shade = 1.0 + 0.06 * np.linspace(-1.0, 1.0, size[1], dtype=np.float64)[:, None, None]
+            rgb = np.clip(base * shade, 0.0, 255.0).astype(np.uint8)
+            rgb = np.broadcast_to(rgb, (size[1], size[0], 3)).copy()
+            rgba = np.dstack([rgb, np.full((size[1], size[0]), 255, dtype=np.uint8)])
+            texture_image = Image.fromarray(rgba, mode="RGBA")
+            texture_meta = dict(texture_meta, flatGlaze=True)
         if planar:
             glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=True)
             result["uvMode"] = "planar-top"
