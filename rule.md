@@ -1088,3 +1088,80 @@ treo từ ảnh chụp làm reach/profile/thickness đo cả tag.
   26 passed; fidelity 0 lỗi; golden24 14 ok + 10 partial + 0 rejected.
 - Ảnh đối chiếu silhouette nguồn (trái) ↔ GLB chiếu (phải):
   `/tmp/opencode/handle_fix12_mug-001..006.png`.
+
+---
+
+## R41. Đế 3D = bán kính cung ellipse đáy thật + cắt đúng cung; cổng đo đế độc lập
+
+**Triệu chứng:** đế/chân 24 mẫu gốm bị hụt/lệch rõ ở các kiểu đế mỏng-loe-đĩa:
+vase-006 đế đĩa bị khoét còn ~0.49 bán kính thật, bowl-005 chân loe bị cắt quá tay
+(0.494 thay vì 0.335), vase-002/003/004 và bowl-002/004 thiếu 19–39% bán kính đế.
+Nguyên nhân: `_trim_ellipse_caps` cắt cung đáy theo hệ số kinh nghiệm 0.45×
+điểm cố định `R_foot·sin(e)` (mà `R_foot` còn lấy từ profile đã cắt), nên phần
+cung ellipse đáy còn sót lại bị dựng thành sườn; bán kính đế 3D lấy từ đoạn
+curve còn lại thay vì từ cung ellipse thật. Cổng cũ không có phép đo đế nên
+không bắt được.
+
+**Thuật toán (không hardcode theo tên mẫu):**
+1. `_bottom_row_half_widths(mask)` đo nửa bề rộng THÔ từng hàng từ đáy lên
+   (không median hoá để không mất hàng đáy); `_fit_foot_local(mask)` fit
+   `w² = a·d + b·d²` trên `d = 1..L` (d = hàng cách đáy): `sin(e)=√(−1/b)`,
+   `R = a·sin(e)/2`, `d0 = R·sin(e)`. Chọn L có `d0/L ∈ [0.70, 1.50]`, rms
+   ≤ 2.5% maxR, ưu tiên L≥6; trả `radius`, `L`, `sin`, `rms`. Dùng cho cả đáy
+   (mask) và đỉnh (mask lật).
+2. `extract_lathe_profile`: vase dùng `foot_cut = L − bottom_trim − 2`; bowl
+   dùng đủ cung `L` khi L<10, `round(0.65·L)` khi L≥10 (thành bát che sớm);
+   bán kính đế truyền vào profile là `foot_fit["radius"]` (bowl: nếu fit cố
+   định sin(e) của `footArc` nhỏ hơn thì lấy giá trị nhỏ hơn). Mug giữ phép
+   đo cũ (đáy/quai bo tròn làm fit cung đáy không đại diện).
+3. Góc nâng vase: `rim_arc + 0.48·(foot_e − rim_arc)` chỉ khi fit cung đáy
+   có `L ≥ FOOT_ELEV_MIN_L = 8`; cung quá ngắn (L=6, vase-001) bị nhiễu bởi
+   chân loe nên giữ `rim_arc` (14.3°). Nhờ vậy nguồn màu lòng R31 không đổi
+   (ngưỡng L1≤80 giữ nguyên, không nới).
+4. Cắt cung trên vase: `top_fit` phía đỉnh (mask lật) có L≥12 → giữ vai bo
+   `top_cap=3`; cung ngắn và miệng loe rộng (`radius ≥ 0.70·maxR`, như
+   vase-006 0.93) → `top_extra=+2` cho vành không hụt; còn lại `top_extra=−2`.
+5. Cổng `shape_truth.py`: với vase/bowl đo được (`section=measured`), thêm
+   `mask_foot_truth(mask)` (fit cung ellipse đáy độc lập, không dùng mesh) so
+   `mesh_foot_measure(mesh)` (bán kính lớn nhất các đỉnh ở sát `y=min` trong
+   dải `1e-4·H`); sai lệch tương đối `|meshR/max − maskR/max| / maskR/max
+   ≤ FOOT_RADIUS_REL_MAX = 15%`.
+
+**Red-proof (đỏ trước sửa):**
+- `shape_truth.py` với cổng đế mới (`/tmp/opencode/red_foot_r41.txt`):
+  **12 mục FAIL** — 8 vase/bowl: bowl-002 22.1%, bowl-004 28.2%, bowl-005 47.5%,
+  vase-001 31.5%, vase-002 57.2%, vase-003 44.9%, vase-004 42.2%, vase-006
+  49.6% (4 mug 36.8–65.2% khi cổng thử gồm cả mug; sau đó mug được miễn vì
+  đáy/quai bo tròn làm fit cung đáy sai — mug đã có cổng foot10/prof_L1/quai).
+- 2 test đỏ R41 (`/tmp/opencode/pytest_two.txt`):
+  `test_lathe_follows_photo_mask` vase-006 `front_iou = 0.8443 < 0.85`;
+  `test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe` vase-001
+  lòng phẳng p95=0.0 nhưng median `[202,205,183]` vs base `[228,229,217]`
+  L1=84>48 (100% lệch) do R41 đẩy elevation 14.34°→16.4° làm L1 ước lượng
+  màu miệng 73→84 vượt ngưỡng R31 80.
+
+**Xanh sau sửa** (`/tmp/opencode/tryL.txt`, pytest 26 passed,
+`/tmp/opencode/fidelity_r41.txt`, `/tmp/opencode/golden24_r41.txt`,
+`/tmp/opencode/outline_r41.txt`):
+- Cổng đế R41 0 FAIL/24; err% (maskR/max → meshR/max): bowl-002 0.446→0.405
+  (9.2%), bowl-004 0.382→0.340 (11.1%), bowl-005 0.335→0.333 (0.6%),
+  vase-001 0.346→0.307 (11.3%), vase-002 0.447→0.430 (3.7%), vase-003
+  0.707→0.692 (2.2%), vase-004 0.438→0.429 (2.1%), vase-006 0.972→0.951 (2.1%).
+- `shape_truth.py`: 0 mục FAIL/24 mẫu; vase-006 silhouette IoU 0.953,
+  rim5 4.6pp, foot10 4.6pp, L1 1.88pp; vase-001 elev 14.3° IoU 0.934,
+  aspErr 3.1%, foot10 1.7pp, L1 1.20pp.
+- `front_iou` vase-006 = 0.8500 (≥0.85); vase-001 lòng median
+  `[228,229,217]` = base, p95=0.0, 0% lệch >48; test men tối vase-002/006
+  vẫn xanh.
+- `fidelity.py`: PASS 0 lỗi; `golden24.py`: 14 ok + 10 partial + 0 rejected;
+  `outline_check.py`: PASS; pytest full 26 passed.
+- Rebuild `docker compose up -d --build vision`; sha256 host↔container của
+  `silhouette.py`/`constants.py`/`texture.py` khớp. Live API :8000 sau rebuild:
+  vase-001 elev 15.1 base `[228,229,217]`, vase-002 base `[25,23,24]`,
+  vase-003 base `[233,233,230]`, vase-004 `[250,246,249]`, vase-006
+  `[23,25,23]`, bowl-002/004/005 có GLB; app :3000 HTTP 200.
+- E2E (`framing`, `studio`, `vase001-controls`, `photo-3d-real`,
+  `render-fidelity`): 37/37 passed (photo-3d-real đủ 24 mẫu; vase001-controls
+  chạy riêng sau khi nhóm 5 spec vượt budget 30 phút do SwiftShader chậm).
+
+**Chưa làm:** phần khuất 360° (hông ±90° / mặt sau) — chờ ảnh/hint từ người dùng.
