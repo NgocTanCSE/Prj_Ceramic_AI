@@ -265,6 +265,103 @@ def _build_handle_path_sweep(handle, path, height_units):
     return _sweep_tube(centres, tube_r, 24)
 
 
+def build_handle_from_silhouette(info):
+    """Dựng quai 3D từ CHÍNH silhouette 2D của quai trong ảnh (R43).
+
+    Vì sao: ống sweep quanh đường tâm đo từ lòng lỗ chỉ ra dạng C/D generic,
+    không khớp hình quai thật (mug-001/003 lệch profile nhô tới 0.55–0.78;
+    mug-005 quai góc cạnh/trang trí bị thay bằng quai tròn). Ở đây lấy mask
+    2D phần quai nhô khỏi thân, dựng khối đùn có cạnh bo tròn (marching cubes
+    trên signed-distance) rồi map về đúng toạ độ thân (x bán kính, y độ sâu,
+    z chiều cao) trước `_to_y_up`.
+    """
+    if not info:
+        return None
+    crop = np.asarray(info.get("mask"), dtype=np.uint8)
+    if crop.ndim != 2 or int(crop.sum()) < 16:
+        return None
+    try:
+        import cv2
+        from skimage import measure as sk_measure
+    except Exception:
+        return None
+    up = 2
+    big = cv2.resize(crop.astype(np.float32), (crop.shape[1] * up, crop.shape[0] * up),
+                     interpolation=cv2.INTER_LINEAR)
+    binary = (big > 0.45).astype(np.uint8)
+    pad = 4
+    padded = np.pad(binary, pad, mode="constant", constant_values=0)
+    dt_in = cv2.distanceTransform(padded, cv2.DIST_L2, 5)
+    dt_out = cv2.distanceTransform(1 - padded, cv2.DIST_L2, 5)
+    signed = (dt_in - dt_out) / float(up)  # signed distance in original mask px
+    # R43: mask 256px có bậc thang 1px → đùn thẳng sẽ thành quai răng cưa.
+    # Làm trơn trường khoảng cách (≈0.6px mask) trước marching cubes để bề mặt
+    # quai mịn liên tục, vẫn giữ silhouette/lỗ quai.
+    signed = cv2.GaussianBlur(signed.astype(np.float32), (0, 0), 1.8)
+    # Bán kính bo = nửa bề dày LỚN NHẤT thật của mask quai (max signed distance).
+    # Nếu lấy tubeRadiusPx đoạn giữa nhỏ hơn bề dày góc/khuỷu thì phần dày hơn
+    # sẽ kéo dài tới biên hộp z và hở mesh; lấy max(signed) bảo đảm mặt kín.
+    r_px = max(1.5, float(signed.max()) + 0.35)
+    zmax_px = r_px + 1.2
+    nz = max(5, int(round(2.0 * zmax_px * up)) + 1)
+    z_vals = (np.arange(nz, dtype=np.float32) - (nz - 1) / 2.0) / float(up)
+    hh, ww = padded.shape
+    vol = np.empty((hh, ww, nz), dtype=np.float32)
+    for k, z in enumerate(z_vals):
+        if abs(float(z)) >= r_px:
+            vol[:, :, k] = signed - r_px - 0.05
+        else:
+            erode = r_px - math.sqrt(max(0.0, r_px * r_px - float(z) * float(z)))
+            vol[:, :, k] = signed - erode
+    if float(vol.max()) <= 0.0:
+        return None
+    verts, faces, _normals, _values = sk_measure.marching_cubes(vol, level=0.0)
+    # verts là index lưới (spacing 1): trục 0 = hàng, 1 = cột, 2 = lớp z
+    col0 = (verts[:, 1] - pad + 0.5) / float(up) - 0.5
+    row0 = (verts[:, 0] - pad + 0.5) / float(up) - 0.5
+    depth_px = (verts[:, 2] - (nz - 1) / 2.0) / float(up)
+    x_mask = float(info["x0"]) + col0
+    y_mask = float(info["y0"]) + row0
+    outward = float(info["outward"])
+    axis = float(info["axis"])
+    scale = float(info["scale"])
+    radial_world = (x_mask - axis) * scale
+    depth_world = depth_px * scale
+    row_start = float(info["rowStart"])
+    cut_bot = float(info["cutBot"])
+    curve_len = max(1.0, float(info["curveLen"]) - 1.0)
+    t = np.clip(((row_start - y_mask) - cut_bot) / curve_len, 0.0, 1.0)
+    height_world = float(info["bottom"]) + t * float(info["heightUnits"])
+    # Bù độ sâu khi chiếu ở góc nâng e: screen S = y·cos e − z·sin e (z_world
+    # = -pre_y); muốn silhouette chiếu của quai trùng mask 2D thì trừ
+    # depth_world·tan(e) để độ dày đùn không làm quai cao/thấp thêm vài hàng.
+    elev_rad = float(info.get("elevationRad") or 0.0)
+    height_world = height_world - depth_world * math.tan(elev_rad)
+    pre = np.stack([radial_world, depth_world, height_world], axis=1)
+    mesh = trimesh.Trimesh(vertices=pre, faces=np.asarray(faces, dtype=np.int64), process=True)
+    # marching cubes có thể sinh mẩu rời nhỏ ở biên lưới (level trùng 0) — chỉ
+    # giữ component chính (quai); nếu vẫn hở thì lấp lỗ để GLB watertight.
+    try:
+        parts = mesh.split(only_watertight=False)
+        if len(parts) > 1:
+            mesh = max(parts, key=lambda c: len(c.faces))
+        if not mesh.is_watertight:
+            trimesh.repair.fill_holes(mesh)
+            trimesh.repair.fix_normals(mesh)
+        else:
+            mesh.fix_normals()
+        try:
+            trimesh.smoothing.filter_taubin(mesh, lamb=0.45, nu=0.47, iterations=25)
+            if not mesh.is_watertight:
+                trimesh.repair.fill_holes(mesh)
+            mesh.fix_normals()
+        except Exception:
+            pass
+    except Exception:
+        pass
+    return mesh
+
+
 def _to_y_up(mesh):
     rot = trimesh.transformations.rotation_matrix(-math.pi / 2.0, [1.0, 0.0, 0.0])
     mesh.apply_transform(rot)
@@ -364,6 +461,7 @@ def build_mesh(points, modulation=None, handles=None, archetype_type=None, heigh
             return float(np.interp(yv, ys_u, outer_r))
 
         handle_info = getattr(points, "handle_info", None)
+        used_silhouette = False
         for handle in handles:
             merged = dict(handle)
             if handle_info:
@@ -372,6 +470,13 @@ def build_mesh(points, modulation=None, handles=None, archetype_type=None, heigh
                         merged[key] = handle_info[key]
             if not merged.get("path") and handle_info and handle_info.get("path"):
                 merged["path"] = handle_info["path"]
+            sil = handle_info.get("silhouette") if handle_info else None
+            if sil is not None and not used_silhouette:
+                sil_mesh = build_handle_from_silhouette(sil)
+                if sil_mesh is not None:
+                    parts.append(_to_y_up(sil_mesh))
+                    used_silhouette = True
+                    continue
             handle_mesh = build_handle_sweep(merged, span, radius, radius_at)
             if handle_mesh is not None:
                 parts.append(_to_y_up(handle_mesh))

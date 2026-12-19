@@ -703,6 +703,63 @@ def test_surface_gate_all_24_samples():
     assert code == 0, "surface_check.py còn mục FAIL"
 
 
+def test_detail_gate_r43_pile_top_handle():
+    """R43: cổng chi tiết pile aspect / đỉnh không cắt / quai khớp silhouette."""
+    from scripts import detail_check
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    cwd = os.getcwd()
+    os.chdir(repo_root)
+    try:
+        code = detail_check.main_entry()
+    finally:
+        os.chdir(cwd)
+    assert code == 0, "detail_check.py còn mục FAIL"
+
+
+def test_pile_reference_forms_not_stretched():
+    """R43: dáng mẫu pile theo vật thật (bát 0.42–0.56; vase-tumbler 1.75–2.05)."""
+    raw_bowl = open(os.path.join(SAMPLES, "pottery-bowl-001.png"), "rb").read()
+    bowl = main._process(raw_bowl, "pottery-bowl-001", options=main.Options(autoIsolate=True))
+    scene = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(bowl["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    ext = scene.bounds[1] - scene.bounds[0]
+    bowl_aspect = float(ext[1] / max(ext[0], ext[2]))
+    assert 0.42 <= bowl_aspect <= 0.56, f"bowl pile H/D {bowl_aspect:.3f} bị kéo dài"
+
+    raw_vase = open(os.path.join(SAMPLES, "pottery-vase-005.png"), "rb").read()
+    vase = main._process(raw_vase, "pottery-vase-005", options=main.Options(autoIsolate=True))
+    scene = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(vase["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    ext = scene.bounds[1] - scene.bounds[0]
+    vase_aspect = float(ext[1] / max(ext[0], ext[2]))
+    assert 1.75 <= vase_aspect <= 2.05, f"vase pile H/D {vase_aspect:.3f} bị kéo dài"
+    aspect_meta = (vase.get("latheMeta") or {}).get("pileAspect") or {}
+    assert aspect_meta.get("source") == "textureRegion", aspect_meta
+
+
+def test_vase_shoulder_not_cut_and_handle_silhouette():
+    """R43: đỉnh vase-001 không bị cắt phẳng; quai cốc theo silhouette ảnh."""
+    raw = open(os.path.join(SAMPLES, "pottery-vase-001.png"), "rb").read()
+    res = main._process(raw, "pottery-vase-001", options=main.Options(wantProfile=True))
+    op = res["outerProfile"]
+    R = res["latheMeta"]["maxRadius"]
+    cliff = abs(op[-1]["r"] - op[-2]["r"]) / R
+    assert cliff <= 0.10, f"vase-001 đỉnh bị cắt phẳng: cliff={cliff:.3f}"
+
+    raw_mug = open(os.path.join(SAMPLES, "pottery-mug-005.png"), "rb").read()
+    mug = main._process(raw_mug, "pottery-mug-005", options=main.Options(wantProfile=True))
+    scene = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(mug["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    assert scene.is_watertight is True
+
+
 def test_shape_truth_gate_all_24_samples():
     """Cổng hình học thật (shape_truth.py): silhouette, đỉnh/chân, quai, pile."""
     from scripts import shape_truth

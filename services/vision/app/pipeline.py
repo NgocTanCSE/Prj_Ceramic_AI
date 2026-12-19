@@ -497,6 +497,32 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
             pile_spec_name, {"height": pile_spec["height"],
                              "max_radius": pile_spec["radius"]})
         result["lathePoints"] = reference["points"]
+        # R43: đo aspect vật đơn từ vùng texture nếu vùng đó là MỘT vật đủ đầy
+        # (vase-005: cốc trụ 39x84 px, fill 0.82). Ảnh chụp có góc nâng nên
+        # aspect silhouette = H/D·cos e + bán kính đáy·sin e; dung sai để suy
+        # H/D thật, rồi dựng lại dáng tham chiếu đúng tỉ lệ thay vì kéo dài.
+        _pile_sel = pile.select_region(mask, hint)
+        _measured_aspect = None
+        if _pile_sel is not None and not _pile_sel.get("fallback") and hint == "vase":
+            _fill = float(_pile_sel.get("fill") or 0.0)
+            _src_aspect = float(_pile_sel["height"]) / max(1.0, float(_pile_sel["width"]))
+            if _fill >= 0.70 and 1.55 <= _src_aspect <= 2.80:
+                # FE nhìn dáng cao ở elevation 0.24 rad (aspect > 1.2).
+                _e = 0.24
+                _foot_r = float(pile_spec["outer"](0.0)) / max(1e-6, float(pile_spec["radius"]))
+                _bottom_frac = 0.5 * (1.0 + _foot_r)
+                _target = (_src_aspect - _bottom_frac * math.sin(_e)) / max(1e-6, math.cos(_e))
+                _target = max(1.75, min(2.15, _target))
+                if abs(_target - _src_aspect) > 1e-4:
+                    reference = archetype.build_lathe_profile(
+                        pile_spec_name, {"height": _target * 2.0 * pile_spec["radius"],
+                                         "max_radius": pile_spec["radius"]})
+                    result["lathePoints"] = reference["points"]
+                _measured_aspect = {
+                    "source": "textureRegion",
+                    "regionAspect": round(_src_aspect, 4),
+                    "targetHD": round(_target, 4),
+                }
         # `build_lathe_profile` trả khoá `height`/`maxRadius`; `main` đọc
         # `heightUnits`/`maxRadius`. Ghi cả hai tên để không phải sửa hai nơi —
         # nếu chỉ có một tên thì `describe_dimensions` nhận 0 và trả aspect=None.
@@ -504,6 +530,8 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
         reference_meta["modelType"] = hint
         reference_meta["profileSpec"] = pile_spec_name
         reference_meta["heightUnits"] = reference_meta.get("height")
+        if _measured_aspect is not None:
+            reference_meta["pileAspect"] = _measured_aspect
         result["outerProfile"] = None
 
         # Chọn MỘT vùng đại diện (hoặc mẩu men nhỏ) cho texture, không dùng cả

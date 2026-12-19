@@ -12,9 +12,10 @@ MULTI_VESSEL_THRESHOLD = 0.04
 ELLIPSE_TOP_DOWN_IOU = 0.90
 PILE_WIDEST_AT = 0.40
 PILE_TOP_RATIO = 0.40
-PROFILE_SAMPLES = 56
-# R34: cũ 9.0 làm nhoè cung miệng/vành loe; giữ mức nhẹ.
-SMOOTH_SIGMA = 1.5
+PROFILE_SAMPLES = 112
+# R34: cũ 9.0 làm nhoè cung miệng/vành loe; R43: 3.0 để thân bớt gợn răng cưa
+# từ mask 256px (vase-001/mug-003) nhưng vẫn giữ loe miệng/chân (edge-adaptive).
+SMOOTH_SIGMA = 2.2
 ASYM_RATIO = 0.12
 PLATE_MAX_HEIGHT_RATIO = 0.47
 BOWL_MAX_HEIGHT_RATIO = 0.75

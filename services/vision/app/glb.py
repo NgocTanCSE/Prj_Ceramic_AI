@@ -141,7 +141,18 @@ def _handle_vertex_mask(mesh):
         return np.zeros(n, dtype=bool)
     if len(comps) <= 1:
         return np.zeros(n, dtype=bool)
-    comps = sorted(comps, key=lambda c: -len(c))
+    # R43: chọn THÂN là component có bề cao (y-span) lớn nhất, không theo số
+    # đỉnh — quai đùn từ silhouette (marching cubes) có thể nhiều đỉnh hơn thân
+    # lathe thô (mug-003 chỉ 62 điểm profile) nên chọn theo số đỉnh sẽ gán nhầm
+    # swatch phẳng cho thân.
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    def _span(comp):
+        idx = np.asarray(comp, dtype=int)
+        if idx.size == 0:
+            return 0.0
+        ys = verts[idx, 1]
+        return float(ys.max() - ys.min())
+    comps = sorted(comps, key=_span, reverse=True)
     mask = np.zeros(n, dtype=bool)
     for comp in comps[1:]:
         mask[np.asarray(comp, dtype=int)] = True

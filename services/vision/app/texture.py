@@ -265,9 +265,41 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
         ).astype(np.uint8)
     inside = out[alpha].mean(axis=0) if alpha.any() else base.astype(np.float64)
     glaze = (inside * 0.82 + 255.0 * 0.18)
-    blend = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), max(1.0, size / 256.0))
-    blend = np.clip(blend, 0.0, 1.0)[:, :, None]
-    out = np.clip(out.astype(np.float64) * blend + base.reshape(1, 1, 3) * (1.0 - blend), 0, 255).astype(np.uint8)
+    # R43: ngoài mask KHÔNG phủ màu men phẳng ở hai bên silhouette. Với ảnh
+    # pile / vật thuôn, cột trái-phải ngoài mask bị map lên hai sườn mô hình →
+    # thành dải màu trơn (vase-005): phủ kín theo hàng bằng pixel mask gần nhất
+    # (edge-replicate) và các hàng không mask lấy hàng kề. Giữ mẫu màu ở giữa.
+    if alpha.any():
+        af = out.astype(np.float64)
+        cols = np.arange(size)
+        valid_rows = np.nonzero(alpha.any(axis=1))[0]
+        for y in valid_rows:
+            xs = np.nonzero(alpha[y])[0]
+            if xs.size == 0:
+                continue
+            left, right = int(xs[0]), int(xs[-1])
+            w = right - left + 1
+            if w > 1:
+                rel = (cols - left) % (2 * w - 2)
+                mirror_idx = left + np.where(rel < w, rel, (2 * w - 2) - rel)
+            else:
+                mirror_idx = np.full(size, left)
+            # Lỗ hổng bên trong mask: lấy pixel mask gần nhất (không kéo vệt dài).
+            idx = mirror_idx.copy()
+            hole = ~alpha[y]
+            inside_hole = hole & (cols >= left) & (cols <= right)
+            if inside_hole.any():
+                pos = np.searchsorted(xs, cols)
+                li = xs[np.clip(pos - 1, 0, xs.size - 1)]
+                ri = xs[np.clip(pos, 0, xs.size - 1)]
+                nearest = np.where(np.abs(cols - li) <= np.abs(cols - ri), li, ri)
+                idx = np.where(inside_hole, nearest, idx)
+            af[y] = af[y, idx]
+        if valid_rows.size:
+            first, last = int(valid_rows[0]), int(valid_rows[-1])
+            af[:first] = af[first]
+            af[last + 1:] = af[last]
+        out = np.clip(af, 0, 255).astype(np.uint8)
 
     if fade > 0.0:
         cols = np.nonzero(alpha.any(axis=0))[0]

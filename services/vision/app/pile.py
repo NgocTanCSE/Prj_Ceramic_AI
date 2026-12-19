@@ -153,7 +153,11 @@ def _pick(candidates, hint, total):
         box, w, h, area, fill = _stats(reg)
         if fill < 0.60:
             continue
-        score = fill * math.sqrt(share) * (0.35 + 0.65 * _aspect_fit(hint, w, h))
+        # R43: ưu tiên mạnh tỉ lệ đặc trưng của loại để chọn đúng MỘT vật
+        # (tránh vùng gộp 2 vật cao gần bằng rộng bị chọn khi mask lệch 1-2px
+        # giữa các bản rembg/onnx). Trước đây trọng số 0.35+0.65·fit khiến
+        # vase-005 lúc chọn ô 39x84 (một cốc), lúc chọn ô 56x75 (hai cốc).
+        score = fill * math.sqrt(share) * (0.10 + 0.90 * _aspect_fit(hint, w, h))
         if hint == "plate" and src == "split":
             score *= 1.05
         if best is None or score > best["score"]:

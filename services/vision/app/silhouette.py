@@ -619,6 +619,7 @@ def measure_handle_centerline(mask, profile, hole, axis_px, outward, row_to_t):
         "pointsPx": points,
         "branchesPx": [],
         "reachPx": float(reach_px),
+        "tubeRadiusPx": float(r_tube),
         "attachT": float(min(1.0, max(0.0, row_to_t(int(round(hole_mid_y)))))),
         "holeHeight": (hb["maxY"] - hb["minY"] + 1) / max(1e-6, float(profile["spanRows"])),
     }
@@ -1378,7 +1379,10 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         top_fit = _fit_foot_local(np.ascontiguousarray(mask[::-1]))
         if top_fit is not None:
             if top_fit["L"] >= 12:
-                top_cap = 3
+                # R43: giữ nguyên cung vai/đỉnh (k_top=0). Cắt 3 hàng (R34/R41)
+                # biến vai vòm thành nắp phẳng bị cắt ngang (vase-001: bước
+                # nhảy bán kính 0.204R ở hàng cuối, render có gờ ngang rõ).
+                top_cap = 0
             elif top_fit["radius"] >= C.VASE_WIDE_RIM_FRAC * top_fit["maxR"]:
                 # Miệng loe rộng (bán kính cung trên ≈ maxR): cắt đủ cung +2
                 # để vành không bị hụt bán kính; miệng/thân thuôn giữ -2.
@@ -1648,6 +1652,74 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
                 keep_ok = False
         if keep_ok:
             cleaned_mask = cleaned
+
+    # R43: silhouette 2D của quai (mask thật, gồm cả lỗ quai) để mesh dựng
+    # đúng hình dạng quai như ảnh thay vì ống C generic. Chỉ lấy phần nhô ra
+    # khỏi thân tròn ở phía quai; x/y được map cùng hệ với thân qua row_to_t.
+    if (model_type == "mug" and handle_geom is not None and handle_meta is not None
+            and points.handle_info is not None):
+        work_mask = cleaned_mask if cleaned_mask is not None else mask
+        h, w = work_mask.shape
+        axis_px = float(profile["axis"])
+        outward = int(handle_geom["outward"])
+        boxm = bbox_of(work_mask)
+        hm = np.zeros((h, w), dtype=np.uint8)
+        protrude_rows = []
+        edge_rows = {}
+        for y in range(boxm["minY"], boxm["maxY"] + 1):
+            ext = _row_extent(work_mask, y)
+            if ext is None:
+                continue
+            # Mép thân phía quai = mirror của mép đối diện qua trục (không phụ
+            # thuộc profile đã làm trơn — smoothing đổi làm mask quai nhảy).
+            if outward > 0:
+                edge = 2.0 * axis_px - float(ext[0])
+                if ext[1] > edge + 1.0:
+                    protrude_rows.append(y)
+            else:
+                edge = 2.0 * axis_px - float(ext[1])
+                if ext[0] < edge - 1.0:
+                    protrude_rows.append(y)
+            edge_rows[y] = edge
+        if protrude_rows:
+            y0h, y1h = min(protrude_rows), max(protrude_rows)
+            for y in range(y0h, y1h + 1):
+                edge = edge_rows.get(y)
+                if edge is None:
+                    continue
+                xs = np.nonzero(work_mask[y])[0]
+                if xs.size == 0:
+                    continue
+                if outward > 0:
+                    take = xs >= edge - 1.5
+                else:
+                    take = xs <= edge + 1.5
+                hm[y, xs[take]] = 1
+            # giữ component lớn nhất (quai) tránh mẩu nhiễu ở chỗ giáp thân
+            n_lbl, labels, stats, _ = cv2.connectedComponentsWithStats(hm, connectivity=8)
+            if n_lbl > 1:
+                best = 1 + int(np.argmax(stats[1:, cv2.CC_STAT_AREA]))
+                hm = (labels == best).astype(np.uint8)
+            ys_h, xs_h = np.nonzero(hm)
+            if ys_h.size >= 16:
+                cy0, cy1 = int(ys_h.min()), int(ys_h.max())
+                cx0, cx1 = int(xs_h.min()), int(xs_h.max())
+                r_tube_px = float(handle_geom.get("tubeRadiusPx") or 6.0)
+                points.handle_info["silhouette"] = {
+                    "mask": hm[cy0:cy1 + 1, cx0:cx1 + 1].copy(),
+                    "x0": cx0,
+                    "y0": cy0,
+                    "axis": axis_px,
+                    "outward": outward,
+                    "scale": float(scene_scale * fit_scale),
+                    "rowStart": int(profile["rowStart"]),
+                    "cutBot": int(cut_bot),
+                    "curveLen": int(curve.size),
+                    "heightUnits": float(height_units),
+                    "bottom": float(bottom_y),
+                    "tubeRadiusPx": r_tube_px,
+                    "elevationRad": float(elevation_rad),
+                }
 
     out = {
         "points": points,

@@ -46,22 +46,24 @@ TALL = {
         "diameter_mm": 120.0,
     },
     # Bình/cốc trụ men tối (ảnh chồng vase-005): thành gần thẳng, hơi loe về
-    # miệng, đáy nhỏ, không thắt cổ và không có vành ngang giữa thân.
-    # H/D = 2.40 / (2*0.55) = 2.18 (dải thật 2.0–2.4).
+    # miệng, đáy không thắt mạnh, vành dày bo tròn — không phải nắp cắt phẳng.
+    # R43: H/D = 2.15 / (2*0.55) = 1.955 (đo từ vùng cốc đơn 2.15 projection
+    # ở elev 13.8° sau khi trừ ảnh hưởng góc nâng; bản cũ 2.18 làm cốc bị kéo
+    # dài ~9%). Neo đáy 0.82 thay vì 0.72 để thành không thuôn quá mức.
     "vase-tumbler": {
-        "height": 2.40,
+        "height": 2.15,
         "radius": 0.55,
-        "thickness_ratio": 0.058,
-        "foot_ratio": 0.68,
-        "foot_height_ratio": 0.040,
-        "rim_round_ratio": 0.045,
+        "thickness_ratio": 0.105,
+        "foot_ratio": 0.82,
+        "foot_height_ratio": 0.035,
+        "rim_round_ratio": 0.115,
         "anchors": [
-            (0.00, 0.72), (0.05, 0.78), (0.15, 0.83), (0.32, 0.88),
-            (0.50, 0.92), (0.68, 0.955), (0.84, 0.982),
-            (0.95, 0.997), (1.00, 1.00),
+            (0.00, 0.82), (0.05, 0.85), (0.14, 0.885), (0.30, 0.92),
+            (0.50, 0.95), (0.68, 0.975), (0.82, 0.988),
+            (0.93, 0.997), (1.00, 1.00),
         ],
-        "height_mm": 160.0,
-        "diameter_mm": 74.0,
+        "height_mm": 150.0,
+        "diameter_mm": 77.0,
     },
     "mug": {
         "height": 1.50,
@@ -92,23 +94,24 @@ TALL = {
         "height_mm": 72.0,
         "diameter_mm": 145.0,
     },
-    # Bát tròn thường trong ảnh chồng (bowl pile): lòng sâu vừa, chân nhỏ,
-    # không đế cao/pedestal, không múi lob. H/D = 1.10/(2*0.90) = 0.611
-    # (dải thật 0.55–0.65).
+    # Bát tròn thường trong ảnh chồng (bowl pile): lòng tròn nông vừa, chân
+    # nhỏ, không đế cao/pedestal, không múi lob.
+    # R43: H/D = 1.05/(2*1.0) = 0.525 (bản cũ 0.611 làm mọi bát pile bị kéo
+    # dài ~16% so với bát thật trong ảnh); neo thân tròn đều hơn thay vì hình nón.
     "bowl-pile": {
-        "height": 1.10,
-        "radius": 0.90,
-        "thickness_ratio": 0.080,
-        "foot_ratio": 0.62,
-        "foot_height_ratio": 0.060,
-        "rim_round_ratio": 0.045,
+        "height": 1.05,
+        "radius": 1.00,
+        "thickness_ratio": 0.090,
+        "foot_ratio": 0.74,
+        "foot_height_ratio": 0.050,
+        "rim_round_ratio": 0.085,
         "anchors": [
-            (0.00, 0.38), (0.06, 0.42), (0.16, 0.52), (0.28, 0.64),
-            (0.42, 0.77), (0.56, 0.88), (0.70, 0.95), (0.84, 0.99),
-            (0.94, 1.00), (1.00, 0.985),
+            (0.00, 0.48), (0.05, 0.55), (0.14, 0.67), (0.28, 0.80),
+            (0.45, 0.90), (0.62, 0.96), (0.78, 0.99), (0.90, 1.00),
+            (0.96, 1.00), (1.00, 0.985),
         ],
-        "height_mm": 78.0,
-        "diameter_mm": 145.0,
+        "height_mm": 70.0,
+        "diameter_mm": 134.0,
     },
 }
 
