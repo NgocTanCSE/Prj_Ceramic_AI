@@ -1229,3 +1229,69 @@ có chỗ cần lồi lõm nhưng không có; hoa văn in lệch thấp/cao.
 - E2E `sidebar-controls.spec.js`: **7/7 passed** (`/tmp/opencode/e2e_sidebar_r42.txt`).
 
 **Chưa làm:** phần khuất 360° (hông ±90° / mặt sau) — chờ ảnh/hint từ người dùng.
+
+---
+
+## R43. Tỉ lệ pile sát vật thật, đỉnh/vai bo tròn không bị cắt, quai dựng từ silhouette ảnh
+
+**Người dùng báo:** vase-005 (pile) vẫn sai tỉ lệ + đầu như bị cắt; vase-001 sen, cốc có quai
+không mịn; quai cốc sai hình dạng; bát pile và các ảnh nhiều vật bị kéo dài nhẹ.
+
+### Bất biến kỹ thuật (có cổng canh)
+1. **Dáng pile theo vật thật, không kéo dài**
+   - `shape_specs.py`: `vase-tumbler` H/D 2.15/(2·0.55)=1.955 (cũ 2.18), thân thẳng hơn (đáy 0.82),
+     thành/vành dày bo tròn (thickness_ratio 0.105, rim_round_ratio 0.115);
+     `bowl-pile` H/D 1.05/(2·1.0)=0.525 (cũ 0.611), thân tròn đều (neo 0.48→1.0), vành bo.
+   - `pipeline.py`: nếu vùng texture chọn được là MỘT vật đơn hợp lệ (fill≥0.70, aspect vùng
+     1.55–2.80 cho vase) thì suy H/D thật từ aspect silhouette ảnh (bù góc nâng mặc định FE
+     0.24 rad, trừ bán kính đáy·sin e) rồi dựng lại dáng tham chiếu; ngoài dải thì dùng spec
+     đã hiệu chuẩn. `pile._pick` tăng trọng số aspect (0.10+0.90·fit) để chọn đúng 1 vật,
+     không lệch khi mask rembg xê dịch 3px giữa host/container.
+2. **Đỉnh/vai không bị cắt phẳng, mịn hơn**
+   - `silhouette.py`: với vase có cung trên dài (L≥12, vai/đỉnh vòm như vase-001) đặt
+     `top_cap = 0` (giữ toàn bộ vai cong) thay vì cắt 3 hàng tạo nắp phẳng. `top cliff`
+     của vase-001 giảm 0.204R → 0.051R.
+   - `constants.py`: `PROFILE_SAMPLES` 56 → 112 (nội suy PCHIP mịn vai/vành);
+     `SMOOTH_SIGMA` 1.5 → 2.2 (giảm gợn răng cưa mask 256px, vẫn giữ loe miệng/chân).
+3. **Quai cốc dựng từ silhouette ảnh thay vì ống C generic**
+   - `silhouette.py` lưu `handle_info["silhouette"]`: mask 2D phần quai nhô khỏi thân
+     (mép thân phía quai = mirror mép đối diện qua trục — không phụ thuộc profile đã làm trơn),
+     kèm thông số map x/y/height + `tubeRadiusPx` + `elevationRad`.
+   - `mesh.build_handle_from_silhouette`: dựng khối đùn có cạnh bo tròn bằng signed-distance
+     (Gaussian σ=1.8 trên lưới up×2 rồi marching cubes) + Taubin 25 vòng, bù độ sâu
+     `height -= depth·tan(e)` để silhouette chiếu khớp mask 2D, giữ component chính, vá lỗ
+     nếu hở → GLB watertight. `glb._handle_vertex_mask` chọn thân theo y-span lớn nhất
+     (không theo số đỉnh) để gán swatch lòng đúng.
+4. **Texture ngoài mask không tạo dải màu phẳng/kéo vệt**
+   - `texture.build_texture`: ngoài alpha được phản chiếu gương liên tục từ mép mask theo hàng
+     (trong phần bán kính cắt), lỗ trong mask lấy pixel mask gần nhất, hàng trống lấy hàng kề.
+     Trước đây phủ base color phẳng làm vase-005/bát pile có dải men trơn hai bên; replicate
+     kiểu kéo ngang lại tạo vệt sọc ngang — gương cho hoa văn liền mạch hơn.
+5. **Cổng mới `services/vision/scripts/detail_check.py`**
+   - Pile: H/D trong dải vật thật (`bowl` 0.42–0.56; `vase` 1.75–2.05) và khi vùng texture là
+     một vật đơn thì aspect silhouette mesh chiếu ở góc mặc định FE khớp ảnh ≤5%.
+   - Đỉnh: bước nhảy bán kính ngoài ở mẫu cuối (r_top) ≤ 10% maxR (không cắt phẳng).
+   - Quai: profile độ nhô theo hàng (source mask vs GLB chiếu đúng elevation) maxDiff ≤ 0.32.
+   - Test mới: `test_detail_gate_r43_pile_top_handle`, `test_pile_reference_forms_not_stretched`,
+     `test_vase_shoulder_not_cut_and_handle_silhouette` (tổng 31 test).
+
+### Red-proof (đỏ trước sửa)
+`/tmp/opencode/r43_red.txt`: **7 mục FAIL** — bowl-001/003/006 H/D 0.611 ngoài dải bát;
+vase-005 H/D 2.182 ngoài dải + vùng đơn vật aspect 2.154 vs mesh chiếu 2.321 (lệch 7.8%);
+vase-001 top cliff 0.204 > 0.10; quai mug-001 maxDiff 0.551, mug-003 0.785 > 0.32.
+
+### Xanh sau sửa
+- `/tmp/opencode/r43_last_detail.txt`: **PASS — 0 FAIL**; bowl pile H/D=0.525; vase-005 host
+  H/D=1.996 (vùng 2.154 vs mesh chiếu 2.149, lệch 0.2%); vase-001 top cliff 0.051;
+  quai maxDiff: mug-001 0.121, mug-003 0.035, mug-004 0.138, mug-005 0.198, mug-006 0.060.
+- `/tmp/opencode/r43_last_shape.txt`, `r43_last_surf.txt`, `r43_last_fid.txt`,
+  `r43_last_gold.txt`, `r43_last_outline.txt`: shape_truth 0 FAIL/24; surface_check 0 FAIL/24;
+  fidelity PASS 0 lỗi; golden24 = 14 ok + 10 partial + 0 rejected; outline PASS.
+- `/tmp/opencode/r43_last_pytest.txt`: **31 passed**.
+- Live API :8000 sau rebuild (sha256 host↔container khớp cả 6 file vision):
+  vase-005 H/D 1.940 (vùng container 40×84 aspect 2.10 → target 1.939), bowl-001/003/006
+  H/D 0.525, vase-001 1.342, mug-001/003/005 H/D 0.580/1.032/0.919 — tất cả watertight.
+- App :3000: ảnh `/tmp/opencode/r43_app_{vase-001,vase-005,bowl-001,mug-003,mug-005}.png`;
+  `photo-3d-real.spec.js` qua API thật **24/24 passed** (`/tmp/opencode/r43_last_photo3d.txt`).
+
+**Chưa làm:** phần khuất 360° (hông ±90° / mặt sau) — chờ ảnh/hint từ người dùng.
