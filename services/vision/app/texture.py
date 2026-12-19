@@ -96,6 +96,85 @@ def _deproject(rgba, mask, plan, size):
     return warped, alpha
 
 
+def analyze_surface(rgba, alpha):
+    """Đo độ lồi/lõm và độ bóng từ chính ảnh (không theo tên mẫu).
+
+    - `relief`: biến thiên luma TẦN SỐ CAO ở vùng ÍT SẮC (chạm khắc/rãnh trên
+      men đơn sắc). Hoa văn màu (chroma cao) bị chiết khấu để không bị coi là
+      chạm nổi trên men bóng.
+    - `roughness`: men nhẵn/bóng → 0.15; càng nhiều chạm khắc → càng mờ (tối
+      đa 0.60). Không phải hằng số cho mọi mẫu.
+    """
+    arr = np.asarray(rgba)
+    if arr.ndim == 3 and arr.shape[2] == 4:
+        rgb = arr[:, :, :3].astype(np.float32)
+    else:
+        rgb = arr.astype(np.float32)
+    mask = np.asarray(alpha) > 0
+    if int(mask.sum()) < 64:
+        return {"relief": 0.0, "roughness": float(C.GLB_ROUGHNESS), "achromaticDetail": 0.0}
+    eroded = cv2.erode(mask.astype(np.uint8), np.ones((7, 7), np.uint8)) > 0
+    if int(eroded.sum()) >= 100:
+        mask = eroded
+    gray = cv2.cvtColor(np.clip(rgb, 0, 255).astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    chroma = rgb.max(axis=2) - rgb.min(axis=2)
+    mu = cv2.blur(gray, (9, 9))
+    mu2 = cv2.blur(gray * gray, (9, 9))
+    lstd = np.sqrt(np.maximum(mu2 - mu * mu, 0.0))
+    cmu = cv2.blur(chroma, (9, 9))
+    cmu2 = cv2.blur(chroma * chroma, (9, 9))
+    cstd = np.sqrt(np.maximum(cmu2 - cmu * cmu, 0.0))
+    ach = lstd * (1.0 - np.clip(cstd / 25.0, 0.0, 1.0))
+    detail = float((ach * (lstd > 12.0))[mask].mean())
+    relief = float(np.clip((detail - 6.0) / 6.0, 0.0, 1.0))
+    # Men bóng mặc định 0.15; chạm khắc/không men tăng dần tới 0.60.
+    roughness = float(np.clip(C.GLB_ROUGHNESS + 0.45 * relief, 0.0, 1.0))
+    return {
+        "relief": round(relief, 4),
+        "roughness": round(roughness, 4),
+        "achromaticDetail": round(detail, 2),
+    }
+
+
+def build_surface_maps(texture, relief, normal_min=0.35):
+    """Sinh normal map (tangent-space) + metallicRoughness (G=roughness) từ texture.
+
+    Normal map chỉ có khi `relief >= normal_min` để men nhẵn/bóng không bị gắn
+    bump giả. Roughness map là ảnh xám G=255; roughnessFactor của material giữ
+    độ bóng đo được theo từng mẫu (G=1 không nhân đè).
+    """
+    size = texture.size
+    rgb = np.asarray(texture.convert("RGB"), dtype=np.float32)
+    gray = cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
+    normal_img = None
+    if float(relief) >= float(normal_min):
+        smooth = cv2.GaussianBlur(gray, (0, 0), max(1.0, size[0] / 256.0))
+        gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3) / 8.0
+        gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3) / 8.0
+        strength = float(relief) * 0.85
+        nx = -gx * strength / 255.0
+        ny = gy * strength / 255.0
+        nz = np.ones_like(nx)
+        norm = np.sqrt(nx * nx + ny * ny + nz * nz)
+        nx /= norm
+        ny /= norm
+        nz /= norm
+        nrm = np.dstack([
+            np.clip((nx * 0.5 + 0.5) * 255.0, 0, 255),
+            np.clip((ny * 0.5 + 0.5) * 255.0, 0, 255),
+            np.clip((nz * 0.5 + 0.5) * 255.0, 0, 255),
+        ]).astype(np.uint8)
+        normal_img = Image.fromarray(nrm, mode="RGB")
+    h, w = gray.shape
+    mr = np.dstack([
+        np.full((h, w), 255, np.uint8),
+        np.full((h, w), 255, np.uint8),
+        np.zeros((h, w), np.uint8),
+    ])
+    rough_img = Image.fromarray(mr, mode="RGB")
+    return normal_img, rough_img
+
+
 def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10,
                   fade=0.0, plan=None, body_center=None, body_half=None):
     img = _to_rgba(image_bytes)
@@ -177,7 +256,13 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
     out = np.empty((size, size, 3), dtype=np.uint8)
     for channel in range(3):
         mixed = base[channel] + (rgba[:, :, channel] - base[channel]) * soft
-        out[:, :, channel] = np.where(motif, rgba[:, :, channel], mixed).astype(np.uint8)
+        # R42: TRONG mask sản phẩm giữ NGUYÊN pixel ảnh (kể cả mảng màu nhạt
+        # gần màu men nền như hoa pastel ở vai vase-004). Bản cũ kéo mọi pixel
+        # gần base về base (soft fade) làm mất hoa văn nhạt và đẩy hoa văn còn
+        # lại xuống thấp; chỉ ngoài mask mới pha về màu men.
+        out[:, :, channel] = np.where(
+            motif | alpha, rgba[:, :, channel], mixed
+        ).astype(np.uint8)
     inside = out[alpha].mean(axis=0) if alpha.any() else base.astype(np.float64)
     glaze = (inside * 0.82 + 255.0 * 0.18)
     blend = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), max(1.0, size / 256.0))
@@ -195,9 +280,11 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
             weight = weight[:, :, None]
             out = np.clip(out * weight + glaze.reshape(1, 1, 3) * (1.0 - weight), 0, 255).astype(np.uint8)
 
+    surface = analyze_surface(rgba, alpha)
     texture = Image.fromarray(np.dstack([out, np.full((size, size), 255, np.uint8)]), mode="RGBA")
     return texture, {"motifShare": round(float(motif.mean()), 4),
-                     "baseColor": [int(v) for v in base]}
+                     "baseColor": [int(v) for v in base],
+                     "surface": surface}
 
 
 def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
@@ -312,8 +399,11 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
         band = np.asarray(front.convert("RGB").resize((photo_w, size), Image.LANCZOS),
                           dtype=np.float64)[rows[0]:rows[1] + 1, :photo_w, :]
         if band.size:
+            # R42: chỉ DÙNG dải miệng để (a) lấy màu lòng và (b) đánh dấu vùng
+            # lòng. KHÔNG ghi đè texture ngoài bằng màu trung vị phẳng — làm vậy
+            # mất hoa văn/chạm khắc ở dải đỉnh (vase-005 mất 15.8% trên cùng,
+            # bowl-002 30.8%) và tạo dải xám phẳng ở đỉnh.
             mouth = np.median(band.reshape(-1, 3), axis=0)
-            out[rows[0]:rows[1] + 1, :photo_w, :] = np.clip(mouth, 0, 255).astype(np.uint8)
             inner_color = mouth
             has_mouth_color = True
         # R11: dải v của CHÍNH vùng miệng (đã phát hiện ở trên) là nguồn duy nhất

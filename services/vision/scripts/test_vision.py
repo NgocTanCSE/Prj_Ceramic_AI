@@ -658,6 +658,51 @@ def test_lathe_inner_color_matches_photo_mouth_on_dark_glaze():
     assert not failures, "; ".join(failures)
 
 
+def test_glb_surface_maps_follow_photo_not_constant():
+    """R42: bề mặt đo từ ảnh — chạm khắc có normal map + matte, men bóng nhẵn."""
+    carved = main._process(
+        open(os.path.join(SAMPLES, "pottery-vase-005.png"), "rb").read(),
+        "pottery-vase-005", options=main.Options(autoIsolate=True),
+    )
+    glossy = main._process(
+        open(os.path.join(SAMPLES, "pottery-mug-001.png"), "rb").read(),
+        "pottery-mug-001", options=main.Options(autoIsolate=True),
+    )
+    for res, is_carved in ((carved, True), (glossy, False)):
+        mesh = trimesh.load(
+            trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
+            file_type="glb", force="mesh",
+        )
+        mat = mesh.visual.material
+        surf = res.get("surface") or {}
+        assert abs(float(mat.roughnessFactor) - float(surf["roughness"])) < 0.02
+        assert getattr(mat, "metallicRoughnessTexture", None) is not None
+        if is_carved:
+            assert surf["relief"] >= 0.45, surf
+            assert surf["roughness"] >= 0.40, surf
+            assert surf["normalMap"] is True, surf
+            assert getattr(mat, "normalTexture", None) is not None
+        else:
+            assert surf["relief"] <= 0.25, surf
+            assert surf["roughness"] <= 0.30, surf
+            assert surf["normalMap"] is False, surf
+            assert getattr(mat, "normalTexture", None) is None
+
+
+def test_surface_gate_all_24_samples():
+    """Cổng bề mặt + vị trí hoa văn (surface_check.py) trên 24 mẫu thật."""
+    from scripts import surface_check
+
+    repo_root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..", ".."))
+    cwd = os.getcwd()
+    os.chdir(repo_root)
+    try:
+        code = surface_check.main_entry()
+    finally:
+        os.chdir(cwd)
+    assert code == 0, "surface_check.py còn mục FAIL"
+
+
 def test_shape_truth_gate_all_24_samples():
     """Cổng hình học thật (shape_truth.py): silhouette, đỉnh/chân, quai, pile."""
     from scripts import shape_truth

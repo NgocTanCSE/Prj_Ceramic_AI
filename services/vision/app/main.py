@@ -107,6 +107,7 @@ def _empty_result(seg_source, timings):
         "maskPng": None,
         "glbUrl": None,
         "glbBase64": None,
+        "surface": None,
         "timings": timings,
     }
 
@@ -199,6 +200,7 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         return result
 
     meta = shape.get("latheMeta") or {}
+    result["latheMeta"] = meta
     started = time.time()
     mesh = mesh_mod.build_mesh(
         shape["lathePoints"],
@@ -252,6 +254,11 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         texture_image, texture_meta = texture_mod.build_texture(
             raw, tex_mask, plan=plan, body_center=body_center, body_half=body_half
         )
+        if options.wantMask:
+            # Nội bộ cho cổng đo: mask MÀ texture dùng (với pile là một vật đã
+            # tách, khác maskPng của pile).
+            result["_textureMaskPng"] = mask_mod.mask_to_data_url(tex_mask)
+        surface = dict(texture_meta.get("surface") or {})
         if shape.get("flatGlaze") and not planar:
             # Fallback cho pile không tách được vật đơn: men phẳng lấy màu men
             # trội từ mẩu nhỏ, chỉ chuyển sắc nhẹ theo chiều cao (không hoa văn
@@ -269,8 +276,24 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
             rgba = np.dstack([rgb, np.full((size[1], size[0]), 255, dtype=np.uint8)])
             texture_image = Image.fromarray(rgba, mode="RGBA")
             texture_meta = dict(texture_meta, flatGlaze=True)
+            surface = {"relief": 0.0, "roughness": float(C.GLB_ROUGHNESS),
+                       "achromaticDetail": 0.0}
+        surface["normalMap"] = bool(surface.get("relief", 0.0) >= 0.35)
+        surface["roughnessMap"] = True
+        # R42: roughness theo bề mặt ảnh (men bóng vs chạm khắc), không hằng số.
+        # `options.roughness` là tham số cũ (client/API luôn gửi 0.15 mặc định)
+        # nên KHÔNG được dùng để đè kết quả đo — nếu dùng, mọi GLB lại bóng 0.15.
+        surface_roughness = float(surface.get("roughness", C.GLB_ROUGHNESS))
         if planar:
-            glb_mod.apply_texture(mesh, texture_image, options.roughness, planar=True)
+            final_texture = texture_image
+            normal_img, rough_img = texture_mod.build_surface_maps(
+                final_texture, surface["relief"]
+            )
+            surface["normalMap"] = normal_img is not None
+            glb_mod.apply_texture(
+                mesh, final_texture, surface_roughness, planar=True,
+                normal_texture=normal_img, roughness_texture=rough_img,
+            )
             result["uvMode"] = "planar-top"
         else:
             photo_mouth_color = texture_mod.estimate_mouth_color(
@@ -280,13 +303,27 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
                 texture_image, texture_meta.get("baseColor") or [236, 232, 220],
                 photo_mouth_color=photo_mouth_color,
             )
+            final_texture = lathe_texture
+            normal_img, rough_img = texture_mod.build_surface_maps(
+                final_texture, surface["relief"]
+            )
+            surface["normalMap"] = normal_img is not None
             glb_mod.apply_texture(
-                mesh, lathe_texture, options.roughness,
+                mesh, final_texture, surface_roughness,
                 decal=True, front_frac=front_frac, vband=_texture_band(shape, tex_mask),
                 vband_mouth=mouth_band, inner_uv=inner_uv,
+                normal_texture=normal_img, roughness_texture=rough_img,
+                elevation_deg=shape.get("viewElevationDeg") or 0.0,
             )
             result["uvMode"] = "lathe-decal"
         result["texture"] = texture_meta
+        result["surface"] = {
+            "relief": round(float(surface.get("relief", 0.0)), 4),
+            "roughness": round(float(surface_roughness), 4),
+            "normalMap": bool(surface.get("normalMap")),
+            "roughnessMap": bool(surface.get("roughnessMap")),
+            "achromaticDetail": surface.get("achromaticDetail", 0.0),
+        }
 
     started = time.time()
     payload = glb_mod.export_glb(mesh)

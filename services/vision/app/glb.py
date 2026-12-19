@@ -25,7 +25,8 @@ def _front_uv(mesh):
     return np.stack([u, v], axis=1).astype(np.float64)
 
 
-def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None):
+def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None,
+              elevation_deg=0.0):
     verts = mesh.vertices
     x = verts[:, 0]
     y = verts[:, 1]
@@ -47,6 +48,17 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
     y_span = max(1e-9, float(np.ptp(y)))
     t = (y - y_min) / y_span
 
+    # R42: ảnh gốc là phép chiếu trực giao ở góc nâng e: hàng ảnh của một điểm
+    # mặt ngoài là S = y·cos e − z·sin e (z là độ sâu hướng tới camera), KHÔNG
+    # phải y. Map v theo y làm hoa văn ở mặt trước lệch dọc ~r·sin e (vase-001
+    # e=14.3° → lệch ~7-16% chiều cao). Dùng đúng S cho mặt ngoài; t vẫn dùng
+    # cho phân loại trong/đáy.
+    elev = np.radians(float(elevation_deg or 0.0))
+    S = y * np.cos(elev) - z * np.sin(elev)
+    s_min = float(S.min())
+    s_span = max(1e-9, float(np.ptp(S)))
+    t_proj = np.clip((S - s_min) / s_span, 0.0, 1.0)
+
     inner = (
         # R32: thành trong thật: normal hướng kính vào trong nhưng loại đáy lõm phía
         # dưới của vỏ ngoài (normal.y < -0.35 cũng có inward < -0.15).
@@ -66,7 +78,7 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
         foot_v, rim_v = float(vband[0]), float(vband[1])
         foot_v = min(0.98, max(0.0, foot_v))
         rim_v = min(1.0, max(foot_v + 0.02, rim_v))
-        outer_v = foot_v + (rim_v - foot_v) * t
+        outer_v = foot_v + (rim_v - foot_v) * t_proj
         # R11: mặt TRONG (thành trong + đáy lòng) lấy màu từ dải v của CHÍNH vùng
         # miệng (mouth_band do texture phát hiện), không đoán bằng hằng số.
         # `_texture_band` trả rim_v = 1.0 = hàng trên cùng của ảnh, mà hàng đó là
@@ -80,7 +92,7 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
         inner_v = inner_low + (inner_high - inner_low) * t
         v = np.where(inner, inner_v, outer_v)
     else:
-        v = 1.0 - t
+        v = 1.0 - t_proj
 
     # R8: u phải khớp ĐÚNG phép chiếu của ảnh, tức theo sin(φ) chứ không theo φ.
     # Ảnh là phép chiếu trực giao: một điểm ở góc φ có toạ độ màn hình x = R·sinφ,
@@ -138,12 +150,13 @@ def _handle_vertex_mask(mesh):
 
 def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=False,
                   decal=False, front_frac=0.78, vband=None, vband_mouth=None,
-                  inner_uv=None, name="ceramic"):
+                  inner_uv=None, name="ceramic", normal_texture=None,
+                  roughness_texture=None, elevation_deg=0.0):
     if planar:
         uv = _planar_uv(mesh)
     elif decal:
         uv = _decal_uv(mesh, front_frac, vband=vband, vband_mouth=vband_mouth,
-                       inner_uv=inner_uv)
+                       inner_uv=inner_uv, elevation_deg=elevation_deg)
         handle_mask = _handle_vertex_mask(mesh)
         if handle_mask.any():
             uv = np.asarray(uv, dtype=np.float64).copy()
@@ -158,6 +171,8 @@ def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=Fals
         baseColorTexture=texture_image,
         metallicFactor=float(metallic),
         roughnessFactor=float(roughness),
+        normalTexture=normal_texture,
+        metallicRoughnessTexture=roughness_texture,
         doubleSided=True,
     )
     mesh.visual = trimesh.visual.TextureVisuals(uv=uv, material=material)
