@@ -881,3 +881,210 @@ ratio 1.299→1.299). App thật :3000 sau rebuild bundle
 `bodyParentRot.x=0`; `drag_vertical_plus160` elevation +88.18°, `user_old_combo`
 (cũ là bình nằm ngang) nay elevation +88.18° và vẫn đứng; `yaw_plus90/+180/-110`
 vẫn h/r=1.26 (bình đứng).
+
+---
+
+## R34. Trích profile đứng: cắt cung ellipse cục bộ hai đầu, không cắt theo đỉnh maxR toàn thân
+
+**Thay thế R7c/R7d** (`_deproject_rim` cắt cap theo `maxR` và công thức
+`apparent` legacy). Triệu chứng: 5 bình bị cắt phẳng đỉnh, mất loe miệng/chân,
+H/D thấp hơn ảnh 5–11%; vase-001 bị cắt 27 hàng, mug-001 35, mug-004 17;
+SMOOTH_SIGMA=9 làm nhoè mất cung miệng (vase-002 top .34R thay vì .46R,
+vase-006 .42R thay vì .97R).
+
+**Luật:**
+1. Bỏ cắt cap theo đỉnh `maxR`. Ở mỗi đầu `curve` (bottom→top), cắt đúng số
+   hàng cung ellipse `k` thoả `k = R(k)·sin(e)` (điểm cố định, tối đa 3 hàng
+   với vase, 1.0·R_foot·sin e với mug), không cắt quá 30% chiều cao.
+2. Giảm smoothing: `SMOOTH_SIGMA=1.5` (thay 9.0); median nhẹ trong measure_profile.
+3. Chỉ áp asym heuristic (narrow thay vì trung bình hai bên) cho **mug** để trừ
+   quai; vase/bowl dùng `width/2` (vase-001 footR 7.4px→19.25px).
+4. Chiều cao 3D từ chính phần curve đã cắt cung: `H_px = len(curve)/cos(e)`; bỏ
+   công thức legacy `apparent=(rim+foot)·sin(e)` thiếu ½. Không cần gate
+   `rimFrac≥0.70` cho H/D. Từ chối fit cung có `R > 1.0001·maxR` (vase-001 fit
+   ảo 23.8° → về legacy 14.3°).
+
+**Bằng chứng số** (`shape_truth.py` trước→sau): vase-001 H/D 1.304→1.350,
+rim5 18.7→1.6pp, foot10 7.3→0.0pp, L1 2.76→1.06; vase-002 H/D .931→.972,
+aspect 5.1→0.8%; vase-003 1.371→1.435, aspect 6.0→0.5%, rim5 6.4→0.2pp,
+foot10 7.9→0.2pp; vase-004 0.988→1.047; vase-006 1.910→2.013, rim5 20.1→2.8pp,
+foot10 11.9→0.9pp. bowl-004 L1 4.45→2.96pp.
+
+---
+
+## R35. Quai mug dựng theo đường tâm/bề dày ĐO TỪ MASK, không phải cung sin cố định
+
+**Triệu chứng:** quai dính/nhoè, dày quá mức (mug-006 +108%), mỏng/ngắn
+(mug-004/005 reach −19..−21%), lỗ quai nhỏ hơn ảnh ~50%, UV quai kéo hoa văn
+thân thành vệt.
+
+**Nguyên nhân:** `build_handle_sweep` dùng `tube_base=.10R`, cung sin đối xứng,
+tâm ống cắm sâu `.3 tube` vào thân, không theo contour/hole thật; `_decal_uv`
+gán UV thân cho mọi vertex kể cả quai.
+
+**Luật:**
+1. `silhouette.measure_handle_centerline` đo path `{x,t,r}` từ mask thật: tâm
+   ống giữa contour ngoài và mép lỗ, bán kính từ distance transform, nhánh bám
+   thân; truyền qua `handle["path"]`/`branches` tới `mesh.build_handle_sweep`.
+2. Sweep ống theo polyline/PCHIP, bán kính thay đổi, đầu đóng kín, bám mặt thân
+   không cắm sâu; fallback code cũ chỉ khi không có path.
+3. `glb._decal_uv`: component không phải thân (quai/nhánh) gán MỘT UV phẳng
+   `u=0.005, v=0.5` (màu base glaze), thân giữ UV cũ → không streak.
+
+**Bằng chứng số** (trước→sau): reach err mug-001 8.9→9.5%, mug-003 16.9→0.1%,
+mug-004 19.2→9.5%, mug-005 21.4→6.0%, mug-006 13.8→3.0%; dày 9.4→10.0%,
+19.6→2.1%, 10.9→9.1%, 18.8→7.3%, 21.0→1.2%; lỗ quai 49.2→15.4%, 49.9→9.0%,
+54.0→15.7%, 44.3→10.9%, 51.5→4.3%; tâm lỗ dy mug-006 .052→.0035. Cả 5 mug
+PASS toàn bộ mục quai trong `shape_truth.py`.
+
+---
+
+## R36. Mug có nắp/núm: đừng cắt hàng núm/lid, nhận diện bằng hình học và đóng đỉnh
+
+**Triệu chứng:** mug-003 mất nắp+núm; top15 IoU .460, rim5 25.9pp, L1 9.88,
+elevation đo nhầm 29.5° (fit mặt nắp thành cung miệng).
+
+**Luật:** `detect_lid_knob(mask)` nhận diện tiền tố trên cùng hẹp rồi phình ra
+mặt nắp (không theo tên mẫu); khi có lid: không cắt cung top, không trim hàng
+núm/lid, đặt `solid_top=True` trong `build_closed_profile_from_outer` để thân
+ngoài đi đúng silhouette tới đỉnh núm và đóng kín mặt trên; đo elevation bằng
+cung đáy fit rms nhỏ nhất.
+
+**Bằng chứng số:** mug-003 elevation 29.5→11.6°; IoU .801→.918; top15
+.460→.793 (raw), rim5 25.9→1.3pp, rim10 32.5→1.0pp, widest 16.5→1.0pp, L1
+9.88→1.65pp; toàn bộ 6 mug PASS cổng hình dạng.
+
+---
+
+## R37. Pile/group: texture phải là MỘT vật, plate lá phải tách MỘT lá, dáng reference riêng
+
+**Triệu chứng:** bowl pile bị dán texture cả chồng thành "cánh hoa nổi" giả;
+vase-005 thành bình bầu cổ thắt có vành ngang; plate-001 dùng outline gộp 3 lá
+thành 1 đĩa khổng lồ khuyết.
+
+**Luật:**
+1. `pile.select_region` chọn vùng MỘT vật (split_objects / đỉnh DT + Voronoi;
+   fallback glaze-patch nhỏ) làm `textureMask` + `axisX`/`trim`; không bao giờ
+   dùng cả mask pile cho texture. Nếu không tách được, `flatGlaze` dùng màu men
+   trội từ mẩu nhỏ (không phóng to hoa văn mảnh vụn).
+2. `vase` pile → `shape_specs.vase-tumbler` (H/D 2.182, thân trụ, không vành
+   ngang); `bowl` pile → `bowl-pile` (H/D 0.611, bát tròn chân nhỏ, không
+   pedestal/lobes). Vẫn `modelType=vase/bowl`, `status=partial`,
+   `shapeSource.section=reference`.
+3. `plate` pile: dùng mask MỘT lá đã tách cho `plan_footprint`/`plan_outline`/
+   `textureMask`; giữ `rim=outline`, family `plate-leaf`.
+
+**Bằng chứng số:** texMask/mask trước→sau: plate-001 11128/11128→3972/11128
+(lá phải bbox 65×87px), bowl-001 9703→2101 (21.6%), bowl-003 7422→1660
+(22.4%), bowl-006 10933→593 (5.4%, glaze-patch), vase-005 11566→2692 (23.3%);
+mesh H/D vase-005 1.065→2.182, bowl pile 0.429→0.611; 5/5 group PASS
+`shape_truth.py`; golden24 giữ 14 ok + 10 partial + 0 rejected.
+
+---
+
+## R38. Fit camera phải dùng toạ độ ĐÃ QUA TRANSFORM của mọi mesh con, fit một lần an toàn mọi yaw (không refit mỗi frame)
+
+**Triệu chứng:** vật chỉ chiếm ~26–52% khung (vase-001 0.507, mug-001 0.586
+chính diện / 0.477 xoay 90°, plate-001 0.290), do `setFrameGeometry` lấy toạ
+độ local chưa scale/translate, `fitDistance` trộn `framePoints*modelScale` với
+target sphere, margin 1.28 cộng dồn. Bản sửa refit per-frame khi xoay làm zoom %
+đổi liên tục → toolbar rung, Playwright `studio.spec.js` "Bật/Tắt xoay tự động
+360 độ" treo ở `waiting for element to be visible, enabled and stable`.
+
+**Luật:** sau khi GLB scale/position/center/ground, `collectFramePoints` duyệt
+mọi mesh con, áp `matrixWorld` về hệ rotationGroup, lấy bbox đỉnh thật + điểm
+cực trị hướng ngang/đỉnh/đáy; `target`/`radius`/`framePoints` cùng hệ;
+`computeFitDistance` tính đủ NDC ngang/dọc, `FIT_MARGIN=1.16`.
+- auto-rotate bật: `computeFitDistance({ sweep: true })` quét silhouette đủ
+  360°/72 bước quanh trục Y và fit **một lần**; camera/zoom đứng yên tuyệt đối
+  khi vật quay.
+- auto-rotate tắt: `Chính diện`/fit theo hướng hiện tại; kéo ngang không refit
+  trong lúc kéo, chỉ refit **một lần** khi quán tính dừng hẳn.
+- wheel/pinch tắt `autoFit` để giữ zoom tay; kéo dọc = orbit camera (R33).
+
+**Bằng chứng số** (`FE/e2e/framing.spec.js`, đỏ→xanh; `studio.spec.js` đỏ→xanh):
+vase-001 0.507→0.848 cả hai hướng (min margin 0.074); mug-001 0.586/0.477→
+0.863/0.826 (min margin 0.064); plate-001 0.290→0.712 chính diện, xoay 90°
+0.500→0.865 (min margin 0.063); mọi mép ≥5% canvas. Trong lúc auto-rotate,
+zoom giữ nguyên 93% qua 8 mẫu ~2.4s, `rotation.y` vẫn tăng 1.656→1.696 rad.
+E2E "Bật/Tắt xoay tự động 360 độ" PASS (`/tmp/opencode/fe_studio_rotate_r40.txt`).
+Bundle :3000 sau rebuild `index-BcCqXIAt.js` (có `computeFitDistance`).
+
+---
+
+## R39. Cổng `shape_truth.py`: đo toạ độ hình dạng thật trên 24 mẫu, không chỉ "chạy được"
+
+**Luật:** mỗi lần sửa hình học phải chạy `python3 services/vision/scripts/shape_truth.py`
+(đã gọi trong `test_vision.py`). Cổng chiếu GLB orthographic ở đúng
+`viewElevationDeg`, so với mask sản phẩm:
+- mẫu đơn: aspect ≤5%, IoU ≥0.90, top15/bot15 ≥0.78, rim5/rim10/foot10 ≤5pp,
+  widest ≤4pp, profile L1 ≤3.5pp. Với dải top/bottom, IoU được chia cho trần
+  đối xứng của chính mask (`area(a)/area(a∪mirror(a))`) để không phạt ảnh
+  nghiêng (vase-001 trần đáy 0.791; IoU thô .730 → chuẩn hoá .932); các dải
+  đối xứng vẫn đo chặt như cũ.
+- mug: phía/reach ≤12%, dày ống ≤15% (trung vị 2*DT 50% hàng giữa của phần
+  quai tách khỏi thân — đo đoạn ống thẳng, bỏ blob khuỷu/chân quai/tag treo),
+  lỗ quai ≤35% & ≤2pp, tâm lỗ ≤0.05; độ trơn path (R40): max/min bán kính
+  15–85% ≤1.35, góc quay lớn nhất giữa hai đoạn liên tiếp ≤20°.
+- pile: fromPile/section đúng, texture crop một vật (<0.9 mask), aspect trong
+  dải loại.
+
+**Bằng chứng số:** trước sửa **55 mục FAIL / 17/24 mẫu**; sau R34–R38 **0 mục
+FAIL / 24 mẫu** (`/tmp/opencode/shape_truth_before.txt` →
+`/tmp/opencode/shape_truth_after_all.txt`); sau R40 vẫn **0 mục FAIL / 24 mẫu**
+(`/tmp/opencode/shape_truth_after_r40.txt`). Test canh: `test_shape_truth_gate_all_24_samples`
+trong `test_vision.py`; E2E `framing.spec.js`, `vase001-controls.spec.js`.
+
+---
+
+## R40. Quai mượt đo từ mask: tâm/bán kính trơn + tách tag treo khỏi silhouette + cổng đo đúng ống
+
+**Triệu chứng:** quai 6 mug bị gợn cục/gãy khúc rõ trên app thật (mug-001,
+mug-004, mug-005, mug-006: các đoạn phình như hạt, khuỷu gấp ở đầu bám thân,
+nhánh phụ lòi ra như cành gãy). Nguyên nhân: `measure_handle_centerline` lấy
+tâm/bán kính từng hàng thô, gán bán kính đầu bám từ 3 hàng sát biên lỗ (~0.4×
+giữa) và nối nhánh rời tại biên lỗ; mask sản phẩm mug-005 còn dính tag/ribbon
+treo từ ảnh chụp làm reach/profile/thickness đo cả tag.
+
+**Luật:**
+1. `measure_handle_centerline` chỉ lấy hàng quai tách rời trong lòng lỗ có khe
+   hở nền đủ rộng (`gap ≥ 0.35·median(gap)`), lọc outlier tâm bằng trung vị cửa
+   sổ 5, nội suy + Gaussian (`sigma ≥ 1.5`, `0.05·len`), bán kính ống **trung vị**
+   DT trên lõi giữa lỗ (không max/p75), 2 đầu bám thân lùi vào thân `0.25r`,
+   **bỏ nhánh rời**; mẫu 36 điểm PCHIP (bỏ dedup theo `t` để giữ các đoạn bar
+   ngang có cùng `t`).
+2. `mesh.build_handle_sweep` sweep ống bán kính trơn theo path; UV quai phẳng
+   màu men (R35).
+3. Sau khi dựng shape mug, `extract_lathe_profile` tạo mask sạch: giữ thân tròn
+   xoay quanh trục + dải ống quanh đường tâm quai (bán kính max(r)+3px); tag
+   treo nằm ngoài cả hai bị loại. An toàn: nếu mất lỗ quai (<0.65 diện tích)
+   hoặc cắt >15% diện tích thì giữ mask gốc. Không theo tên mẫu.
+4. Cổng `shape_truth.py` sửa 2 lỗi phép đo (ngưỡng giữ nguyên 15%/12%/…):
+   - DT bề dày quai đệm 1px nền quanh tight crop trước khi tính (trước không
+     đệm: mép crop bị coi như vô cực → cột quai chạm biên bị phóng 1.4–1.75×:
+     mug-001 17.6px thật 14.4; mug-004 14 thật 10).
+   - bề dày = trung vị `2·DT` trên 50% hàng giữa phần quai tách khỏi thân
+     (đo đoạn ống thẳng, không bị blob khuỷu/chân quai/tag treo kéo max).
+   - thêm cổng độ trơn path: `max/min r` trên 15–85% ≤1.35; góc quay lớn nhất
+     giữa hai đoạn path liên tiếp (vùng giữa) ≤20°.
+
+**Red-proof (đỏ trước sửa, cùng cổng):** `/tmp/opencode/shape_truth_red_handle_smooth.txt`
+— **9 mục FAIL / 5 mug**: `handle_path_radius` max/min r = 2.20 (mug-001),
+1.13 (mug-003), 2.00 (mug-004), 1.95 (mug-005), 1.98 (mug-006) (ngưỡng 1.35);
+`handle_path_turn` max = 52.6°, 37.5°, 52.7°, 66.2°, 39.7° (ngưỡng 20°).
+
+**Xanh sau sửa** (`/tmp/opencode/shape_truth_after_r40.txt`, 0 FAIL/24 mẫu):
+- Trơn path: max/min r = 1.00 cả 5 mug; max turn = 6.3° (mug-001), 5.1°
+  (mug-003), 6.0° (mug-004), 9.7° (mug-005), 10.6° (mug-006).
+- Quai (src/mesh, err): reach mug-001 0.422/0.387 (8.1%), mug-003
+  0.287/0.285 (0.8%), mug-004 0.286/0.260 (9.1%), mug-005 0.278/0.260 (6.6%),
+  mug-006 0.312/0.308 (1.5%); dày 0.137/0.134 (2.1%), 0.053/0.054 (2.3%),
+  0.052/0.054 (3.2%), 0.058/0.066 (12.7%), 0.056/0.058 (5.2%); lỗ quai 7.1%,
+  16.5%, 3.8%, 2.3%, 1.8%; tâm lỗ lệch ≤0.023.
+- Mask sạch mug-005 bỏ 596px tag (16533→15937px), lỗ quai còn 84.0%/85.9%
+  diện tích; trước→sau: prof_L1 6.74→1.83pp, reach err 16.4→6.6%, thickness
+  err 27.5→12.7% (với r_tube trung vị; max cũ làm ống dày quá 27.5%).
+- Cả 6 mug PASS toàn bộ silhouette + quai; `shape_truth.py` 0 FAIL/24; pytest
+  26 passed; fidelity 0 lỗi; golden24 14 ok + 10 partial + 0 rejected.
+- Ảnh đối chiếu silhouette nguồn (trái) ↔ GLB chiếu (phải):
+  `/tmp/opencode/handle_fix12_mug-001..006.png`.
