@@ -21,7 +21,7 @@ const DEFAULT_DISTANCE = 4.6;
 const VIEW_ELEVATION = 0.25;
 const VIEW_ELEVATION_FLAT = 0.62;
 const VIEW_ELEVATION_TALL = 0.24;
-const FIT_MARGIN = 1.28;
+const FIT_MARGIN = 1.16;
 const TEXTURE_KEYS = [
   'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap',
   'alphaMap', 'bumpMap', 'displacementMap', 'clearcoatMap',
@@ -58,6 +58,79 @@ export function disposeObject3D(root, { disposeTextures = true } = {}) {
     if (obj.geometry && typeof obj.geometry.dispose === 'function') obj.geometry.dispose();
     if (obj.material) disposeMaterial(obj.material, { disposeTextures });
   });
+}
+
+/**
+ * Sample every mesh under `root` into `referenceGroup`'s local space, applying
+ * each mesh's full world matrix (model normalization + child transforms) and
+ * then removing the reference group's own rotation/scale. This is the space the
+ * orbit controls frame against before applying `modelScale`.
+ */
+function collectFramePoints(root, referenceGroup, maxSamplesPerMesh = 1800) {
+  const points = [];
+  const box = new THREE.Box3();
+  if (!root || !referenceGroup) return { points, box };
+  referenceGroup.updateMatrixWorld(true);
+  root.updateMatrixWorld(true);
+  const invGroup = new THREE.Matrix4().copy(referenceGroup.matrixWorld).invert();
+  const toGroupLocal = new THREE.Matrix4();
+  const vertex = new THREE.Vector3();
+  const dirs = [];
+  for (let i = 0; i < 16; i += 1) {
+    const angle = (i / 16) * Math.PI * 2;
+    dirs.push([Math.cos(angle), Math.sin(angle)]);
+  }
+  root.traverse((child) => {
+    if (!child.isMesh) return;
+    const pos = child.geometry?.attributes?.position;
+    if (!pos || !pos.count) return;
+    toGroupLocal.multiplyMatrices(invGroup, child.matrixWorld);
+    const stride = Math.max(1, Math.floor(pos.count / maxSamplesPerMesh));
+    const bestProj = new Float32Array(16).fill(-Infinity);
+    const bestPoints = new Array(16).fill(null);
+    let topPoint = null;
+    let bottomPoint = null;
+    let topY = -Infinity;
+    let bottomY = Infinity;
+    for (let i = 0; i < pos.count; i += 1) {
+      vertex.fromBufferAttribute(pos, i).applyMatrix4(toGroupLocal);
+      box.expandByPoint(vertex);
+      if (vertex.y > topY) { topY = vertex.y; topPoint = vertex.clone(); }
+      if (vertex.y < bottomY) { bottomY = vertex.y; bottomPoint = vertex.clone(); }
+      for (let d = 0; d < 16; d += 1) {
+        const proj = vertex.x * dirs[d][0] + vertex.z * dirs[d][1];
+        if (proj > bestProj[d]) {
+          bestProj[d] = proj;
+          bestPoints[d] = vertex.clone();
+        }
+      }
+      if (i % stride === 0) points.push(vertex.clone());
+    }
+    for (let d = 0; d < 16; d += 1) {
+      if (bestPoints[d]) points.push(bestPoints[d]);
+    }
+    if (topPoint) points.push(topPoint);
+    if (bottomPoint) points.push(bottomPoint);
+  });
+  return { points, box };
+}
+
+function boxAndSphereFromPoints(points, exactBox = null) {
+  if (!points || !points.length) {
+    return {
+      box: new THREE.Box3(new THREE.Vector3(-1, -1, -1), new THREE.Vector3(1, 1, 1)),
+      centre: new THREE.Vector3(0, 0, 0),
+      radius: 1.5,
+      points: [],
+    };
+  }
+  const box = exactBox && !exactBox.isEmpty() ? exactBox : new THREE.Box3().setFromPoints(points);
+  const centre = box.getCenter(new THREE.Vector3());
+  let radiusSq = 0;
+  for (let i = 0; i < points.length; i += 1) {
+    radiusSq = Math.max(radiusSq, points[i].distanceToSquared(centre));
+  }
+  return { box, centre, radius: Math.max(1e-4, Math.sqrt(radiusSq)), points };
 }
 
 /** Bảng men → thông số PBR. Roughness thấp ⇒ clearcoat cao (ánh men bóng). */
@@ -288,7 +361,11 @@ export function createStudioOrbitControls({
   damping = 0.94,
   initialRadius = 1.5,
 }) {
+  // Radius and target live in the model/group's own coordinate space (before
+  // the rotationGroup's modelScale). World-space values are derived from them
+  // in one place, so framePoints and target can never drift apart.
   let radius = initialRadius;
+  let modelScale = 1;
   let minDistance = radius * 1.6;
   let maxDistance = radius * 6;
   let distance = DEFAULT_DISTANCE;
@@ -299,16 +376,19 @@ export function createStudioOrbitControls({
   // which used to push tall shapes out of the viewport.
   let elevation = VIEW_ELEVATION;
   let defaultElevation = VIEW_ELEVATION;
-  // Sampled silhouette points of the current model, relative to its own
-  // origin. Framing projects these instead of a bounding sphere: a sphere
+  // Sampled silhouette points of the current model, in the same model/group
+  // space as `target` (after GLB normalization/child transforms, before
+  // modelScale). Framing projects these instead of a bounding sphere: a sphere
   // shrinks a tall vase and a wide plate alike, and box corners over-estimate
   // a rounded body by sqrt(2).
   let framePoints = null;
-  let modelScale = 1;
+  let autoFit = true; // false after manual wheel/pinch zoom
   let autoRotate = true;
   let altPressed = false;
   let dragging = false;
   let dragKind = null;
+  let dragYawed = false;
+  let pendingRefitOnSettle = false;
   let prevPointer = { x: 0, y: 0 };
   let velocity = { x: 0, y: 0 };
   let pinchSpan = 0;
@@ -319,6 +399,24 @@ export function createStudioOrbitControls({
   let pendingDecal = null;
   let decalRaf = 0;
   let disposed = false;
+  const targetWorld = new THREE.Vector3();
+  const fitTargetWorld = new THREE.Vector3();
+  const fitSample = new THREE.Vector3();
+  const fitToCamera = new THREE.Vector3();
+  const fitRight = new THREE.Vector3(1, 0, 0);
+  const fitUp = new THREE.Vector3();
+  const fitRotation = new THREE.Quaternion();
+
+  const syncDistanceLimits = () => {
+    const scaledRadius = Math.max(1e-4, radius * modelScale);
+    minDistance = scaledRadius * 1.6;
+    maxDistance = scaledRadius * 6;
+  };
+
+  const syncTargetWorld = () => {
+    targetWorld.copy(target).multiplyScalar(modelScale);
+    return targetWorld;
+  };
 
   const notifyZoom = () => {
     if (onZoomChange) onZoomChange(Math.round((DEFAULT_DISTANCE / distance) * 100));
@@ -327,12 +425,13 @@ export function createStudioOrbitControls({
   const applyCameraDistance = () => {
     // Elevation is expressed relative to the distance so short and tall shapes
     // both get the same slight top-down angle.
+    syncTargetWorld();
     camera.position.set(
-      target.x,
-      target.y + Math.sin(elevation) * distance,
-      target.z + Math.cos(elevation) * distance
+      targetWorld.x,
+      targetWorld.y + Math.sin(elevation) * distance,
+      targetWorld.z + Math.cos(elevation) * distance
     );
-    camera.lookAt(target);
+    camera.lookAt(targetWorld);
     notifyZoom();
   };
 
@@ -343,9 +442,96 @@ export function createStudioOrbitControls({
     applyCameraDistance();
   };
 
+  const computeFitDistance = ({ sweep = false } = {}) => {
+    const vFov = THREE.MathUtils.degToRad(camera.fov || 38);
+    const tanV = Math.max(0.05, Math.tan(vFov / 2));
+    const aspect = Math.max(0.2, camera.aspect || 1);
+    const tanH = Math.max(0.05, tanV * aspect);
+
+    const sinE = Math.sin(elevation);
+    const cosE = Math.cos(elevation);
+    fitToCamera.set(0, sinE, cosE);
+    fitUp.crossVectors(fitToCamera, fitRight).normalize();
+    fitTargetWorld.copy(target).multiplyScalar(modelScale);
+    const group = getGroup ? getGroup() : null;
+    if (group) fitRotation.copy(group.quaternion);
+    else fitRotation.identity();
+
+    let needed = 0;
+    if (framePoints && framePoints.length) {
+      if (sweep) {
+        // One-shot fit that is safe for every yaw around the vertical axis:
+        // sweep the real silhouette over a full turn (the cylindrical
+        // envelope of max horizontal radius). Never called per animation frame.
+        const yawSteps = 72;
+        const tx = fitTargetWorld.x;
+        const ty = fitTargetWorld.y;
+        const tz = fitTargetWorld.z;
+        for (let s = 0; s < yawSteps; s += 1) {
+          const angle = (s / yawSteps) * Math.PI * 2;
+          const ca = Math.cos(angle);
+          const sa = Math.sin(angle);
+          for (let i = 0; i < framePoints.length; i += 1) {
+            const p = framePoints[i];
+            const px = p.x * modelScale;
+            const py = p.y * modelScale;
+            const pz = p.z * modelScale;
+            const sx = px * ca + pz * sa - tx;
+            const sy = py - ty;
+            const sz = -px * sa + pz * ca - tz;
+            const depth = sy * sinE + sz * cosE;
+            const lateralX = Math.abs(sx);
+            const lateralY = Math.abs(sy * cosE - sz * sinE);
+            needed = Math.max(
+              needed,
+              depth + lateralX / tanH,
+              depth + lateralY / tanV
+            );
+          }
+        }
+      } else {
+        for (let i = 0; i < framePoints.length; i += 1) {
+          // Actual rendered point: model points are scaled by the rotationGroup,
+          // rotated with it, then expressed relative to the camera look-at.
+          fitSample.copy(framePoints[i]).multiplyScalar(modelScale)
+            .applyQuaternion(fitRotation)
+            .sub(fitTargetWorld);
+          const depth = fitSample.dot(fitToCamera);
+          const lateralX = Math.abs(fitSample.dot(fitRight));
+          const lateralY = Math.abs(fitSample.dot(fitUp));
+          needed = Math.max(
+            needed,
+            depth + lateralX / tanH,
+            depth + lateralY / tanV
+          );
+        }
+      }
+    } else {
+      // Fallback without sampled geometry: sphere inside the tighter of the
+      // two frustum half-angles (vertical and horizontal).
+      const halfFov = vFov / 2;
+      const halfH = Math.atan(tanH);
+      const sinTight = Math.min(Math.sin(halfFov), Math.sin(halfH));
+      needed = (radius * modelScale) / Math.max(0.05, sinTight);
+    }
+    if (!Number.isFinite(needed) || needed <= 0) {
+      needed = (radius * modelScale) / Math.max(0.05, Math.sin(vFov / 2));
+    }
+    return needed * FIT_MARGIN;
+  };
+
+  const refitNow = (sweep = false) => {
+    if (!framePoints || !framePoints.length) return;
+    autoFit = true;
+    setDistance(computeFitDistance({ sweep }), true);
+  };
+
   const setAutoRotate = (value, notify = true) => {
     autoRotate = !!value;
-    if (value) velocity = { x: 0, y: 0 };
+    if (value) {
+      velocity = { x: 0, y: 0 };
+      pendingRefitOnSettle = false;
+    }
     if (notify && onAutoRotateChange) onAutoRotateChange(autoRotate);
   };
 
@@ -433,6 +619,7 @@ export function createStudioOrbitControls({
   const beginPinch = () => {
     const [a, b] = firstTwoPointers();
     if (!a || !b) return;
+    autoFit = false;
     pinchSpan = Math.hypot(a.x - b.x, a.y - b.y);
     pinchBaseDistance = distance;
   };
@@ -461,6 +648,8 @@ export function createStudioOrbitControls({
 
     dragKind = resolveDragKind(event);
     dragging = true;
+    dragYawed = false;
+    pendingRefitOnSettle = false;
     velocity = { x: 0, y: 0 };
     setAutoRotate(false);
     if (dragKind) {
@@ -491,12 +680,17 @@ export function createStudioOrbitControls({
     const dy = event.clientY - prevPointer.y;
     prevPointer = { x: event.clientX, y: event.clientY };
     if (!dx && !dy) return;
-    group.rotation.y += dx * rotationSpeed;
+    const yawChanged = dx !== 0;
+    const elevationChanged = dy !== 0;
+    if (yawChanged) {
+      group.rotation.y += dx * rotationSpeed;
+      dragYawed = true;
+    }
     // Kéo dọc = orbit camera (đổi elevation), KHÔNG nghiêng object: bình luôn
     // đứng, đồng nhất với các nút Chính diện/Xem miệng/Xem đáy. dy dương
     // (kéo xuống) nâng camera lên nhìn từ trên xuống như hành vi cũ.
     elevation = clamp(elevation + dy * rotationSpeed, minPolar, maxPolar);
-    applyCameraDistance();
+    if (elevationChanged) applyCameraDistance();
     velocity = { y: dx * rotationSpeed, x: dy * rotationSpeed };
   };
 
@@ -508,6 +702,13 @@ export function createStudioOrbitControls({
       dragging = false;
       dragKind = null;
       pinchSpan = 0;
+      // Refit ONCE when a manual yaw rotation (and its inertia) has stopped.
+      // Never during the motion itself, and never during auto-rotate.
+      if (dragYawed && !autoRotate) {
+        if (velocity.y === 0 && velocity.x === 0) refitNow(false);
+        else pendingRefitOnSettle = true;
+      }
+      dragYawed = false;
       return;
     }
     if (pointers.size === 1) {
@@ -521,6 +722,7 @@ export function createStudioOrbitControls({
 
   const onWheel = (event) => {
     event.preventDefault();
+    autoFit = false;
     setDistance(distance * Math.exp(event.deltaY * 0.0012));
   };
 
@@ -569,10 +771,12 @@ export function createStudioOrbitControls({
       const step = clamp(Number.isFinite(dt) ? dt : 0.016, 0.0005, 0.05);
       const frames = step * 60;
 
+      // Auto-rotate must NOT move the camera/zoom: framing is a single
+      // all-yaw safe fit, so the zoom % and toolbar stay perfectly still.
       if (autoRotate) group.rotation.y += autoRotateSpeed * step;
 
       if (!dragging && (velocity.y !== 0 || velocity.x !== 0)) {
-        group.rotation.y += velocity.y * frames;
+        if (velocity.y !== 0) group.rotation.y += velocity.y * frames;
         // Quán tính dọc tiếp tục orbit camera thay vì xoay object quanh trục X.
         if (velocity.x !== 0) {
           elevation = clamp(elevation + velocity.x * frames, minPolar, maxPolar);
@@ -583,16 +787,22 @@ export function createStudioOrbitControls({
         velocity.x *= decay;
         if (Math.abs(velocity.y) < 0.0002) velocity.y = 0;
         if (Math.abs(velocity.x) < 0.0002) velocity.x = 0;
+        if (pendingRefitOnSettle && velocity.y === 0 && velocity.x === 0) {
+          pendingRefitOnSettle = false;
+          refitNow(false);
+        }
       }
     },
     fit() {
-      setDistance(this.fitDistance(), true);
+      autoFit = true;
+      setDistance(computeFitDistance({ sweep: autoRotate }), true);
     },
     /** Orbit the camera to a given elevation (radians) and re-frame. */
     setElevation(next) {
       if (!Number.isFinite(next)) return;
       elevation = clamp(next, minPolar, maxPolar);
-      setDistance(this.fitDistance(), true);
+      autoFit = true;
+      setDistance(computeFitDistance({ sweep: autoRotate }), true);
     },
     getElevation: () => elevation,
     reset() {
@@ -602,66 +812,61 @@ export function createStudioOrbitControls({
       dragKind = null;
       velocity = { x: 0, y: 0 };
       elevation = defaultElevation;
+      autoFit = true;
+      pendingRefitOnSettle = false;
       // Re-frame instead of a fixed distance, so resetting a plate does not
       // leave it as small as a reset flag on a fixed mug-sized camera.
-      setDistance(this.fitDistance(), true);
+      // While auto-rotating, frame once for every yaw; when paused, frame the
+      // current orientation tightly.
+      setDistance(computeFitDistance({ sweep: autoRotate }), true);
     },
     setAutoRotate,
     getAutoRotate: () => autoRotate,
     toggleAutoRotate() {
-      setAutoRotate(!autoRotate);
+      const next = !autoRotate;
+      setAutoRotate(next);
+      pendingRefitOnSettle = false;
+      // Enabling auto-rotate: fit once for the full turn, then leave the
+      // camera untouched while the object spins.
+      if (next && autoFit && framePoints && framePoints.length) {
+        setDistance(computeFitDistance({ sweep: true }), true);
+      }
     },
     /**
      * Update the framing. `value` is the bounding-sphere radius (orbit limits
-     * and fallback), `centre` the model centre, `geometry` the mesh geometry
-     * whose vertices define the exact silhouette.
+     * and fallback), `centre` the model centre in the model/group space,
+     * `geometry` (local geometry) or `framePoints` (already transformed to the
+     * model/group space) define the exact silhouette.
      */
-    setModelRadius(value, centre = null, { fit = false, geometry = null } = {}) {
+    setModelRadius(value, centre = null, { fit = false, geometry = null, framePoints: nextFramePoints = null } = {}) {
       if (!Number.isFinite(value) || value <= 0) return;
       radius = value;
-      minDistance = radius * 1.6;
-      maxDistance = radius * 6;
+      syncDistanceLimits();
       if (centre) {
         target.set(centre.x || 0, centre.y || 0, centre.z || 0);
       }
-      // Only replace the silhouette samples when a geometry is supplied; the
-      // slider/reset paths call this without one and must not forget them.
-      if (geometry) {
+      // Only replace the silhouette samples when a geometry/framePoints is
+      // supplied; the slider/reset paths call this without one and must not
+      // forget them.
+      if (nextFramePoints && nextFramePoints.length) {
+        this.setFramePoints(nextFramePoints);
+        elevation = defaultElevation;
+      } else if (geometry) {
         this.setFrameGeometry(geometry);
         elevation = defaultElevation;
       }
       // Callers pass `fit` when the body changed. Resizing the same body must
       // NOT re-fit, otherwise the size slider would look like it does nothing.
-      if (fit) setDistance(this.fitDistance(), true);
-    },
-    fitDistance() {
-      const vFov = THREE.MathUtils.degToRad(camera.fov || 38);
-      const tanV = Math.max(0.05, Math.tan(vFov / 2));
-      const tanH = Math.max(0.05, tanV * Math.max(0.2, camera.aspect || 1));
-
-      const toCamera = new THREE.Vector3(0, Math.sin(elevation), Math.cos(elevation));
-      const right = new THREE.Vector3(1, 0, 0);
-      const up = new THREE.Vector3().crossVectors(toCamera, right).normalize();
-
-      const sample = new THREE.Vector3();
-      // Fallback: a sphere must stay inside the tighter of the two frustum
-      // angles. Without this the minimum distance was far too close.
-      let needed = radius / Math.max(0.1, Math.sin(vFov / 2));
-
-      if (framePoints && framePoints.length) {
-        for (let i = 0; i < framePoints.length; i += 1) {
-          sample.copy(framePoints[i]).multiplyScalar(modelScale).sub(target);
-          const depth = sample.dot(toCamera);
-          const lateralX = Math.abs(sample.dot(right));
-          const lateralY = Math.abs(sample.dot(up));
-          needed = Math.max(
-            needed,
-            depth + lateralX / tanH,
-            depth + lateralY / tanV
-          );
-        }
+      if (fit) {
+        autoFit = true;
+        pendingRefitOnSettle = false;
+        setDistance(computeFitDistance({ sweep: autoRotate }), true);
+      } else {
+        applyCameraDistance();
       }
-      return needed * FIT_MARGIN;
+    },
+    fitDistance(options) {
+      return computeFitDistance(options);
     },
     /**
      * Tell the framing that the model is now rendered at `factor`× its own
@@ -671,23 +876,21 @@ export function createStudioOrbitControls({
     setModelScale(factor) {
       if (!Number.isFinite(factor) || factor <= 0) return;
       modelScale = factor;
+      syncDistanceLimits();
+      applyCameraDistance();
     },
     /**
      * Give the framing the model's own vertices for a pixel-tight fit.
      * Pass every geometry that belongs to the body (e.g. body + handle) so the
      * frame covers the whole silhouette instead of clipping the attachment.
+     * Entries can be BufferGeometry (already in group space) or
+     * `{ geometry, matrix }` for transformed vertex sources.
      */
     measureElevationDeg: () => (elevation * 180) / Math.PI,
-    setFrameGeometry(...geometries) {
-      const points = [];
-      for (const geometry of geometries.flat()) {
-        const pos = geometry?.attributes?.position;
-        if (!pos) continue;
-        const stride = Math.max(1, Math.floor(pos.count / 1200));
-        for (let i = 0; i < pos.count; i += stride) {
-          points.push(new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i)));
-        }
-      }
+    setFramePoints(nextPoints) {
+      const points = nextPoints && nextPoints.length
+        ? nextPoints.map((p) => new THREE.Vector3(p.x, p.y, p.z))
+        : [];
       framePoints = points.length ? points : null;
       if (points.length) {
         let minY = Infinity;
@@ -703,6 +906,22 @@ export function createStudioOrbitControls({
         defaultElevation = VIEW_ELEVATION_FLAT + (VIEW_ELEVATION_TALL - VIEW_ELEVATION_FLAT) * t;
       }
     },
+    setFrameGeometry(...geometries) {
+      const points = [];
+      for (const raw of geometries.flat()) {
+        const geometry = raw && raw.isBufferGeometry ? raw : raw?.geometry;
+        const pos = geometry?.attributes?.position;
+        if (!pos) continue;
+        const matrix = raw && !raw.isBufferGeometry ? (raw.matrixWorld || raw.matrix || null) : null;
+        const stride = Math.max(1, Math.floor(pos.count / 1200));
+        for (let i = 0; i < pos.count; i += stride) {
+          const p = new THREE.Vector3(pos.getX(i), pos.getY(i), pos.getZ(i));
+          if (matrix) p.applyMatrix4(matrix);
+          points.push(p);
+        }
+      }
+      this.setFramePoints(points);
+    },
     /**
      * Dùng góc nâng camera ĐO TỪ ẢNH (vision trả `viewElevationDeg`) thay cho
      * hằng số đoán theo dáng. Nhờ vậy mô hình 3D nhìn đúng như ảnh 2D.
@@ -711,7 +930,9 @@ export function createStudioOrbitControls({
       if (!Number.isFinite(deg)) return;
       defaultElevation = clamp((deg * Math.PI) / 180, minPolar, maxPolar);
       elevation = defaultElevation;
-      setDistance(this.fitDistance(), true);
+      autoFit = true;
+      pendingRefitOnSettle = false;
+      setDistance(computeFitDistance({ sweep: autoRotate }), true);
     },
     stopInertia() {
       velocity = { x: 0, y: 0 };
@@ -1353,8 +1574,8 @@ export default function CeramicCanvas3D({
     // Frame the geometry that the other effect may already have built.
     controls.setModelScale(modelScaleRef.current);
     controls.setModelRadius(
-      baseRadiusRef.current * modelScaleRef.current,
-      baseCentreRef.current.clone().multiplyScalar(modelScaleRef.current),
+      baseRadiusRef.current,
+      baseCentreRef.current,
       { fit: true, geometry: baseGeometryRef.current }
     );
 
@@ -1604,8 +1825,14 @@ export default function CeramicCanvas3D({
           });
           ceramicMeshRef.current = targetMesh || model;
 
-          const groundedBox = new THREE.Box3().setFromObject(model);
-          const footprintRadius = Math.max(groundedBox.max.x - groundedBox.min.x, 0.8) * 0.5;
+          // Frame the FINAL normalized model: every mesh child transformed
+          // through the model's scale/position and its own local matrices, in
+          // the rotationGroup's coordinate space. The target is the real bbox
+          // centre of all those meshes (not the untransformed local geometry).
+          const collected = collectFramePoints(model, group);
+          const frame = boxAndSphereFromPoints(collected.points, collected.box);
+          const localBox = frame.box;
+          const footprintRadius = Math.max(localBox.max.x - localBox.min.x, 0.8) * 0.5;
           if (shadowMeshRef.current) {
             shadowMeshRef.current.position.y = -1.002;
             const s = Math.max(2.0, footprintRadius * 2.8);
@@ -1617,13 +1844,11 @@ export default function CeramicCanvas3D({
             contactMeshRef.current.scale.set(s, s, 1);
           }
 
-          const sphere = new THREE.Sphere();
-          groundedBox.getBoundingSphere(sphere);
-          baseRadiusRef.current = sphere.radius || 1.5;
-          baseCentreRef.current.copy(sphere.center);
-          controlsRef.current?.setModelRadius(baseRadiusRef.current, sphere.center, {
+          baseRadiusRef.current = frame.radius || 1.5;
+          baseCentreRef.current.copy(frame.centre);
+          controlsRef.current?.setModelRadius(baseRadiusRef.current, baseCentreRef.current, {
             fit: true,
-            geometry: ceramicMeshRef.current?.geometry,
+            framePoints: frame.points,
           });
 
           model.updateMatrixWorld(true);
@@ -1684,8 +1909,8 @@ export default function CeramicCanvas3D({
     if (rotationGroupRef.current) rotationGroupRef.current.scale.setScalar(modelScale);
     controlsRef.current?.setModelScale(modelScale);
     controlsRef.current?.setModelRadius(
-      baseRadiusRef.current * modelScale,
-      baseCentreRef.current.clone().multiplyScalar(modelScale)
+      baseRadiusRef.current,
+      baseCentreRef.current
     );
   }, [modelScale]);
 
