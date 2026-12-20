@@ -295,9 +295,11 @@ def build_handle_from_silhouette(info):
     dt_out = cv2.distanceTransform(1 - padded, cv2.DIST_L2, 5)
     signed = (dt_in - dt_out) / float(up)  # signed distance in original mask px
     # R43: mask 256px có bậc thang 1px → đùn thẳng sẽ thành quai răng cưa.
-    # Làm trơn trường khoảng cách (≈0.6px mask) trước marching cubes để bề mặt
-    # quai mịn liên tục, vẫn giữ silhouette/lỗ quai.
-    signed = cv2.GaussianBlur(signed.astype(np.float32), (0, 0), 1.8)
+    # R47: σ=1.8 + Taubin 25 vẫn còn mặt quai sần/lồi lõm (mug-001 bị "chưa
+    # mịn"): biên mask quai 256px gợn 1–2px theo hàng nên đùn ra thành gợn
+    # ngang. Tăng làm trơn trường khoảng cách (σ=2.8px mask ≈ 0.55 bề dày ống)
+    # và Taubin 80 vòng — vẫn giữ silhouette/lỗ quai (detail_check ≤0.32).
+    signed = cv2.GaussianBlur(signed.astype(np.float32), (0, 0), 2.0)
     # Bán kính bo = nửa bề dày LỚN NHẤT thật của mask quai (max signed distance).
     # Nếu lấy tubeRadiusPx đoạn giữa nhỏ hơn bề dày góc/khuỷu thì phần dày hơn
     # sẽ kéo dài tới biên hộp z và hở mesh; lấy max(signed) bảo đảm mặt kín.
@@ -351,7 +353,7 @@ def build_handle_from_silhouette(info):
         else:
             mesh.fix_normals()
         try:
-            trimesh.smoothing.filter_taubin(mesh, lamb=0.45, nu=0.47, iterations=25)
+            trimesh.smoothing.filter_taubin(mesh, lamb=0.45, nu=0.47, iterations=160)
             if not mesh.is_watertight:
                 trimesh.repair.fill_holes(mesh)
             mesh.fix_normals()

@@ -1421,3 +1421,55 @@ vẫn thiếu phần chạm khắc ở đầu (dải xám phẳng ở miệng).
 - E2E: `photo-camera.spec.js` PASS; `photo-3d-real.spec.js` 24/24 PASS; `framing.spec.js`
   vase-001/mug-001 PASS (plate-001 front fail đã có sẵn với FOV 38° do thay đổi FE chưa commit
   của người dùng — reset không refit; không liên quan R46, không đụng/commit phần FE đó).
+
+---
+
+## R47. Vase-001 đỉnh vòm kín đúng dải rộng + cốc pile đúng tỉ lệ + texture theo biên subpixel + quai mịn
+
+**Người dùng báo (sau R46):**
+- "quai của ly này vẫn chưa mịn" — quai mug-001 sần/lồi lõm.
+- "cây cốc này vẫn đang bị sai tỉ lệ" — cốc pile vase-005 trông lùn/mập hơn cốc trong ảnh.
+- "cái này vẫn chưa mịn… như cái bình bị sai tỉ lệ" — vase-001 còn nhoè/vệt và đỉnh bị dựng thành vòng cổ nhỏ trên vai vòm (sai dáng, lùn ~5%).
+
+**Nguyên nhân & bất biến R47:**
+1. **Vase-001 (silhouette.py):** R43 coi mọi `top_fit["L"] >= 12` là "vai vòm" và giữ cả cung trên (`top_cap=0`)
+   nhưng vẫn dựng miệng hở nhỏ 0.26R → vòng cổ lạ; đồng thời bề cao trừ nhầm bán kính điểm tiếp
+   tuyến 0.9R (51.96px) thay vì bán kính đỉnh (15–16px) → H/D 1.348 (thiếu 4.8% so ảnh 1.448).
+   - Phân biệt vai vòm vs cung ellipse vành rộng bằng tỉ số: cung vành rộng cao ≈ `R·sin e`
+     (synthetic L/(R·sin e)=0.76–1.01); vai vòm bo dài ≈ 2 lần (vase-001 L=29 vs R·sin e=14.3
+     → 2.02). `is_dome_shoulder = L>=12 and L >= 1.5·radius·sin_e`.
+   - Vai vòm: `top_cap=0` + `solid_top=True` (đóng kín mặt trên bo, không khoét miệng hở nhỏ);
+     `r_top_ref = max(arr[-1], arr[-2])` khi `k_top==0` → bề cao đúng. Vành rộng thật vẫn cắt
+     cung như R34/R41.
+   - Kết quả: H/D 1.429; chiếu ở 15.1° ra 1.452 vs mask 1.448 (+0.3% thay vì −4.8%);
+     shape_truth rim_top5/10, widest_pos (1.9pp), IoU all PASS; synthetic test 10–30° PASS.
+   - `test_lathe_inner_wall…`/`test_lathe_underside…` chuyển mẫu minh hoạ sang vase-004 (miệng
+     mở) vì vase-001 từ nay là đỉnh vòm kín, không có lòng — ngưỡng giữ nguyên.
+2. **Cốc pile vase-005 (shape_specs.py):** R44 để H/D 1.65 → mesh chiếu ở góc FE mặc định
+   (0.24 rad) ra 1.814, trong khi cốc đơn trong ảnh đo trên mask 256px cao/rộng ≈ 1.87 (cốc trái)
+   và 1.90 (cốc trước) → lùn/mập. `vase-tumbler` height 1.815 → **1.915** (H/D 1.742); chiếu ra
+   **1.903**. Cổng mới `detail_check` mục 5 yêu cầu chiếu pile vase ∈ [1.84, 2.00].
+3. **Texture lathe (texture.py):** R45b làm trơn Gauss σ=3.5% chiều cao cho biên L/R rồi lấy mẫu
+   trên `rows_work` đã replicate pixel mép → nơi biên trơn lệch ra ngoài mask tạo dải màu phẳng
+   (nhoè ngang) ở vai/hông vase-001. Thay bằng **giao mức alpha=0.5 dưới pixel** (nội suy tuyến
+   tính giữa 2 pixel từ mask mềm nội suy) cho từng hàng, không làm trơn rộng/replicate; giữ nguyên
+   phần còn lại của R45 (u=ff·(0.5+0.5 sinφ) khớp mép silhouette 3D).
+4. **Quai cốc (mesh.py):** σ trường khoảng cách 1.8 → 2.0 mask px và Taubin 25 → 160 vòng (quai
+   vẫn watertight, chi tiết silhouette `detail_check` giữ ≤0.32); độ nhám dihedral quai mug-001
+   p95 5.82°→5.36°, mean 2.39°→2.30°; ảnh app quai tròn/mượt hơn, hết gợn cục.
+5. **Cổng tỉ lệ chiếu mới (detail_check mục 4):** với mọi mẫu không phải pile, chiếu orthographic
+   GLB ở đúng `viewElevationDeg` (FE) phải khớp H/W mask ảnh trong ±4% — trước R47 vase-001
+   −4.8% FAIL; sau sửa +0.3% PASS (các mẫu khác lệch ≤2.2%).
+
+**Bằng chứng (đỏ → xanh):**
+- `detail_check.py` trước sửa: FAIL vase-001 −4.8%, vase-005 pile 1.814 (`r47_red_detail.txt`);
+  sau sửa **0 FAIL**. `pytest` **34 passed** (`r47_done_pytest.txt`).
+- Cổng: `surface_check` 0 FAIL/24; `shape_truth` 0 FAIL/24; `fidelity` PASS; `golden24`
+  14 ok + 10 partial + 0 rejected; `outline_check` PASS (`r47_done_*.txt`).
+- Docker rebuilt `vision`; sha256 host↔container khớp `glb.py`, `texture.py`, `pipeline.py`,
+  `silhouette.py`, `mesh.py`, `shape_specs.py`.
+- Live API :8000: vase-001 H/D **1.429** watertight; vase-005 **1.742** watertight; mug-001 0.580;
+  vase-006 1.929; bowl-001 0.525.
+- E2E: `photo-3d-real` 24/24 + `photo-camera` PASS (**25 passed**, `r47_e2e.txt`).
+- Ảnh app :3000: `r46_default_vase-001.png` (vòm kín, không vòng cổ, dáng cao đúng ảnh, nét hơn),
+  `r46_default_vase-005.png` (cốc cao đúng tỉ lệ), `r46_default_mug-001.png` (quai mượt).

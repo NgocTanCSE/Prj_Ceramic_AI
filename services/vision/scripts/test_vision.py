@@ -545,7 +545,7 @@ def _geometry_radial_inward(mesh):
 def test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe():
     """Lòng bình lathe-decal phải là một màu phẳng lấy từ ảnh/men, không phải dải
     màu ngoài (u hằng, v quét qua nhiều hàng ảnh) tạo các vòng vàng/xanh trong lòng."""
-    product_id = "vase-001"
+    product_id = "vase-004"
     result, mesh, texture = _process_lathe_glb(product_id)
     inner_wall, _ = _geometry_radial_inward(mesh)
     assert int(inner_wall.sum()) >= 100, (
@@ -576,8 +576,9 @@ def test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe():
 def test_lathe_underside_is_not_classified_as_inner():
     """Đáy lõm phía dưới (normal hướng kính vào nhưng y hướng xuống) không được
     dùng chung vùng UV swatch lòng trong; lỗi hiện tại xếp 384 đỉnh underside là
-    inner nên u/v rơi đúng vùng lòng và tạo mặt mixed kéo giãn UV."""
-    product_id = "vase-001"
+    inner nên u/v rơi đúng vùng lòng và tạo mặt mixed kéo giãn UV.
+    Dùng vase-004 (miệng mở); vase-001 từ R47 là đỉnh vòm bo kín (không lòng)."""
+    product_id = "vase-004"
     _result, mesh, _texture = _process_lathe_glb(product_id)
     normals = np.asarray(mesh.vertex_normals, dtype=np.float64)
     inner_wall, underside = _geometry_radial_inward(mesh)
@@ -816,3 +817,59 @@ def test_foot_outer_slope_not_inner_swatch():
         f"{product_id}: {in_swatch * 100:.1f}% đỉnh mặt ngoài đế (n={int(foot.sum())}) "
         "bị gán swatch lòng/miệng thay vì texture mặt ngoài"
     )
+
+
+def test_vase001_projected_aspect_matches_photo():
+    """R47: mesh chiếu ở góc nâng FE (gần trực giao) phải khớp silhouette ảnh.
+    Trước R47 đỉnh vai vòm bị trừ nhầm bán kính cung ellipse (51.96px thay vì
+    bán kính miệng 15.2px) → vase-001 chiếu ra 1.379 trong khi ảnh 1.448 (-4.8%),
+    bình bị lùn/mập. Ngưỡng ±4%."""
+    raw = open(os.path.join(SAMPLES, "pottery-vase-001.png"), "rb").read()
+    res = main._process(
+        raw, "pottery-vase-001",
+        options=main.Options(wantGlb=True, wantMask=True, wantProfile=True, autoIsolate=True),
+    )
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    er = math.radians(float(res.get("viewElevationDeg") or 0.0))
+    proj = float(np.ptp(v[:, 1] * math.cos(er) - v[:, 2] * math.sin(er))) / float(np.ptp(v[:, 0]))
+    mask = np.asarray(
+        Image.open(io.BytesIO(base64.b64decode(res["maskPng"].split(",", 1)[1]))).convert("L")
+    ) > 128
+    ys, xs = np.nonzero(mask)
+    src = float(ys.max() - ys.min() + 1) / float(xs.max() - xs.min() + 1)
+    err = abs(proj - src) / src
+    assert err <= 0.04, (
+        f"vase-001: tỉ lệ chiếu {proj:.3f} lệch ảnh {src:.3f} ({err * 100:.1f}% > 4%)"
+    )
+
+
+def test_pile_vase_reference_aspect_matches_single_cup():
+    """R47: cốc mẫu pile (vase-005) chiếu ở góc mặc định FE phải khớp tỉ lệ cốc
+    đơn trong ảnh (cốc trái 1.87, cốc trước 1.90). Trước R47 H/D 1.65 → chiếu
+    1.814 (lùn/mập). Dải chấp nhận [1.84, 2.00]."""
+    raw = open(os.path.join(SAMPLES, "pottery-vase-005.png"), "rb").read()
+    res = main._process(
+        raw, "pottery-vase-005",
+        options=main.Options(wantGlb=True, wantMask=True, wantProfile=True, autoIsolate=True),
+    )
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    ext = mesh.bounds[1] - mesh.bounds[0]
+    aspect = float(ext[1]) / max(1e-9, float(max(ext[0], ext[2])))
+    t = min(1.0, max(0.0, aspect / 1.2))
+    elev = 0.62 + (0.24 - 0.62) * t
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    proj = float(np.ptp(v[:, 1] * math.cos(elev) - v[:, 2] * math.sin(elev))) / float(
+        np.ptp(v[:, 0])
+    )
+    assert 1.84 <= proj <= 2.00, (
+        f"vase-005 pile: chiếu ở góc FE ra {proj:.3f} (H/D {aspect:.3f}) "
+        "ngoài dải cốc ảnh [1.84, 2.00]"
+    )
+

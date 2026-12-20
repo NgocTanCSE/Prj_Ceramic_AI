@@ -47,6 +47,8 @@ PILE_ASPECT_BAND = {
 PILE_REGION_ASPECT_MAX_ERR = 0.05
 TOP_CLIFF_MAX = 0.10
 HANDLE_PROFILE_MAX_DIFF = 0.32
+ASPECT_MATCH_MAX = 0.04
+PILE_VASE_PROJ_BAND = (1.84, 2.00)
 MUG_SAMPLES = ("mug-001", "mug-003", "mug-004", "mug-005", "mug-006")
 
 
@@ -245,6 +247,79 @@ def main_entry():
             failures.append(
                 f"{name}: hình quai sai silhouette ảnh — maxDiff={diff:.3f} > "
                 f"{HANDLE_PROFILE_MAX_DIFF:.2f}"
+            )
+
+    # 4) Tỉ lệ CHIẾU của mesh (góc nâng FE, gần trực giao) khớp silhouette ảnh
+    # nguồn. Cổng R43/R44 chỉ so sau khi chuẩn hoá bbox nên bỏ lọt bình bị kéo
+    # thấp: vase-001 trước R47 chiếu ra 1.379 trong khi mask ảnh 1.448 (-4.8%).
+    for cat in ("plate", "bowl", "mug", "vase"):
+        for i in range(1, 7):
+            name = f"{cat}-{i:03d}"
+            raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
+            res = main._process(
+                raw, f"pottery-{name}",
+                options=main.Options(wantGlb=True, wantMask=True, wantProfile=True,
+                                     autoIsolate=True),
+            )
+            if not res.get("glbBase64"):
+                continue
+            if bool((res.get("metrics") or {}).get("fromPile")):
+                continue
+            mesh = _mesh(res)
+            v = np.asarray(mesh.vertices, dtype=np.float64)
+            elev = res.get("viewElevationDeg")
+            if elev is None:
+                ext = mesh.bounds[1] - mesh.bounds[0]
+                aspect0 = float(ext[1]) / max(1e-9, float(max(ext[0], ext[2])))
+                elev = math.degrees(_fe_default_elev(aspect0))
+            er = math.radians(float(elev))
+            width = float(np.ptp(v[:, 0]))
+            if width <= 1e-9:
+                continue
+            proj = float(np.ptp(v[:, 1] * math.cos(er) - v[:, 2] * math.sin(er))) / width
+            mask = _mask(res)
+            ys, xs = np.nonzero(mask)
+            src = float(ys.max() - ys.min() + 1) / float(xs.max() - xs.min() + 1)
+            err = (proj - src) / src
+            ok = abs(err) <= ASPECT_MATCH_MAX
+            print(
+                f"{name:9s} projected H/W={proj:.3f} vs photo={src:.3f} "
+                f"err={err * 100:+.1f}% (±{ASPECT_MATCH_MAX * 100:.0f}%) -> {'PASS' if ok else 'FAIL'}"
+            )
+            if not ok:
+                failures.append(
+                    f"{name}: tỉ lệ mesh chiếu {proj:.3f} lệch ảnh {src:.3f} ({err * 100:+.1f}%)"
+                )
+
+    # 5) Pile vase: cốc mẫu chiếu ở góc mặc định FE phải khớp tỉ lệ cốc đơn trong
+    # ảnh (cốc trái 1.87, cốc trước 1.90 — đo trên mask 256px). Trước R47 H/D
+    # 1.65 cho chiếu 1.814 → cốc lùn/mập hơn ảnh.
+    for name in PILE_SAMPLES:
+        raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
+        res = main._process(
+            raw, f"pottery-{name}",
+            options=main.Options(wantGlb=True, wantMask=True, wantProfile=True,
+                                 autoIsolate=True),
+        )
+        if res.get("modelType") != "vase":
+            continue
+        mesh = _mesh(res)
+        ext = mesh.bounds[1] - mesh.bounds[0]
+        aspect = float(ext[1]) / max(1e-9, float(max(ext[0], ext[2])))
+        er = _fe_default_elev(aspect)
+        v = np.asarray(mesh.vertices, dtype=np.float64)
+        proj = float(np.ptp(v[:, 1] * math.cos(er) - v[:, 2] * math.sin(er))) / max(
+            1e-9, float(np.ptp(v[:, 0]))
+        )
+        lo, hi = PILE_VASE_PROJ_BAND
+        ok = lo <= proj <= hi
+        print(
+            f"{name:9s} pile vase projected H/W={proj:.3f} "
+            f"band=[{lo:.2f},{hi:.2f}] -> {'PASS' if ok else 'FAIL'}"
+        )
+        if not ok:
+            failures.append(
+                f"{name}: pile vase chiếu ra {proj:.3f} ngoài dải cốc ảnh [{lo:.2f},{hi:.2f}]"
             )
 
     print("\n" + "=" * 96)

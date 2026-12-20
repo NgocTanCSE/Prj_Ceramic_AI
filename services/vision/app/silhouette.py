@@ -1310,6 +1310,14 @@ def _trim_ellipse_caps(curve, sin_e, model_type="vase", trim_top=True,
         k_bot = int(round(k_bot_full * bot_scale))
     k_top = max(0, min(limit, k_top))
     k_bot = max(0, min(limit, k_bot))
+    if k_top == 0:
+        # R47: không cắt cung trên (vai vòm bo dài, vd vase-001) thì đỉnh
+        # silhouette là bề mặt vòm thật, không phải cung ellipse của vành rộng
+        # bị bỏ; bán kính vành cho công thức bề cao là bán kính đỉnh curve
+        # (0.26R), không phải bán kính tại điểm tiếp tuyến 0.9R — trước R47
+        # trừ nhầm 0.9% chiều cao → vase-001 bị lùn/mập 4.8%. Lấy hàng đỉnh
+        # rộng hơn trong 2 hàng cuối để không quá nhạy với 1 hàng mask/AA.
+        r_top_ref = max(float(arr[-1]), float(arr[-2]))
     if n - k_top - k_bot < 8:
         return arr.copy(), 0, 0, r_top_ref, r_bot_ref
     return arr[k_bot:n - k_top].copy(), k_top, k_bot, r_top_ref, r_bot_ref
@@ -1378,10 +1386,17 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     if model_type == "vase" and not has_lid:
         top_fit = _fit_foot_local(np.ascontiguousarray(mask[::-1]))
         if top_fit is not None:
-            if top_fit["L"] >= 12:
-                # R43: giữ nguyên cung vai/đỉnh (k_top=0). Cắt 3 hàng (R34/R41)
-                # biến vai vòm thành nắp phẳng bị cắt ngang (vase-001: bước
-                # nhảy bán kính 0.204R ở hàng cuối, render có gờ ngang rõ).
+            # R47: phân biệt VAI VÒM BO dài với CUNG ELLIPSE CỦA VÀNH RỘNG:
+            # cung ellipse của vành bán kính R cao ≈ R·sin e hàng; vai vòm bo
+            # (vase-001) cao gấp ~2 lần (L=29 vs R·sin e=14.3) và miệng nhỏ
+            # hẳn. Trước đây L>=12 bắt nhầm vase-001 là vai vòm nhưng vẫn hở
+            # miệng nhỏ (0.26R) tạo vòng cổ lạ; còn vành rộng thật (synthetic
+            # L≈R·sin e) lại bị giữ cung → sai H/D ở e cao.
+            is_dome_shoulder = (
+                top_fit["L"] >= 12
+                and top_fit["L"] >= 1.5 * float(top_fit["radius"]) * float(sin_est)
+            )
+            if is_dome_shoulder:
                 top_cap = 0
             elif top_fit["radius"] >= C.VASE_WIDE_RIM_FRAC * top_fit["maxR"]:
                 # Miệng loe rộng (bán kính cung trên ≈ maxR): cắt đủ cung +2
@@ -1540,7 +1555,9 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         "foot_radius": foot_pass_px * scene_scale * fit_scale,
         "outer_samples": num_samples,
         "rim_segments": 8,
-        "solid_top": has_lid,
+        # R47: đỉnh giữ nguyên dạng vòm bo (top_cap=0, vase-001) là mặt trên
+        # liền bo kín — không khoét miệng hở nhỏ 0.26R tạo vòng cổ lạ như R43.
+        "solid_top": bool(has_lid or top_cap == 0),
     })
 
     bottom_y = -height_units / 2.0
