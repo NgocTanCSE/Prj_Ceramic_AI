@@ -107,6 +107,12 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
         # 0.98) có normal.y 0.7–0.96 nhưng hướng kính ra ngoài mạnh → phải giữ
         # texture mặt ngoài, nếu không sẽ bị cắt thành dải swatch phẳng ngang.
         (normals[:, 1] > 0.55) & (t > 0.85) & (inward <= 0.15)
+    ) | (
+        # R48: vành/mặt trên cùng (đỉnh vòm kín, vd vase-001 solid_top): đỉnh
+        # nón cực nhỏ bị UV lathe dồn về một điểm nên hoa văn xoắn tít; cho
+        # vành trên cùng + mặt đỉnh dùng swatch men phẳng (cùng màu lòng/men
+        # thật) để đỉnh mịn như ảnh.
+        (t > 0.985) & (normals[:, 1] > 0.15)
     )
 
     if vband is not None:
@@ -206,10 +212,28 @@ def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=Fals
         handle_mask = _handle_vertex_mask(mesh)
         if handle_mask.any():
             uv = np.asarray(uv, dtype=np.float64).copy()
-            # Một màu men phẳng cho cả quai (cột sát biên trái = men nền, giữa
-            # chiều cao) để không kéo hoa văn/vệt từ thân sang.
-            uv[handle_mask, 0] = 0.005
-            uv[handle_mask, 1] = 0.5
+            # R48: quai lấy men từ dải sát biên trái texture (cột men nền, không
+            # có hoa văn in) nhưng trải theo chiều cao + bề dày để giữ hạt men/
+            # sắc độ như thân thay vì một texel phẳng như nhựa. Giữ u < 0.02 để
+            # không lọt vào vùng cổng đo hoa văn thân (u>0.02).
+            hv = np.asarray(mesh.vertices, dtype=np.float64)[handle_mask]
+            all_v = np.asarray(mesh.vertices, dtype=np.float64)
+            yspan_h = max(1e-9, float(np.ptp(all_v[:, 1])))
+            th = np.clip((hv[:, 1] - float(all_v[:, 1].min())) / yspan_h, 0.0, 1.0)
+            if vband is not None:
+                fv = min(0.98, max(0.0, float(vband[0])))
+                rv = min(1.0, max(fv + 0.02, float(vband[1])))
+                vh = fv + (rv - fv) * th
+            else:
+                vh = 1.0 - th
+            rad_h = np.hypot(hv[:, 0], hv[:, 2])
+            rmin_h = float(rad_h.min())
+            rspan_h = max(1e-9, float(rad_h.max() - rmin_h))
+            fh = np.clip((rad_h - rmin_h) / rspan_h, 0.0, 1.0)
+            # R48b: lấy vùng men có hạt ở dải trái texture (u 0.03–0.16, tránh
+            # viền vàng đỉnh v>.85 và đáy v<.15) — quai có hạt men như thân.
+            uv[handle_mask, 0] = 0.03 + 0.13 * fh
+            uv[handle_mask, 1] = np.clip(0.22 + 0.56 * th, 0.03, 0.97)
     else:
         uv = _front_uv(mesh)
     material = trimesh.visual.material.PBRMaterial(

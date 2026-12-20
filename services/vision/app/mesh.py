@@ -265,6 +265,318 @@ def _build_handle_path_sweep(handle, path, height_units):
     return _sweep_tube(centres, tube_r, 24)
 
 
+def _smooth_1d(arr, sigma):
+    if sigma <= 1e-6 or len(arr) < 3:
+        return arr.copy()
+    rad = max(1, int(math.ceil(sigma * 2.5)))
+    k = np.exp(-0.5 * (np.arange(-rad, rad + 1) / sigma) ** 2)
+    k /= k.sum()
+    return np.convolve(np.pad(arr, rad, mode="edge"), k, mode="valid")
+
+
+def _handle_tube_from_mask(crop, info):
+    """R48: ống quai tròn trơn dựng từ TRỤC GIỮA (skeleton) + bề dày (DT) của
+    silhouette quai, thay cho marching-cubes đùn mask (bề mặt còn sần/gợn theo
+    biên mask 256px). Trục giữa và bán kính được làm trơn theo chiều dài cung,
+    tiết diện tròn đều; đầu ống kéo lún vào thân nên không lộ mặt cắt."""
+    try:
+        import cv2
+        from skimage.morphology import skeletonize
+    except Exception:
+        return None
+    mask_u8 = (np.asarray(crop) > 0).astype(np.uint8)
+    if mask_u8.ndim != 2 or int(mask_u8.sum()) < 16:
+        return None
+    up = 4
+    small = mask_u8.astype(np.float32)
+    big = cv2.resize(small, (mask_u8.shape[1] * up, mask_u8.shape[0] * up),
+                     interpolation=cv2.INTER_CUBIC)
+    big = cv2.GaussianBlur(big, (0, 0), 1.0 * up)
+    binary = big > 0.5
+    if int(binary.sum()) < 16:
+        return None
+    dt = cv2.distanceTransform(binary.astype(np.uint8), cv2.DIST_L2, 5) / float(up)
+    skel = skeletonize(binary)
+    ys, xs = np.nonzero(skel)
+    if xs.size < 6:
+        return None
+    # R48: bỏ nhánh/gai mảnh (vệt mép thân còn sót trong mask quai, vd mug-005)
+    # trước khi tìm đường trục: chỉ giữ skeleton có bán kính DT ≥ 0.5 trung vị.
+    rv = dt[ys, xs]
+    thr = max(1.2, 0.5 * float(np.median(rv)))
+    keep = rv >= thr
+    ys = ys[keep]
+    xs = xs[keep]
+    if xs.size < 6:
+        return None
+    all_pts = {(int(x), int(y)) for x, y in zip(xs, ys)}
+    # chọn component skeleton lớn nhất (quai chính)
+    seen_comp = set()
+    best_comp = []
+    for p0 in all_pts:
+        if p0 in seen_comp:
+            continue
+        stack = [p0]
+        seen_comp.add(p0)
+        comp = []
+        while stack:
+            p = stack.pop()
+            comp.append(p)
+            for dx in (-1, 0, 1):
+                for dy in (-1, 0, 1):
+                    if dx == 0 and dy == 0:
+                        continue
+                    q = (p[0] + dx, p[1] + dy)
+                    if q in all_pts and q not in seen_comp:
+                        seen_comp.add(q)
+                        stack.append(q)
+        if len(comp) > len(best_comp):
+            best_comp = comp
+    if len(best_comp) < 6:
+        return None
+    # --- tìm đường trục dài nhất trên đồ thị 8-láng-giềng của skeleton ---
+    pts = set(best_comp)
+    def neighbors(p):
+        x, y = p
+        out = []
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                if dx == 0 and dy == 0:
+                    continue
+                q = (x + dx, y + dy)
+                if q in pts:
+                    out.append(q)
+        return out
+    def bfs(start):
+        from collections import deque
+        prev = {start: None}
+        dist = {start: 0.0}
+        dq = deque([start])
+        far = start
+        while dq:
+            p = dq.popleft()
+            if dist[p] > dist[far]:
+                far = p
+            for q in neighbors(p):
+                if q in dist:
+                    continue
+                step = 1.41421356 if (q[0] != p[0] and q[1] != p[1]) else 1.0
+                dist[q] = dist[p] + step
+                prev[q] = p
+                dq.append(q)
+        return far, prev
+    start = next(iter(pts))
+    a, _ = bfs(start)
+    b, prev = bfs(a)
+    path_px = []
+    cur = b
+    seen = set()
+    while cur is not None and cur not in seen:
+        seen.add(cur)
+        path_px.append(cur)
+        cur = prev.get(cur)
+    if len(path_px) < 6:
+        return None
+    path_px.reverse()
+    # --- toạ độ mask gốc + bán kính DT ---
+    px = np.array([p[0] / float(up) for p in path_px], dtype=np.float64)
+    py = np.array([p[1] / float(up) for p in path_px], dtype=np.float64)
+    rr = np.array([dt[int(round(p[1])), int(round(p[0]))] for p in path_px], dtype=np.float64)
+    rr = np.maximum(rr, 0.6)
+    # --- làm trơn trục + bán kính theo chiều dài cung (đơn vị mask px) ---
+    seg = np.hypot(np.diff(px), np.diff(py))
+    s = np.concatenate([[0.0], np.cumsum(seg)])
+    total = float(s[-1])
+    if total <= 1e-3:
+        return None
+    n_st = max(36, min(120, int(round(total * 3.0))))
+    su = np.linspace(0.0, total, n_st)
+    px = np.interp(su, s, px)
+    py = np.interp(su, s, py)
+    rr = np.interp(su, s, rr)
+    step_px = total / max(1, n_st - 1)
+    sig_path = 2.0 / max(1e-6, step_px)   # ≈2.0px mask dọc trục
+    sig_r = 1.8 / max(1e-6, step_px)
+    px = _smooth_1d(px, sig_path)
+    py = _smooth_1d(py, sig_path)
+    rr = np.maximum(0.5, _smooth_1d(rr, sig_r))
+    # --- kéo hai đầu lún vào thân (theo hướng về trục) để che mặt cắt ---
+    outward = 1.0 if float(info.get("outward", 1.0)) >= 0 else -1.0
+    def extend_end(px_arr, py_arr, rr_arr, at_start):
+        # R48b: nối đầu ống vào thân bằng cung Bezier tiếp tuyến liên tục với
+        # trục quai (không bẻ góc vuông như R48a — gây vết gấp ở khớp trên),
+        # đầu trong thân nằm ngang theo phương bán kính và lún sâu r+4px.
+        inw = np.array([-outward, 0.0])
+        if at_start:
+            B = np.array([px_arr[0], py_arr[0]])
+            tf = np.array([px_arr[min(4, len(px_arr) - 1)] - px_arr[0],
+                           py_arr[min(4, len(py_arr) - 1)] - py_arr[0]])
+            r_end = float(rr_arr[0])
+            rest_x, rest_y, rest_r = px_arr, py_arr, rr_arr
+        else:
+            B = np.array([px_arr[-1], py_arr[-1]])
+            tf = np.array([px_arr[-1] - px_arr[max(0, len(px_arr) - 5)],
+                           py_arr[-1] - py_arr[max(0, len(py_arr) - 5)]])
+            r_end = float(rr_arr[-1])
+            rest_x, rest_y, rest_r = px_arr, py_arr, rr_arr
+        tn = float(np.linalg.norm(tf))
+        if tn < 1e-6:
+            tf = np.array([outward, 0.0])
+        else:
+            tf = tf / tn
+        # R48c: bán kính đoạn chôn trong thân lấy ≥0.85 trung vị ống (đầu
+        # skeleton ở vùng mảnh sát thân bị nhỏ → ống thắt cổ & hở khớp); kéo
+        # sâu thêm 8px để nắp ống nằm hẳn trong thân, không lộ vết cắt.
+        r_tail = max(r_end, 0.85 * float(np.median(rr_arr)))
+        ext_len = r_tail + 8.0
+        n_ext = max(4, int(round(ext_len / max(1e-6, step_px))))
+        A = B + inw * ext_len
+        if at_start:
+            # A -> B, tiếp tuyến tại B = tf (hướng đi tiếp vào vòng quai)
+            P0, P3 = A, B
+            P1 = A - inw * (0.45 * ext_len)
+            P2 = B - tf * (0.55 * ext_len)
+            ss = np.linspace(0.0, 1.0, n_ext + 1)[:-1]  # bỏ B (đã có)
+            rev = True
+        else:
+            # B -> A, tiếp tuyến tại B = tf, tại A = inw (chui ngang vào thân)
+            P0, P3 = B, A
+            P1 = B + tf * (0.55 * ext_len)
+            P2 = A - inw * (0.45 * ext_len)
+            ss = np.linspace(0.0, 1.0, n_ext + 1)[1:]   # bỏ B (đã có)
+            rev = False
+        if rev:
+            ss = ss[::-1]
+        ex = ((1-ss)**3)*P0[0] + 3*((1-ss)**2)*ss*P1[0] + 3*(1-ss)*(ss**2)*P2[0] + (ss**3)*P3[0]
+        ey = ((1-ss)**3)*P0[1] + 3*((1-ss)**2)*ss*P1[1] + 3*(1-ss)*(ss**2)*P2[1] + (ss**3)*P3[1]
+        er = np.full_like(ss, r_tail)
+        if at_start:
+            return (np.concatenate([ex, rest_x]),
+                    np.concatenate([ey, rest_y]),
+                    np.concatenate([er, rest_r]))
+        return (np.concatenate([rest_x, ex]),
+                np.concatenate([rest_y, ey]),
+                np.concatenate([rest_r, er]))
+    # R48: kiểm tra ống trục-giữa tái tạo đúng silhouette mask trước khi kéo
+    # đầu vào thân (IoU + sai lệch biên ngoài theo hàng). Lệch nhiều (mask có
+    # móc/dị dạng như mug-005) → trả None để rơi về marching-cubes R43.
+    recon = np.zeros((mask_u8.shape[0] * up, mask_u8.shape[1] * up), dtype=np.uint8)
+    for _i in range(len(px)):
+        cv2.circle(recon, (int(round(px[_i] * up)), int(round(py[_i] * up))),
+                   max(1, int(round(rr[_i] * up))), 1, thickness=-1)
+    recon_b = recon.astype(bool)
+    inter = int((recon_b & binary).sum())
+    union = int((recon_b | binary).sum())
+    iou = float(inter) / max(1, union)
+    out_s = 1.0 if float(info.get("outward", 1.0)) >= 0 else -1.0
+    pm = []
+    pr = []
+    for rrow in range(binary.shape[0]):
+        cm = np.nonzero(binary[rrow])[0]
+        cr = np.nonzero(recon_b[rrow])[0]
+        if cm.size == 0:
+            pm.append(np.nan)
+        else:
+            pm.append(float(cm.max()) if out_s > 0 else float(cm.min()))
+        if cr.size == 0:
+            pr.append(np.nan)
+        else:
+            pr.append(float(cr.max()) if out_s > 0 else float(cr.min()))
+    pm = np.asarray(pm, dtype=np.float64)
+    pr = np.asarray(pr, dtype=np.float64)
+    valid = ~np.isnan(pm) & ~np.isnan(pr)
+    prof_err = 9.9
+    if valid.any():
+        extent_px = max(1.0, float(np.max(pm[valid]) - np.min(pm[valid])))
+        prof_err = float(np.max(np.abs(pm[valid] - pr[valid]))) / extent_px
+    if iou < 0.80 or prof_err > 0.22:
+        return None
+    _handle_tube_from_mask.last_metrics = (round(iou, 3), round(prof_err, 3))
+    px, py, rr = extend_end(px, py, rr, True)
+    px, py, rr = extend_end(px, py, rr, False)
+    # R48c: resample đều + làm trơn nhẹ TOÀN bộ trục (kể cả đoạn nối) để bán
+    # kính/tiếp tuyến biến đổi liên tục tại khớp quai–thân, không tạo nếp gấp.
+    seg2 = np.hypot(np.diff(px), np.diff(py))
+    s2 = np.concatenate([[0.0], np.cumsum(seg2)])
+    tot2 = float(s2[-1])
+    if tot2 > 1e-3:
+        n2 = max(48, min(280, int(round(tot2 * 3.0))))
+        su2 = np.linspace(0.0, tot2, n2)
+        px = np.interp(su2, s2, px)
+        py = np.interp(su2, s2, py)
+        rr = np.interp(su2, s2, rr)
+        step2 = tot2 / max(1, n2 - 1)
+        px = _smooth_1d(px, 1.0 / max(1e-6, step2))
+        py = _smooth_1d(py, 1.0 / max(1e-6, step2))
+        rr = np.maximum(0.5, _smooth_1d(rr, 1.0 / max(1e-6, step2)))
+    # --- dựng ống tròn trong toạ độ mask-pixel rồi map sang world ---
+    n = len(px)
+    tangent = np.stack([np.gradient(px), np.gradient(py)], axis=1)
+    tn = np.linalg.norm(tangent, axis=1, keepdims=True)
+    tangent = tangent / np.maximum(tn, 1e-9)
+    normal = np.stack([-tangent[:, 1], tangent[:, 0]], axis=1)
+    ring = 40
+    ang = np.linspace(0.0, 2.0 * math.pi, ring, endpoint=False)
+    x_mask0 = float(info["x0"])
+    y_mask0 = float(info["y0"])
+    outward_f = float(info["outward"])
+    axis = float(info["axis"])
+    scale = float(info["scale"])
+    row_start = float(info["rowStart"])
+    cut_bot = float(info["cutBot"])
+    curve_len = max(1.0, float(info["curveLen"]) - 1.0)
+    height_units = float(info["heightUnits"])
+    bottom = float(info["bottom"])
+    elev_rad = float(info.get("elevationRad") or 0.0)
+    tan_e = math.tan(elev_rad)
+    verts = np.empty((n * ring, 3), dtype=np.float64)
+    for i in range(n):
+        for j in range(ring):
+            off_n = rr[i] * math.cos(float(ang[j]))
+            depth_px = rr[i] * math.sin(float(ang[j]))
+            xm = px[i] + off_n * normal[i, 0]
+            ym = py[i] + off_n * normal[i, 1]
+            row = y_mask0 + ym
+            t = np.clip(((row_start - row) - cut_bot) / curve_len, 0.0, 1.0)
+            radial_world = (x_mask0 + xm - axis) * scale
+            depth_world = depth_px * scale
+            height_world = bottom + float(t) * height_units
+            height_world -= depth_world * tan_e
+            verts[i * ring + j] = [radial_world, depth_world, height_world]
+    faces = []
+    for i in range(n - 1):
+        for j in range(ring):
+            a0 = i * ring + j
+            b0 = i * ring + (j + 1) % ring
+            c0 = (i + 1) * ring + j
+            d0 = (i + 1) * ring + (j + 1) % ring
+            faces.append([a0, b0, d0])
+            faces.append([a0, d0, c0])
+    # hai nắp phẳng (lún trong thân): tâm nắp + fan
+    cap0 = len(verts)
+    verts = np.vstack([verts, np.array([px[0], 0.0, 0.0])])
+    # tâm nắp lấy trung bình vòng đầu/cuối theo world
+    def cap_center(idx0):
+        vv = verts[idx0 * ring:(idx0 + 1) * ring]
+        # tâm trục = trung bình + bù? dùng trung bình vòng (nằm trên trục ống)
+        return vv.mean(axis=0)
+    verts[cap0] = cap_center(0)
+    cap1 = len(verts)
+    verts = np.vstack([verts, cap_center(n - 1).reshape(1, 3)])
+    for j in range(ring):
+        faces.append([cap0, (j + 1) % ring, j])
+        last = (n - 1) * ring
+        faces.append([cap1, last + j, last + (j + 1) % ring])
+    try:
+        mesh = trimesh.Trimesh(vertices=verts, faces=np.asarray(faces, dtype=np.int64), process=True)
+        if not mesh.is_watertight:
+            trimesh.repair.fill_holes(mesh)
+        mesh.fix_normals()
+        return mesh
+    except Exception:
+        return None
+
+
 def build_handle_from_silhouette(info):
     """Dựng quai 3D từ CHÍNH silhouette 2D của quai trong ảnh (R43).
 
@@ -280,6 +592,11 @@ def build_handle_from_silhouette(info):
     crop = np.asarray(info.get("mask"), dtype=np.uint8)
     if crop.ndim != 2 or int(crop.sum()) < 16:
         return None
+    # R48: ưu tiên ống quai tròn trơn từ trục giữa + bề dày mask; nếu lỗi thì
+    # quay về marching-cubes R43 bên dưới.
+    tube_mesh = _handle_tube_from_mask(crop, info)
+    if tube_mesh is not None:
+        return tube_mesh
     try:
         import cv2
         from skimage import measure as sk_measure

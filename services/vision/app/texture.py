@@ -368,6 +368,13 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
             weight = weight[:, :, None]
             out = np.clip(out * weight + glaze.reshape(1, 1, 3) * (1.0 - weight), 0, 255).astype(np.uint8)
 
+    # R48: làm nét nhẹ texture sau khi nội suy/chuẩn hoá hàng (nguồn 750px
+    # thường bị phóng 2–4x khi vào texture 1024 → trông mờ/nhoè trên WebGL).
+    if plan is None and alpha.any():
+        _f = out.astype(np.float32)
+        _blur = cv2.GaussianBlur(_f, (0, 0), 1.1)
+        _sharp = np.clip(_f + 0.55 * (_f - _blur), 0.0, 255.0)
+        out = np.where(alpha[:, :, None], _sharp, _f).astype(np.uint8)
     surface = analyze_surface(rgba, alpha)
     texture = Image.fromarray(np.dstack([out, np.full((size, size), 255, np.uint8)]), mode="RGBA")
     return texture, {"motifShare": round(float(motif.mean()), 4),
@@ -477,6 +484,20 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
     # khi thật sự cần, nhưng mặc định phải là 0.
     out = np.empty((size, size, 3), dtype=np.uint8)
     out[:, :photo_w, :] = np.clip(photo, 0, 255).astype(np.uint8)
+    # R48: vùng CỰC ĐỈNH (điểm cực của vòm/đáy, hàng ảnh đầu) bị UV lathe dồn
+    # về một điểm nên hoa văn xoắn tít như "cuộn quế" khi render (vase-001).
+    # Pha mềm ~3% hàng trên cùng về màu trung bình vùng đỉnh (vẫn giữ màu men
+    # thật của vành) để đỉnh mượt như ảnh, không đổi dải 10% mà cổng R42 canh.
+    pole_n = max(2, int(round(size * 0.03)))
+    if pole_n < size // 4 and photo_w > 2:
+        _tgt = out[: min(size, pole_n * 3 + 4), :photo_w, :].reshape(-1, 3).astype(
+            np.float64).mean(axis=0)
+        for _r in range(pole_n):
+            _w = 0.78 * (1.0 - _r / float(pole_n)) ** 1.5
+            out[_r, :photo_w, :] = np.clip(
+                out[_r, :photo_w, :].astype(np.float64) * (1.0 - _w) + _tgt * _w,
+                0, 255,
+            ).astype(np.uint8)
     rows = _opening_rows(out, base.reshape(3), photo_w)
     mouth_band = None
     inner_color = base.reshape(3).copy()

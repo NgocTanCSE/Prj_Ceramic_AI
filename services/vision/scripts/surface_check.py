@@ -30,7 +30,7 @@ from PIL import Image
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, ROOT)
 
-from app import main, texture as texture_mod  # noqa: E402
+from app import main, texture as texture_mod, glb as glb_mod  # noqa: E402
 
 SAMPLES = "FE/src/data/processed"
 SIZE = 1024
@@ -109,13 +109,16 @@ def _alignment(pid, raw, result, mesh):
     safe = np.where(r > 1e-9, r, 1.0)
     outward = (normals[:, 0] * radial[:, 0] + normals[:, 2] * radial[:, 2]) / safe
     # Chỉ đo mặt NGOÀI thân: loại vành/mặt trong (normal hướng lên >0.55 —
-    # R31 cố ý dùng swatch phẳng), quai (u=0.005) và vùng swatch.
+    # R31 cố ý dùng swatch phẳng), quai (component riêng, R48 lấy men hạt từ
+    # dải trái texture nên u có thể >0.02) và vùng swatch.
+    handle_mask = glb_mod._handle_vertex_mask(mesh)
     sel = (
         (outward > 0.15) & (normals[:, 1] > -0.5) & (normals[:, 1] <= 0.55)
         & (v[:, 2] > 0) & (uv[:, 0] > 0.02) & (uv[:, 0] < 0.77)
+        & (~handle_mask)
     )
     if int(sel.sum()) < 20:
-        sel = (outward > 0.15) & (v[:, 2] > 0)
+        sel = (outward > 0.15) & (v[:, 2] > 0) & (~handle_mask)
     if int(sel.sum()) < 20:
         return None
     S = v[:, 1] * math.cos(elev) - v[:, 2] * math.sin(elev)

@@ -1473,3 +1473,43 @@ vẫn thiếu phần chạm khắc ở đầu (dải xám phẳng ở miệng).
 - E2E: `photo-3d-real` 24/24 + `photo-camera` PASS (**25 passed**, `r47_e2e.txt`).
 - Ảnh app :3000: `r46_default_vase-001.png` (vòm kín, không vòng cổ, dáng cao đúng ảnh, nét hơn),
   `r46_default_vase-005.png` (cốc cao đúng tỉ lệ), `r46_default_mug-001.png` (quai mượt).
+
+---
+
+## R48. Render + hình: quai ống trục-giữa có hạt men, lọc dị hướng texture, đỉnh vòm phẳng màu không xoắn
+
+**Người dùng báo (sau R47):** đã rebuild chưa / vẫn thấy như cũ; quai mug-001 vẫn chưa mịn;
+nghi ngờ "không phải do tính toán mà do render". Rà lại đúng là có cả hai phía:
+
+**Bất biến R48:**
+1. **Quai cốc (mesh.py + glb.py):** thay marching-cubes đùn mask 256px (bề mặt gợn theo biên
+   mask) bằng **ống tròn sweep từ trục giữa**: skeletonize mask quai (upsample ×4, lọc gai mảnh
+   DT <0.5 trung vị, chọn component chính, đường trục dài nhất), bán kính = distance-transform,
+   làm trơn trục/bán kính theo chiều dài cung (σ≈2.0/1.8 mask px), nối 2 đầu vào thân bằng
+   **Bezier tiếp tuyến liên tục** (đầu trong thân nằm ngang, lún sâu r+8px, bán kính ≥0.85 trung
+   vị), resample + làm trơn nhẹ sau nối, 40 cạnh vòng. Fallback marching-cubes R43 khi silhouette
+   tái tạo lệch mask (IoU<0.80 hoặc sai biên ngoài >0.22 — đúng mug-005).
+   - UV quai: thay 1 texel phẳng bằng vùng men có hạt ở dải trái texture (u 0.03–0.16,
+     v = 0.22+0.56·t theo chiều cao, tránh viền vàng v>.85) → std màu quai mug-001 0 → **9.16**.
+   - `surface_check._alignment` loại đỉnh quai khỏi phép đo hoa văn thân (thân mới là mặt in);
+     ngưỡng giữ nguyên.
+2. **Render FE (CeramicCanvas3D.jsx):** `texture.anisotropy = renderer.getMaxAnisotropy()` cho
+   map/normalMap/roughnessMap/metalnessMap của GLB — mặc định anisotropy=1 làm hoa văn mờ ở
+   hông/mặt cong (trông "chưa mịn") dù texture nguồn nét. Đã rebuild lại `fe`.
+3. **Texture (texture.py):** unsharp nhẹ (σ=1.1, gain 0.55) sau chuẩn hoá hàng để bù phóng
+   2–4× từ ảnh 750px; pha mềm 3% hàng cực đỉnh về màu trung bình vùng đỉnh (hết xoắn tít ở cực
+   của vòm lathe). `topL1` vase-001 1.1 (ngưỡng 15).
+4. **Đỉnh vòm kín (glb.py `_decal_uv`):** vành/mặt trên cùng (`t>0.985 & normal.y>0.15`) dùng
+   swatch men phẳng thay vì hoa văn bị UV dồn về điểm cực (vase-001 hết "cuộn quế" ở đỉnh);
+   lòng/miệng vẫn swatch thật.
+5. **Test mới:** `test_handle_is_smooth_tube_with_glaze_speckle` (quai watertight, std màu hạt ≥3,
+   UV trong dải men trái).
+
+**Bằng chứng:** `detail_check` 0 FAIL (handle mug-001 maxDiff 0.163, mug-003 0.080, mug-004 0.146,
+mug-005 0.198, mug-006 0.133); `surface_check` 0 FAIL/24; `shape_truth` 0 FAIL/24; `fidelity` PASS;
+`golden24` 14 ok + 10 partial + 0 rejected; `outline_check` PASS; `pytest` **35 passed**;
+E2E `photo-3d-real` 24/24 + `photo-camera` PASS (**25 passed**). Docker rebuilt `vision` + `fe`
+(compose restarted `api`); sha256 host↔container khớp 6 file vision. Live API :8000: vase-001
+H/D 1.429; vase-005 1.742; mug-001 0.584; vase-006 1.929 — watertight. Ảnh app :3000:
+`r46_default_mug-001.png` (quai ống tròn mượt có hạt men), `r46_default_vase-001.png` (đỉnh
+liền phẳng màu, nét hơn), `r46_default_vase-005.png` (cốc đúng tỉ lệ).

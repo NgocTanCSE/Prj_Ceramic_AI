@@ -1813,6 +1813,7 @@ export default function CeramicCanvas3D({
           model.position.z = -center.z;
           model.position.y = -scaledBox.min.y - 1.0;
 
+          const maxAniso = rendererRef.current?.capabilities?.getMaxAnisotropy?.() || 4;
           model.traverse((child) => {
             if (!child.isMesh) return;
             child.castShadow = true;
@@ -1822,6 +1823,18 @@ export default function CeramicCanvas3D({
             }
             const mats = Array.isArray(child.material) ? child.material : [child.material];
             for (const mat of mats) {
+              // R48: lọc dị hướng tối đa cho texture ảnh — mặc định anisotropy=1
+              // làm hoa văn mờ/nhoè ở góc xiên (hông/mặt cong), trông "chưa mịn"
+              // dù texture nguồn nét.
+              if (mat) {
+                for (const texKey of ['map', 'normalMap', 'roughnessMap', 'metalnessMap']) {
+                  const tex = mat[texKey];
+                  if (tex && 'anisotropy' in tex) {
+                    tex.anisotropy = maxAniso;
+                    tex.needsUpdate = true;
+                  }
+                }
+              }
               if (!mat) continue;
               mat.side = THREE.DoubleSide;
               if (mat.metalness !== undefined) mat.metalness = 0.02;

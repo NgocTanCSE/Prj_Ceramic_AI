@@ -873,3 +873,27 @@ def test_pile_vase_reference_aspect_matches_single_cup():
         "ngoài dải cốc ảnh [1.84, 2.00]"
     )
 
+
+
+def test_handle_is_smooth_tube_with_glaze_speckle():
+    """R48: quai mug dựng từ ống trục-giữa (skeleton+DT) thay marching-cubes
+    đùn mask; và UV quai lấy vùng men có hạt (không còn 1 texel phẳng như nhựa).
+    Trước R48: quai flat màu (std 0) + bề mặt gợn theo biên mask 256px."""
+    result, mesh, texture = _process_lathe_glb("mug-001")
+    from app import glb as glb_mod
+
+    assert mesh.is_watertight
+    handle_mask = glb_mod._handle_vertex_mask(mesh)
+    assert int(handle_mask.sum()) >= 200
+    uv = np.asarray(mesh.visual.uv, dtype=np.float64)[handle_mask]
+    h, w, _ = texture.shape
+    px = np.clip((uv[:, 0] * w).astype(int), 0, w - 1)
+    py = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
+    colors = texture[py, px]
+    col_std = float(colors.std(axis=0).mean())
+    assert col_std >= 3.0, (
+        f"mug-001: quai vẫn 1 màu phẳng (std={col_std:.2f}); phải lấy vùng men có hạt"
+    )
+    assert float(uv[:, 0].min()) >= 0.02 and float(uv[:, 0].max()) <= 0.20, (
+        f"mug-001: UV quai ngoài dải men trái texture: {uv[:, 0].min():.3f}..{uv[:, 0].max():.3f}"
+    )
