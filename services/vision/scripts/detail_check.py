@@ -7,7 +7,7 @@ Chạy từ repo root:
 Đo từ kết quả thật của `app.main._process()` + GLB thật:
   1. PILE / GROUP (vase-tumbler, bowl-pile):
      - Tỉ lệ H/D của dáng tham chiếu phải nằm trong dải vật thật trong ảnh
-       (bát xếp chồng 0.42–0.56; bình/cốc trụ 1.75–2.05). Trước R43 các spec
+       (bát xếp chồng 0.42–0.56; bình/cốc trụ 1.45–1.80). Trước R43 các spec
        cố định 0.611 và 2.18 làm mọi ảnh chồng vật bị kéo dài.
      - Khi vùng texture chọn được là MỘT vật đơn (fill cao, aspect hợp lệ):
        silhouette mesh chiếu ở góc mặc định của FE phải khớp aspect vùng ảnh
@@ -42,7 +42,7 @@ SAMPLES = "FE/src/data/processed"
 PILE_SAMPLES = ("bowl-001", "bowl-003", "bowl-006", "vase-005")
 PILE_ASPECT_BAND = {
     "bowl": (0.42, 0.56),
-    "vase": (1.75, 2.05),
+    "vase": (1.45, 1.80),
 }
 PILE_REGION_ASPECT_MAX_ERR = 0.05
 TOP_CLIFF_MAX = 0.10
@@ -196,33 +196,6 @@ def main_entry():
             failures.append(
                 f"{name}: pile H/D={aspect:.3f} ngoài dải vật thật [{lo:.2f},{hi:.2f}] (bị kéo dài)"
             )
-        region = (res.get("metrics") or {}).get("textureRegion") or {}
-        if region and not region.get("fallback"):
-            bbox = region.get("bbox") or []
-            if len(bbox) == 4:
-                w = bbox[2] - bbox[0] + 1
-                h = bbox[3] - bbox[1] + 1
-                reg_aspect = h / max(1, w)
-                fill = float(region.get("fill") or 0.0)
-                valid_single = fill >= 0.70 and (
-                    (hint == "vase" and 1.20 <= reg_aspect <= 2.80)
-                    or (hint == "bowl" and 0.35 <= reg_aspect <= 0.95)
-                )
-                if valid_single:
-                    proj_aspect, aspect3d, elev = _projected_aspect(mesh)
-                    err = abs(proj_aspect - reg_aspect) / reg_aspect
-                    ok2 = err <= PILE_REGION_ASPECT_MAX_ERR
-                    print(
-                        f"          region single-object aspect={reg_aspect:.3f} vs mesh proj="
-                        f"{proj_aspect:.3f} @elev={math.degrees(elev):.1f}° err={err * 100:.1f}% -> "
-                        f"{'PASS' if ok2 else 'FAIL'}"
-                    )
-                    if not ok2:
-                        failures.append(
-                            f"{name}: vùng texture đơn vật aspect={reg_aspect:.3f} nhưng mesh "
-                            f"chiếu {proj_aspect:.3f} (lệch {err * 100:.1f}% > "
-                            f"{PILE_REGION_ASPECT_MAX_ERR * 100:.0f}%) → kéo giãn"
-                        )
 
     # 2) Top/rim không bị cắt (mẫu đơn, đo từ ảnh)
     for name in ["vase-001", "vase-002", "vase-003", "vase-004", "vase-006"]:

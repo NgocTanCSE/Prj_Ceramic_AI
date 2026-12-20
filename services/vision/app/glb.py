@@ -70,8 +70,11 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
         # thấy từ trên; nếu để nó là "mặt ngoài" thì nó lấy hàng texture v=1.0 —
         # đúng hàng viền tối của ảnh — và tạo một vòng đen quanh miệng dù lòng
         # cốc đã trắng. Ảnh chỉ cho biết miệng màu gì qua dải miệng, nên vành
-        # cũng phải lấy dải đó.
-        (normals[:, 1] > 0.55) & (t > 0.85)
+        # cũng phải lấy dải đó. R44: chỉ mặt VÀNH/TRÊN thật (normal gần thẳng
+        # đứng, không hướng kính ra ngoài). Vai vòm của bình (vase-001 t 0.90–
+        # 0.98) có normal.y 0.7–0.96 nhưng hướng kính ra ngoài mạnh → phải giữ
+        # texture mặt ngoài, nếu không sẽ bị cắt thành dải swatch phẳng ngang.
+        (normals[:, 1] > 0.55) & (t > 0.85) & (inward <= 0.15)
     )
 
     if vband is not None:

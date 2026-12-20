@@ -737,9 +737,9 @@ def test_pile_reference_forms_not_stretched():
     )
     ext = scene.bounds[1] - scene.bounds[0]
     vase_aspect = float(ext[1] / max(ext[0], ext[2]))
-    assert 1.75 <= vase_aspect <= 2.05, f"vase pile H/D {vase_aspect:.3f} bị kéo dài"
-    aspect_meta = (vase.get("latheMeta") or {}).get("pileAspect") or {}
-    assert aspect_meta.get("source") == "textureRegion", aspect_meta
+    assert 1.45 <= vase_aspect <= 1.80, f"vase pile H/D {vase_aspect:.3f} bị kéo dài"
+    # R44: không dùng aspect ô Voronoi (bị vật kề cắt hẹp) để suy H/D nữa.
+    assert (vase.get("latheMeta") or {}).get("pileAspect") is None
 
 
 def test_vase_shoulder_not_cut_and_handle_silhouette():

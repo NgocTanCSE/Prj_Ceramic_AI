@@ -1295,3 +1295,47 @@ vase-001 top cliff 0.204 > 0.10; quai mug-001 maxDiff 0.551, mug-003 0.785 > 0.3
   `photo-3d-real.spec.js` qua API thật **24/24 passed** (`/tmp/opencode/r43_last_photo3d.txt`).
 
 **Chưa làm:** phần khuất 360° (hông ±90° / mặt sau) — chờ ảnh/hint từ người dùng.
+
+---
+
+## R44. Sửa tiếp phản hồi "không thấy thay đổi": bình pile thấp đúng kích cỡ, chạm khắc có gờn, bình trơn hết đường cắt ngang
+
+**Người dùng báo:** bình màu đen (pile vase-005) vẫn cao; mặt gốm cái cần có gờn (chạm khắc)
+thì vẫn phẳng/mịn, cái không cần gờn (bình trơn vase-001) lại có đường gờ/cắt ngang.
+
+**Nguyên nhân tính toán (đã đo):**
+- `vase-tumbler` H/D 1.955 (R43) dựa trên aspect ô Voronoi 39×84 = 2.15, nhưng ô Voronoi
+  bị vật kề cắt mất bề ngang (~114px thay vì ~130px). Đo bề ngang cốc thật trong ảnh
+  (vách trái/phải) cho silhouette ~1.8–1.9 ⇒ H/D thật ≈1.65 khi chiếu ở elev 13.8°.
+  Kết quả R43 vì vậy vẫn còn cao; container vs host còn lệch chọn ô Voronoi.
+- Normal map R42 quá yếu: blur σ=4px + gain 0.85/255 ⇒ slope rms nx=0.010, ny=0.013,
+  p95=0.030 (~0.6–1.7°) nên gần như không thấy chạm khắc dưới đèn (nhìn phẳng).
+- `glb._decal_uv` xếp mọi đỉnh có `normal.y > 0.55 & t > 0.85` là "vành/lòng" → với vai vòm
+  vase-001, 100% đỉnh ngoài t=0.90–0.975 bị gán swatch phẳng, tạo đường cắt ngang rõ trên
+  vai (đỉnh ngoài bị cắt thành nắp phẳng).
+
+**Bất biến R44 (có cổng canh):**
+1. `shape_specs.py`: `vase-tumbler` H/D 1.815/(2·0.55)=1.65 (không còn suy H/D từ ô Voronoi
+   bị cắt; bỏ nhánh `_measured_aspect` trong `pipeline.py`). Cửa sổ `detail_check.py` cho
+   pile vase là [1.45, 1.80] (đo từ bề ngang cốc thật), bát pile giữ [0.42, 0.56].
+2. `texture.build_surface_maps`: blur σ=size/768 (≈1.2px), gain `relief*6.2`, kẹp slope ≤1.4
+   → vase-005 slope rms nx=0.107, ny=0.168, p95=0.428 (gấp ~10× bản cũ), chạm khắc hiện rõ
+   dưới đèn; men phẳng (relief<0.35) vẫn không gắn normal map.
+3. `glb._decal_uv`: quy tắc vành/thân trên chỉ áp khi `inward <= 0.15` (mặt trên/vành thật),
+   vai vòm hướng kính ra ngoài giữ texture mặt ngoài. vase-001: inner_frac ở t=0.85–0.975
+   giảm 1.00 → **0.00** (chỉ t=1.0 còn 1.0), hết đường cắt ngang trên vai.
+
+**Bằng chứng:**
+- Docker: rebuilt `vision`, health 200, sha256 host↔container khớp (`shape_specs.py`,
+  `pipeline.py`, `glb.py`, `texture.py`, `mesh.py`, `silhouette.py`, `pile.py`, `constants.py`).
+- `/tmp/opencode/r44_detail.txt`: 0 FAIL; vase-005 H/D=1.651 (band 1.45–1.80); bowl pile
+  0.525; vase-001 top cliff 0.051; quai maxDiff 0.035–0.198.
+- `/tmp/opencode/r44_surf.txt`: 0 FAIL/24; `/tmp/opencode/r44_shape.txt` 0 FAIL/24;
+  `/tmp/opencode/r44_fid.txt` PASS; `/tmp/opencode/r44_gold.txt` 14 ok + 10 partial + 0 rejected;
+  `/tmp/opencode/r44_out.txt` PASS; `/tmp/opencode/r44_pytest.txt` 31 passed.
+- Live API :8000: vase-005 H/D 1.650 watertight; vase-001 1.342; bowl-001 0.525;
+  mug-003 1.032 watertight; `photo-3d-real.spec.js` 24/24 passed (`/tmp/opencode/r44_photo3d.txt`).
+- App :3000 ảnh mới `/tmp/opencode/r43_app_{vase-005,vase-001,mug-003}.png`.
+
+**Ghi chú vận hành:** nếu tab Studio đang mở sẵn mô hình cũ, phải bấm "Nạp vào 3D" lại từ
+Thư viện mẫu (hoặc reload trang) để gọi API mới; mô hình đang giữ trong state không tự đổi.

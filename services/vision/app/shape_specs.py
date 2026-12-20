@@ -47,11 +47,12 @@ TALL = {
     },
     # Bình/cốc trụ men tối (ảnh chồng vase-005): thành gần thẳng, hơi loe về
     # miệng, đáy không thắt mạnh, vành dày bo tròn — không phải nắp cắt phẳng.
-    # R43: H/D = 2.15 / (2*0.55) = 1.955 (đo từ vùng cốc đơn 2.15 projection
-    # ở elev 13.8° sau khi trừ ảnh hưởng góc nâng; bản cũ 2.18 làm cốc bị kéo
-    # dài ~9%). Neo đáy 0.82 thay vì 0.72 để thành không thuôn quá mức.
+    # R44: H/D = 1.815 / (2*0.55) = 1.65. R43 dùng aspect vùng Voronoi 2.15
+    # nhưng ô Voronoi bị vật kề cắt hẹp (~114px thay vì ~130px) nên vẫn cao;
+    # đo trực tiếp bề ngang cốc thật trong ảnh (vách trái-phải) cho tỉ lệ
+    # silhouette ~1.8–1.9, tương ứng H/D thật ~1.65 khi chiếu ở elev 13.8°.
     "vase-tumbler": {
-        "height": 2.15,
+        "height": 1.815,
         "radius": 0.55,
         "thickness_ratio": 0.105,
         "foot_ratio": 0.82,

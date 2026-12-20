@@ -148,12 +148,22 @@ def build_surface_maps(texture, relief, normal_min=0.35):
     gray = cv2.cvtColor(rgb.astype(np.uint8), cv2.COLOR_RGB2GRAY).astype(np.float32)
     normal_img = None
     if float(relief) >= float(normal_min):
-        smooth = cv2.GaussianBlur(gray, (0, 0), max(1.0, size[0] / 256.0))
+        # R44: bản cũ blur σ=size/256=4px + gain 0.85/255 làm normal map gần
+        # như phẳng (rms slope 0.01 ≈ 0.6° — chạm khắc vẫn nhìn trơn). Giữ nét
+        # bằng blur nhẹ σ≈1.2px và tăng gain để groove/ridge hiện rõ dưới đèn.
+        smooth = cv2.GaussianBlur(gray, (0, 0), max(1.0, size[0] / 768.0))
         gx = cv2.Sobel(smooth, cv2.CV_32F, 1, 0, ksize=3) / 8.0
         gy = cv2.Sobel(smooth, cv2.CV_32F, 0, 1, ksize=3) / 8.0
-        strength = float(relief) * 0.85
+        strength = float(relief) * 6.2
         nx = -gx * strength / 255.0
         ny = gy * strength / 255.0
+        # kẹp độ dốc để mép cực mạnh không lật normal
+        mag = np.hypot(nx, ny)
+        clip = mag > 1.4
+        if bool(clip.any()):
+            scale = 1.4 / np.maximum(mag, 1e-6)
+            nx = np.where(clip, nx * scale, nx)
+            ny = np.where(clip, ny * scale, ny)
         nz = np.ones_like(nx)
         norm = np.sqrt(nx * nx + ny * ny + nz * nz)
         nx /= norm
