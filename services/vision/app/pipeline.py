@@ -521,7 +521,31 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
                 if region_meta.get("axisX") is not None:
                     reference_meta["axisX"] = region_meta["axisX"]
                 if region_meta.get("trim"):
-                    reference_meta["trim"] = region_meta["trim"]
+                    trim_meta = dict(region_meta["trim"])
+                    # R45: hàng trên cùng của silhouette cốc là CUNG ELLIPSE
+                    # miệng nhìn từ trên (phần lòng/viền), không phải thân.
+                    # Map các hàng đó lên mặt ngoài làm mất hoa văn đỉnh thành
+                    # dải xám phẳng (vase-005). Cắt cung trên khỏi vband mặt
+                    # ngoài để chạm khắc chạy tới sát miệng; vành/lòng nhận
+                    # swatch màu miệng riêng.
+                    if hint == "vase":
+                        try:
+                            tf = silhouette._fit_foot_local(
+                                np.ascontiguousarray(texture_region[::-1])
+                            )
+                        except Exception:
+                            tf = None
+                        if tf is not None:
+                            arc_rows = int(round(min(
+                                float(tf.get("L") or 0.0),
+                                float(tf.get("d0") or 0.0),
+                                float(tf.get("radius") or 0.0) * float(tf.get("sin") or 0.0),
+                            )))
+                            arc_rows = max(0, min(arc_rows, int(0.18 * trim_meta.get("spanRows", 0))))
+                            if arc_rows > 0:
+                                trim_meta["topArcRows"] = arc_rows
+                                trim_meta["endRow"] = int(round(trim_meta["endRow"] + arc_rows))
+                    reference_meta["trim"] = trim_meta
                 reference_meta["textureSource"] = sel["source"]
                 if sel.get("fallback"):
                     # Không tách được vật đơn: dùng men phẳng lấy màu từ mẩu men

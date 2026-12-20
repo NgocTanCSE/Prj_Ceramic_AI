@@ -275,42 +275,77 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
         ).astype(np.uint8)
     inside = out[alpha].mean(axis=0) if alpha.any() else base.astype(np.float64)
     glaze = (inside * 0.82 + 255.0 * 0.18)
-    # R43: ngoài mask KHÔNG phủ màu men phẳng ở hai bên silhouette. Với ảnh
-    # pile / vật thuôn, cột trái-phải ngoài mask bị map lên hai sườn mô hình →
-    # thành dải màu trơn (vase-005): phủ kín theo hàng bằng pixel mask gần nhất
-    # (edge-replicate) và các hàng không mask lấy hàng kề. Giữ mẫu màu ở giữa.
-    if alpha.any():
-        af = out.astype(np.float64)
-        cols = np.arange(size)
-        valid_rows = np.nonzero(alpha.any(axis=1))[0]
-        for y in valid_rows:
+    if plan is not None:
+        blend = cv2.GaussianBlur(alpha.astype(np.float32), (0, 0), max(1.0, size / 256.0))
+        blend = np.clip(blend, 0.0, 1.0)[:, :, None]
+        out = np.clip(out.astype(np.float64) * blend + base.reshape(1, 1, 3) * (1.0 - blend), 0, 255).astype(np.uint8)
+    elif alpha.any():
+        # R45b: chuẩn hoá theo hàng — mỗi hàng silhouette (trái..phải mask) kéo
+        # ra đúng bề rộng texture để mép vật luôn chạm mép silhouette 3D
+        # (u=ff·(0.5+0.5·sinφ) ⇒ sinφ=±1 tại mép mỗi độ cao). Khác R45: biên
+        # trái/phải được làm trơn theo chiều cao (σ≈3.5% chiều cao) trước khi
+        # kéo — biên mask 256px nhảy 1px từng hàng nếu kéo thẳng sẽ tạo hoa văn
+        # lượn sóng; làm trơn biên giữ đường kéo mượt, không thành dải men phẳng.
+        af = np.zeros((size, size, 3), dtype=np.float64)
+        rows_work = np.zeros((size, size, 3), dtype=np.float64)
+        L = np.full(size, np.nan, dtype=np.float64)
+        R = np.full(size, np.nan, dtype=np.float64)
+        cols_all = np.arange(size)
+        for y in range(size):
             xs = np.nonzero(alpha[y])[0]
             if xs.size == 0:
                 continue
             left, right = int(xs[0]), int(xs[-1])
-            w = right - left + 1
-            if w > 1:
-                rel = (cols - left) % (2 * w - 2)
-                mirror_idx = left + np.where(rel < w, rel, (2 * w - 2) - rel)
-            else:
-                mirror_idx = np.full(size, left)
-            # Lỗ hổng bên trong mask: lấy pixel mask gần nhất (không kéo vệt dài).
-            idx = mirror_idx.copy()
-            hole = ~alpha[y]
-            inside_hole = hole & (cols >= left) & (cols <= right)
-            if inside_hole.any():
-                pos = np.searchsorted(xs, cols)
-                li = xs[np.clip(pos - 1, 0, xs.size - 1)]
-                ri = xs[np.clip(pos, 0, xs.size - 1)]
-                nearest = np.where(np.abs(cols - li) <= np.abs(cols - ri), li, ri)
-                idx = np.where(inside_hole, nearest, idx)
-            af[y] = af[y, idx]
-        if valid_rows.size:
+            row = out[y].astype(np.float64)
+            # lỗ hổng bên trong mask: lấy pixel mask gần nhất
+            if not alpha[y].all():
+                hole = (~alpha[y]) & (cols_all >= left) & (cols_all <= right)
+                if hole.any():
+                    pos = np.searchsorted(xs, cols_all)
+                    li = xs[np.clip(pos - 1, 0, xs.size - 1)]
+                    ri = xs[np.clip(pos, 0, xs.size - 1)]
+                    nearest = np.where(np.abs(cols_all - li) <= np.abs(cols_all - ri), li, ri)
+                    row = np.where(hole[:, None], row[nearest], row)
+            # ngoài [left,right] tạm replicate mép để khi kéo với biên đã làm trơn
+            if left > 0:
+                row[:left] = row[left]
+            if right < size - 1:
+                row[right + 1:] = row[right]
+            rows_work[y] = row
+            L[y] = float(left)
+            R[y] = float(right)
+        filled = ~np.isnan(L)
+        if filled.any():
+            valid_rows = np.nonzero(filled)[0]
             first, last = int(valid_rows[0]), int(valid_rows[-1])
+            # nội suy L/R cho hàng trống (trong khoảng valid) rồi làm trơn Gauss
+            grid = np.arange(size)
+            Lf = np.interp(grid, valid_rows, L[valid_rows])
+            Rf = np.interp(grid, valid_rows, R[valid_rows])
+            sigma = max(2.0, size * 0.035)
+            rad = max(2, int(math.ceil(sigma * 2.5)))
+            k = np.exp(-0.5 * (np.arange(-rad, rad + 1) / sigma) ** 2)
+            k /= k.sum()
+            Ls = np.convolve(np.pad(Lf, rad, mode="edge"), k, mode="valid")
+            Rs = np.convolve(np.pad(Rf, rad, mode="edge"), k, mode="valid")
+            # không cho biên trơn vượt ra ngoài khoảng [0, size-1]
+            Ls = np.clip(Ls, 0.0, size - 1.0)
+            Rs = np.clip(Rs, 0.0, size - 1.0)
+            for y in range(first, last + 1):
+                row = rows_work[y] if filled[y] else rows_work[int(valid_rows[np.argmin(np.abs(valid_rows - y))])]
+                l = float(Ls[y]); r = float(Rs[y])
+                if r <= l + 1e-6:
+                    af[y] = row[int(round(l))]
+                else:
+                    x = np.linspace(l, r, size)
+                    i0 = np.floor(x).astype(int)
+                    i1 = np.minimum(i0 + 1, size - 1)
+                    i0 = np.clip(i0, 0, size - 1)
+                    f = (x - i0)[:, None]
+                    af[y] = row[i0] * (1.0 - f) + row[i1] * f
             af[:first] = af[first]
             af[last + 1:] = af[last]
-        out = np.clip(af, 0, 255).astype(np.uint8)
-
+            out = np.clip(af, 0, 255).astype(np.uint8)
     if fade > 0.0:
         cols = np.nonzero(alpha.any(axis=0))[0]
         if cols.size:

@@ -1339,3 +1339,39 @@ thì vẫn phẳng/mịn, cái không cần gờn (bình trơn vase-001) lại c
 
 **Ghi chú vận hành:** nếu tab Studio đang mở sẵn mô hình cũ, phải bấm "Nạp vào 3D" lại từ
 Thư viện mẫu (hoặc reload trang) để gọi API mới; mô hình đang giữ trong state không tự đổi.
+
+---
+
+## R45. Texture lathe theo hàng silhouette (hết vệt gương/sóng và dải men phẳng) + cắt cung miệng khỏi vband mặt ngoài
+
+**Người dùng báo:** bình sen vase-001 còn bị các dải lượn sóng/lặp gương; vase-005 nhìn từ trên
+vẫn thiếu phần chạm khắc ở đầu (dải xám phẳng ở miệng).
+
+**Nguyên nhân:**
+- R44 phủ ngoài mask bằng phản chiếu gương theo hàng → trên vật thuôn, phần ngoài silhouette bị
+  map lên sườn 3D thành các dải hoa văn lặp đối xứng (vase-001) / nền phẳng (vase-005 trước đó).
+- Hàng trên cùng của vùng cốc pile là **cung ellipse miệng** (nhìn từ trên), không phải thành
+  ngoài; `_texture_band` map luôn từ hàng 0 lên vành làm dải chạm khắc trên cùng bị thay bằng
+  màu xám của lòng/viền.
+
+**Bất biến R45:**
+1. `texture.build_texture` (planar giữ nguyên): mỗi hàng silhouette `[left, right]` được kéo
+   giãn đều ra đúng bề rộng texture; biên trái/phải làm trơn Gauss σ=3.5% chiều cao rồi mới kéo
+   để biên mask 256px không gây hoa văn lượn sóng. Hàng ngoài mask lấy hàng kề; lỗ trong mask lấy
+   pixel mask gần nhất. Nhờ `u=ff·(0.5+0.5·sinφ)` nên mép mỗi hàng trùng đúng mép silhouette 3D,
+   không còn dải men phẳng hay vệt gương lặp.
+2. `pipeline.py` (pile vase): ước lượng số hàng cung miệng bằng `_fit_foot_local` trên vùng lật
+   ngược (vase-005: 8 hàng), cộng vào `trim.endRow` (`topArcRows`) để vband mặt ngoài bắt đầu
+   dưới cung miệng — chạm khắc chạy tới sát miệng; vành/lòng dùng swatch màu miệng.
+3. Giữ các bất biến R43/R44: pile vase H/D 1.65, normal map chạm khắc p95 ≈0.43, vai vase-001
+   không bị gán swatch nội thất (`inward <= 0.15`), quai silhouette từ ảnh.
+
+**Bằng chứng:**
+- `/tmp/opencode/r45_final_detail.txt` 0 FAIL; `r45_final_surf.txt` 0 FAIL/24; `r45_final_shape.txt`
+  0 FAIL/24; `r45_final_fid.txt` PASS; `r45_final_gold.txt` 14 ok + 10 partial + 0 rejected;
+  `r45_final_out.txt` PASS; `r45_final_pytest.txt` **31 passed**.
+- Docker rebuilt vision, sha256 host↔container khớp `texture.py`/`pipeline.py` (và các file R44).
+  Live API :8000: vase-005 H/D 1.651 watertight, normal map yes; vase-001 H/D 1.342 watertight;
+  bowl-001 0.525; mug-003 1.032.
+- App :3000 ảnh mới `/tmp/opencode/r43_app_vase-005.png`, `r43_app_vase-001.png` (không còn
+  vệt lượn sóng trên vase-001; vase-005 chạm khắc kín tới miệng, thân thấp đúng tỉ lệ).
