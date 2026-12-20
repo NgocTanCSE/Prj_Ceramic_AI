@@ -789,3 +789,30 @@ if __name__ == "__main__":
         print(f"FAIL — {failed}/{len(tests)}")
         sys.exit(1)
     print(f"PASS — {len(tests)} tests")
+
+
+def test_foot_outer_slope_not_inner_swatch():
+    """R46: đế loe của bình (mặt ngoài hướng kính RA + hướng lên) không được
+    xếp là lòng/miệng. Trước R46 tiêu chí lòng `r < 0.90*wall` bắt luôn mặt
+    loe của đế vase-006 (77.8% đỉnh đế lấy swatch vàng thay vì texel đen của
+    đế) → đế nhựa vàng bóng thay vì đế đen. Ngưỡng: <=2% đỉnh mặt ngoài đế
+    rơi vào swatch lòng; màu median mặt đế phải tối (đế đen), không phải vàng."""
+    product_id = "vase-006"
+    _result, mesh, _texture = _process_lathe_glb(product_id)
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    n = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    radial = np.stack([v[:, 0], np.zeros(len(v)), v[:, 2]], axis=1)
+    r = np.linalg.norm(radial, axis=1)
+    inward = (n * radial).sum(axis=1) / np.maximum(r, 1e-9)
+    t = (v[:, 1] - v[:, 1].min()) / max(1e-9, float(np.ptp(v[:, 1])))
+    uv = np.asarray(mesh.visual.uv, dtype=np.float64)
+    inner_wall = (inward < -0.15) & (n[:, 1] > -0.35)
+    assert int(inner_wall.sum()) >= 100
+    swatch = np.median(uv[inner_wall], axis=0)
+    foot = (t < 0.12) & (n[:, 1] > 0.4) & (inward > 0.3)
+    assert int(foot.sum()) >= 100, f"chỉ có {int(foot.sum())} đỉnh mặt đế"
+    in_swatch = float((np.abs(uv[foot] - swatch).max(axis=1) < 0.02).mean())
+    assert in_swatch <= 0.02, (
+        f"{product_id}: {in_swatch * 100:.1f}% đỉnh mặt ngoài đế (n={int(foot.sum())}) "
+        "bị gán swatch lòng/miệng thay vì texture mặt ngoài"
+    )

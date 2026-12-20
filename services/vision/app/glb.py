@@ -48,6 +48,13 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
     y_span = max(1e-9, float(np.ptp(y)))
     t = (y - y_min) / y_span
 
+    # R46: bán kính MẶT NGOÀI theo độ cao, đo từ chính lưới thân (bỏ component
+    # quai). Lòng/đáy lòng là điểm nằm BÊN TRONG vỏ tại cùng độ cao
+    # (r < ~outer_r). Trước R46 tiêu chí `radius < 0.90*wall` so với bán kính
+    # lớn nhất toàn thân nên bắt nhầm cả mặt loe của đế (r 0.55–0.75R, normal
+    # hướng lên) ở bình có đế loe (vase-006: 77.8% đỉnh đế dùng swatch lòng
+    # màu vàng thay vì mặt ngoài màu đen).
+
     # R42: ảnh gốc là phép chiếu trực giao ở góc nâng e: hàng ảnh của một điểm
     # mặt ngoài là S = y·cos e − z·sin e (z là độ sâu hướng tới camera), KHÔNG
     # phải y. Map v theo y làm hoa văn ở mặt trước lệch dọc ~r·sin e (vase-001
@@ -59,12 +66,37 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
     s_span = max(1e-9, float(np.ptp(S)))
     t_proj = np.clip((S - s_min) / s_span, 0.0, 1.0)
 
+    # R46: outer_r_at_y — bán kính mặt ngoài lớn nhất theo từng dải y, chỉ lấy
+    # đỉnh THÂN (bỏ quai để quai không thổi phồng outer_r và ăn nhầm thành thân).
+    try:
+        body_mask = ~_handle_vertex_mask(mesh)
+    except Exception:
+        body_mask = np.ones(y.shape, dtype=bool)
+    if not bool(body_mask.any()):
+        body_mask = np.ones(y.shape, dtype=bool)
+    nbins = 160
+    y_norm = np.clip((y - y_min) / y_span, 0.0, 1.0)
+    bin_idx = np.minimum(nbins - 1, (y_norm * (nbins - 1)).astype(int))
+    outer_bin = np.full(nbins, np.nan, dtype=np.float64)
+    for _b in range(nbins):
+        sel_b = body_mask & (bin_idx == _b)
+        if bool(sel_b.any()):
+            outer_bin[_b] = float(radius[sel_b].max())
+    valid_b = np.nonzero(~np.isnan(outer_bin))[0]
+    if valid_b.size >= 2:
+        outer_fill = np.interp(np.arange(nbins), valid_b, outer_bin[valid_b])
+        outer_r_at_y = outer_fill[bin_idx]
+    else:
+        outer_r_at_y = np.full_like(radius, float(radius[body_mask].max()))
+
     inner = (
         # R32: thành trong thật: normal hướng kính vào trong nhưng loại đáy lõm phía
         # dưới của vỏ ngoài (normal.y < -0.35 cũng có inward < -0.15).
         (inward < -0.15) & (normals[:, 1] > -0.35)
     ) | (
-        (normals[:, 1] > 0.55) & (radius < 0.90 * max(wall, 1e-9)) & (t < 0.62)
+        # R46: đáy lòng phải nằm BÊN TRONG vỏ tại cùng độ cao (r < 0.94·outer_r);
+        # mặt loe của đế nằm TRÊN vỏ (r ≈ outer_r) nên không còn bị bắt nhầm.
+        (normals[:, 1] > 0.55) & (radius < 0.94 * outer_r_at_y) & (t < 0.62)
     ) | (
         # R11: VÀNH MIỆNG (mặt phẳng trên cùng của mô hình tròn xoay) cũng nhìn
         # thấy từ trên; nếu để nó là "mặt ngoài" thì nó lấy hàng texture v=1.0 —

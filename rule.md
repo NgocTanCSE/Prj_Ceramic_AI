@@ -1375,3 +1375,49 @@ vẫn thiếu phần chạm khắc ở đầu (dải xám phẳng ở miệng).
   bowl-001 0.525; mug-003 1.032.
 - App :3000 ảnh mới `/tmp/opencode/r43_app_vase-005.png`, `r43_app_vase-001.png` (không còn
   vệt lượn sóng trên vase-001; vase-005 chạm khắc kín tới miệng, thân thấp đúng tỉ lệ).
+
+---
+
+## R46. Đế bình không bị gán swatch lòng + camera sản phẩm gần trực giao (FOV 8°) để thấy miệng bình
+
+**Người dùng báo:** "cái bình hoa màu đen mà đi cả cụm ấy… đang bị sai tỉ lệ và mất phần miệng bình"
+(vase-006 — bình hoa hướng dương nền đen, có đế loe). Trước đó cốc cũng "bị phình ra ở phần miệng".
+
+**Nguyên nhân (2 lỗi độc lập):**
+1. **Vision — `glb._decal_uv`:** tiêu chí nhận diện lòng `(normal.y > 0.55) & (r < 0.90·wall) & (t < 0.62)`
+   so với bán kính lớn nhất toàn thân nên bắt nhầm **mặt loe của đế** (mặt ngoài, pháp tuyến hướng
+   kính RA + hướng lên, r 0.55–0.75R). Đo trên vase-006: **77.8%** đỉnh mặt ngoài đế bị gán UV
+   swatch lòng (vàng nhạt) thay vì texel mặt ngoài → đế đen thành đế nhựa vàng, trông sai dáng/tỉ lệ.
+2. **FE — `CeramicCanvas3D.jsx`:** PerspectiveCamera FOV 38° ở khoảng cách vừa khung đặt camera
+   ngang đúng cao độ **miệng** của bình cao (H/D≈1.93: camera y 1.019 ≈ đỉnh 1.0). Vì vậy phép
+   chiếu ở miệng có góc nâng hiệu dụng ≈ 0° (ellipse miệng dẹt còn **1.8px** thay vì ~44px trực
+   giao) → mất hẳn miệng/lòng bình; trong khi đế bị nhìn từ ~28° nên phình to quá mức. Ảnh gốc
+   chụp bằng lens dài gần trực giao (mọi độ cao cùng góc nâng `viewElevationDeg`), nên FE lệch phép chiếu.
+
+**Bất biến R46 (có test canh):**
+1. `glb._decal_uv`: `outer_r_at_y` = bán kính mặt ngoài lớn nhất theo dải y (160 dải) tính từ **đỉnh
+   THÂN** (bỏ component quai bằng `_handle_vertex_mask`). Đáy lòng chỉ nhận khi
+   `normal.y > 0.55 & r < 0.94·outer_r_at_y & t < 0.62` → mặt loe của đế nằm TRÊN vỏ (r ≈ outer_r)
+   nên trả về texture mặt ngoài (đen), lòng/đáy lòng vẫn swatch miệng. Test
+   `test_foot_outer_slope_not_inner_swatch` (đỏ 77.8% → xanh 0.0%).
+2. FE `CeramicCanvas3D.jsx`: `CAMERA_FOV = 8` + `FOV_DISTANCE_SCALE` giữ nguyên khung hình/giới hạn
+   zoom/nhãn zoom (nhân `DEFAULT_DISTANCE`, `min/maxDistance` theo cùng hệ số); near/far 0.5/200.
+   Phép chiếu gần trực giao như ảnh: miệng bình hiện cung ellipse, đế không còn bị nhìn chếch quá
+   rộng. Cổng `FE/e2e/photo-camera.spec.js` đo sag đỉnh silhouette tại tâm ±0.8·nửa rộng:
+   **đỏ FOV 38° sag = 0.0px (đỉnh phẳng) → xanh FOV 8° sag = 16.6px** (ngưỡng ≥12px).
+
+**Bằng chứng:**
+- Test đỏ trước sửa: `pytest -k foot_outer_slope` → 77.8% đỉnh đế trong swatch lòng (>2% FAIL).
+- Test xanh sau sửa: `pytest -q scripts/test_vision.py` **32 passed** (`/tmp/opencode/r46_pytest.txt`).
+- Cổng vision: `detail_check` 0 FAIL; `surface_check` 0 FAIL/24; `shape_truth` 0 FAIL/24;
+  `fidelity` PASS; `golden24` 14 ok + 10 partial + 0 rejected; `outline_check` PASS
+  (`/tmp/opencode/r46_*.txt`).
+- Docker rebuilt `vision` + `fe`; sha256 host↔container khớp `glb.py`/`texture.py`/`pipeline.py`.
+  Live API :8000: vase-006 H/D **1.929** watertight (elev 15°); vase-005 1.651 watertight normal;
+  vase-001 1.342; mug-002 1.473; bowl-001 0.525.
+- App :3000 (FE rebuild): `/tmp/opencode/r46_default_vase-006.png` — miệng bình mở rõ (cung
+  ellipse + lòng vàng kem), đế đen bóng đúng màu, dáng khớp ảnh; `r46_default_vase-005.png`
+  (miệng cốc hết phình), `vase-001`, `mug-002`, `vase-002` đều hiện miệng đúng.
+- E2E: `photo-camera.spec.js` PASS; `photo-3d-real.spec.js` 24/24 PASS; `framing.spec.js`
+  vase-001/mug-001 PASS (plate-001 front fail đã có sẵn với FOV 38° do thay đổi FE chưa commit
+  của người dùng — reset không refit; không liên quan R46, không đụng/commit phần FE đó).

@@ -22,6 +22,16 @@ const VIEW_ELEVATION = 0.25;
 const VIEW_ELEVATION_FLAT = 0.62;
 const VIEW_ELEVATION_TALL = 0.24;
 const FIT_MARGIN = 1.16;
+// R46: ảnh sản phẩm chụp bằng lens dài (gần trực giao: mọi độ cao cùng góc nâng).
+// PerspectiveCamera FOV 38° ở khoảng cách vừa khung đặt camera ngang đúng cao
+// độ miệng bình cao (H/D≈1.93) → miệng bị nhìn ngang, mất ellipse miệng/lòng,
+// còn đế bị nhìn chếch xuống quá rộng (bình "sai tỉ lệ", mất miệng). Giảm FOV
+// xuống 8° và kéo camera xa theo tỉ lệ FOV_DISTANCE_SCALE để giữ nguyên khung
+// hình nhưng phép chiếu gần trực giao như ảnh, khớp viewElevationDeg của vision.
+const CAMERA_FOV = 8;
+const FOV_DISTANCE_SCALE =
+  Math.tan(THREE.MathUtils.degToRad(38 / 2)) /
+  Math.tan(THREE.MathUtils.degToRad(CAMERA_FOV / 2));
 const TEXTURE_KEYS = [
   'map', 'normalMap', 'roughnessMap', 'metalnessMap', 'aoMap', 'emissiveMap',
   'alphaMap', 'bumpMap', 'displacementMap', 'clearcoatMap',
@@ -369,7 +379,7 @@ export function createStudioOrbitControls({
   let modelScale = 1;
   let minDistance = radius * 1.6;
   let maxDistance = radius * 6;
-  let distance = DEFAULT_DISTANCE;
+  let distance = DEFAULT_DISTANCE * FOV_DISTANCE_SCALE;
   // Look-at point, updated by setModelRadius() to the model's own centre.
   const target = new THREE.Vector3(0, 0.05, 0);
   // Camera elevation above the horizon. The "view top / view bottom" buttons
@@ -410,8 +420,8 @@ export function createStudioOrbitControls({
 
   const syncDistanceLimits = () => {
     const scaledRadius = Math.max(1e-4, radius * modelScale);
-    minDistance = scaledRadius * 1.6;
-    maxDistance = scaledRadius * 6;
+    minDistance = scaledRadius * 1.6 * FOV_DISTANCE_SCALE;
+    maxDistance = scaledRadius * 6 * FOV_DISTANCE_SCALE;
   };
 
   const syncTargetWorld = () => {
@@ -420,7 +430,7 @@ export function createStudioOrbitControls({
   };
 
   const notifyZoom = () => {
-    if (onZoomChange) onZoomChange(Math.round((DEFAULT_DISTANCE / distance) * 100));
+    if (onZoomChange) onZoomChange(Math.round(((DEFAULT_DISTANCE * FOV_DISTANCE_SCALE) / distance) * 100));
   };
 
   const applyCameraDistance = () => {
@@ -1440,8 +1450,12 @@ export default function CeramicCanvas3D({
     scene.background = new THREE.Color(STUDIO_BG.r / 255, STUDIO_BG.g / 255, STUDIO_BG.b / 255);
     sceneRef.current = scene;
 
-    const camera = new THREE.PerspectiveCamera(38, width / height, 0.1, 100);
-    camera.position.set(0, 0.05 + Math.sin(VIEW_ELEVATION) * DEFAULT_DISTANCE, Math.cos(VIEW_ELEVATION) * DEFAULT_DISTANCE);
+    const camera = new THREE.PerspectiveCamera(CAMERA_FOV, width / height, 0.5, 200);
+    camera.position.set(
+      0,
+      0.05 + Math.sin(VIEW_ELEVATION) * DEFAULT_DISTANCE * FOV_DISTANCE_SCALE,
+      Math.cos(VIEW_ELEVATION) * DEFAULT_DISTANCE * FOV_DISTANCE_SCALE
+    );
     camera.lookAt(0, 0.05, 0);
     cameraRef.current = camera;
 
