@@ -738,7 +738,9 @@ def test_pile_reference_forms_not_stretched():
     )
     ext = scene.bounds[1] - scene.bounds[0]
     vase_aspect = float(ext[1] / max(ext[0], ext[2]))
-    assert 1.45 <= vase_aspect <= 1.80, f"vase pile H/D {vase_aspect:.3f} bị kéo dài"
+    # R49: vùng một cốc 39×84 px (ảnh 2.154) → H/D thật ≈1.97 (dải cũ 1.45–1.80
+    # dựa trên số đo 1.90 sai của R47).
+    assert 1.85 <= vase_aspect <= 2.10, f"vase pile H/D {vase_aspect:.3f} lệch ảnh"
     # R44: không dùng aspect ô Voronoi (bị vật kề cắt hẹp) để suy H/D nữa.
     assert (vase.get("latheMeta") or {}).get("pileAspect") is None
 
@@ -848,9 +850,10 @@ def test_vase001_projected_aspect_matches_photo():
 
 
 def test_pile_vase_reference_aspect_matches_single_cup():
-    """R47: cốc mẫu pile (vase-005) chiếu ở góc mặc định FE phải khớp tỉ lệ cốc
-    đơn trong ảnh (cốc trái 1.87, cốc trước 1.90). Trước R47 H/D 1.65 → chiếu
-    1.814 (lùn/mập). Dải chấp nhận [1.84, 2.00]."""
+    """R49: cốc mẫu pile (vase-005) chiếu ở góc mặc định FE phải khớp tỉ lệ
+    vùng MỘT cốc thật trong ảnh (bbox textureRegion 39×84 px → 2.154). Trước
+    R49 H/D 1.742 → chiếu 1.93 lệch -10% (cốc lùn) vì R47 so với số đo 1.90
+    sai. Ngưỡng ±4% như các mẫu đơn."""
     raw = open(os.path.join(SAMPLES, "pottery-vase-005.png"), "rb").read()
     res = main._process(
         raw, "pottery-vase-005",
@@ -868,9 +871,13 @@ def test_pile_vase_reference_aspect_matches_single_cup():
     proj = float(np.ptp(v[:, 1] * math.cos(elev) - v[:, 2] * math.sin(elev))) / float(
         np.ptp(v[:, 0])
     )
-    assert 1.84 <= proj <= 2.00, (
+    region = (res.get("metrics") or {}).get("textureRegion") or {}
+    w_px, h_px = region["sizePx"]
+    src = float(h_px) / float(w_px)
+    err = abs(proj - src) / src
+    assert err <= 0.04, (
         f"vase-005 pile: chiếu ở góc FE ra {proj:.3f} (H/D {aspect:.3f}) "
-        "ngoài dải cốc ảnh [1.84, 2.00]"
+        f"lệch cốc ảnh {src:.3f} ({err * 100:.1f}% > 4%)"
     )
 
 
@@ -896,4 +903,134 @@ def test_handle_is_smooth_tube_with_glaze_speckle():
     )
     assert float(uv[:, 0].min()) >= 0.02 and float(uv[:, 0].max()) <= 0.20, (
         f"mug-001: UV quai ngoài dải men trái texture: {uv[:, 0].min():.3f}..{uv[:, 0].max():.3f}"
+    )
+
+
+def test_wide_rim_vase_keeps_round_shoulder_and_open_top():
+    """R49: vase-001 là bình VAI BO + MIỆNG RỘNG mở (không phải vòm hẹp kín
+    như R47, cũng không phải ống vành sắc 1.0R). Trước R49:
+    - cung ellipse miệng bị xếp nhầm là vai vòm kín → top radius 0.28R,
+      H/D 1.43, có nắp phẳng "nắp lồng" (ring);
+    - hoặc cắt sát tuyến → đỉnh 1.0R sắc, shape_truth rim_top5 lệch 7.6pp.
+    Đo trên kết quả thật: e=23.8° (cung ellipse thật), H/D≈1.30, đỉnh
+    0.88R loe ra maxR, có thành trong (mở miệng)."""
+    raw = open(os.path.join(SAMPLES, "pottery-vase-001.png"), "rb").read()
+    result = main._process(
+        raw, "pottery-vase-001",
+        options=main.Options(wantGlb=True, wantMask=True, wantProfile=True, autoIsolate=True),
+    )
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(result["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    el = float(result.get("viewElevationDeg") or 0.0)
+    assert 20.0 <= el <= 27.0, f"vase-001: góc nâng {el:.1f}° không phải cung ellipse thật (~23.8°)"
+    assert not (result.get("latheMeta") or {}).get("solidTop"), (
+        "vase-001: đỉnh bị đóng kín (solidTop) — ảnh là bình miệng rộng mở"
+    )
+    ext = mesh.bounds[1] - mesh.bounds[0]
+    aspect = float(ext[1]) / max(1e-9, float(max(ext[0], ext[2])))
+    assert 1.27 <= aspect <= 1.33, f"vase-001: H/D {aspect:.3f} ngoài [1.27,1.33] (dáng thạp)"
+    op = result["outerProfile"]
+    R = float(result["latheMeta"]["maxRadius"])
+    rs = np.asarray([p["r"] for p in op], dtype=np.float64) / R
+    assert 0.84 <= float(rs[-1]) <= 0.94, (
+        f"vase-001: bán kính đỉnh {rs[-1]:.3f}R phải là vai bo ~0.88R, không sắc 1.0R hay hẹp 0.28R"
+    )
+    inner_wall, _ = _geometry_radial_inward(mesh)
+    assert int(inner_wall.sum()) >= 200, "vase-001 phải có miệng mở/thành trong"
+
+
+def test_pile_tumbler_mouth_is_narrow_and_dark():
+    """R49: cốc pile vase-005 — tỉ lệ H/D ~1.97 khớp cốc ảnh 2.154; miệng
+    rộng ≈81% đường kính ngoài (thickness 0.22R, trước R48 0.105R → lòng hở
+    89.5% như chậu) và lòng/viền tối lấy từ phễu miệng thật (trước đây lấy
+    median dải sáng của _opening_rows → xám nhạt [178,182,170])."""
+    result, mesh, texture = _process_lathe_glb("vase-005")
+    lm = result["latheMeta"]
+    assert abs(float(lm["thickness"]) / float(lm["maxRadius"]) - 0.22) < 0.01
+    v = np.asarray(mesh.vertices, dtype=np.float64)
+    y = v[:, 1]
+    rad = np.hypot(v[:, 0], v[:, 2])
+    top_rad = rad[y > float(y.max()) - 0.03]
+    assert top_rad.size > 0
+    ratio = float(top_rad.min() / top_rad.max())
+    assert 0.70 <= ratio <= 0.88, (
+        f"vase-005: miệng/lòng tỉ lệ bán kính {ratio:.3f} ngoài [0.70,0.88] (miệng quá rộng/hẹp)"
+    )
+    inner_wall, _ = _geometry_radial_inward(mesh)
+    assert int(inner_wall.sum()) >= 100
+    colors, _uv = _sample_embedded_texture(mesh, texture, inner_wall)
+    luma = float((np.median(colors, axis=0) * np.array([0.299, 0.587, 0.114])).sum())
+    assert luma <= 90.0, (
+        f"vase-005: lòng/viền quá sáng (luma {luma:.1f} > 90) — phải lấy nhóm tối của phễu miệng"
+    )
+
+
+def test_mug_body_texture_excludes_handle_root():
+    """R49: texture thân cốc có quai phải bỏ phần quai nhô ra khi row-normalize
+    (mask đối xứng quanh trục). Trước R49 vùng gốc/bóng quai lọt vào mép phải
+    texture thân → render có vết "khoét" ngay cạnh quai. Test tổng hợp: thân
+    xám hẹp dần ở vai + quai ĐỎ nhô ra trong dải thân; texture đối xứng không
+    được còn pixel đỏ nào."""
+    import io as _io
+
+    from PIL import Image as _Image
+
+    from app import texture as texture_mod
+
+    W = 256
+    base = np.full((W, W, 3), 255, dtype=np.uint8)
+    mask = np.zeros((W, W), dtype=np.uint8)
+    ax = W / 2.0
+    for yy in range(48, 208):
+        # thân thuôn: nửa rộng 40px ở giữa, co còn ~18px ở vai/đáy
+        f = (yy - 48) / 160.0
+        half = 18 + 22 * math.sin(math.pi * f) ** 0.6
+        l, r = int(round(ax - half)), int(round(ax + half))
+        base[yy, l:r + 1] = (205, 205, 205)
+        mask[yy, l:r + 1] = 1
+    # quai đỏ nhô ra bên phải tại đoạn vai (nơi thân hẹp hơn bán kính max):
+    # bắt đầu ngay ngoài mép thân (không đè lên thân) và vẫn nằm trong dải crop
+    for yy in range(56, 120):
+        xs_row = np.nonzero(mask[yy])[0]
+        body_r = int(xs_row.max())
+        l2 = body_r + 1
+        r2 = min(W - 1, int(ax + 60))
+        if r2 >= l2:
+            base[yy, l2:r2 + 1] = (255, 0, 0)
+            mask[yy, l2:r2 + 1] = 1
+    buf = _io.BytesIO()
+    _Image.fromarray(base, mode="RGB").save(buf, format="PNG")
+    max_half = 40.0
+    out_a, _ = texture_mod.build_texture(
+        buf.getvalue(), mask, size=128, body_center=0.5, body_half=(max_half * 1.02) / W,
+        symmetric_body=False,
+    )
+    out_b, _ = texture_mod.build_texture(
+        buf.getvalue(), mask, size=128, body_center=0.5, body_half=(max_half * 1.02) / W,
+        symmetric_body=True,
+    )
+    a = np.asarray(out_a.convert("RGB"), dtype=np.int16)
+    b = np.asarray(out_b.convert("RGB"), dtype=np.int16)
+    red_a = int(((a[:, :, 0] - a[:, :, 1]) > 60).sum())
+    red_b = int(((b[:, :, 0] - b[:, :, 1]) > 60).sum())
+    assert red_a > 0, "test tổng hợp phải tái hiện được lỗi (quai lọt vào texture thân)"
+    assert red_b == 0, f"R49: quai vẫn lọt vào texture thân ({red_b} px đỏ) — mask chưa đối xứng"
+
+
+def test_handle_tube_radius_uniform_no_neck_at_roots():
+    """R49: ống quai không được thắt cổ ở 2 đầu nối (R48: bán kính tụt từ
+    6.3px giữa quai xuống 3.3px ở đầu skeleton → quai thắt cổ + cục lồi ở
+    khớp). Đo tỉ lệ p7/p93 bán kính dọc trục ống sau khi kẹp/smooth."""
+    from app import mesh as mesh_mod
+
+    result, mesh, _texture = _process_lathe_glb("mug-001")
+    assert mesh.is_watertight
+    assert getattr(mesh_mod._handle_tube_from_mask, "last_metrics", None) is not None, (
+        "mug-001 phải dùng ống trục-giữa (không fallback marching cubes)"
+    )
+    ratio = float(getattr(mesh_mod._handle_tube_from_mask, "last_radius_ratio", 0.0))
+    assert ratio >= 0.78, (
+        f"mug-001: ống quai bị thắt cổ (p7/p93 bán kính {ratio:.2f} < 0.78)"
     )

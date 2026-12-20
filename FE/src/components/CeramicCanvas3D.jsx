@@ -1466,7 +1466,9 @@ export default function CeramicCanvas3D({
     });
     renderer.setSize(width, height);
     renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
-    renderer.toneMapping = THREE.ReinhardToneMapping;
+    // R49: NeutralToneMapping (Khronos PBR Neutral) giữ màu men đúng ảnh hơn
+    // Reinhard (Reinhard nén highlight mạnh, làm men trắng/vàng bết màu).
+    renderer.toneMapping = THREE.NeutralToneMapping;
     renderer.toneMappingExposure = 1.0;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;

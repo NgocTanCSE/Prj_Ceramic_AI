@@ -1033,11 +1033,12 @@ def _arc_measurement(mask, model_type="vase"):
     top = _fit_rim_arc(w, max_r)
     if top is None:
         return None
-    # R34: ellipse vành không thể có bán kính > bề rộng lớn nhất silhouette.
-    # Fit ra R > maxR nghĩa là cung bị mask/bo vành làm méo (vase-001: R=1.0006·
-    # maxR, L=23 → đẩy e lên 23.8° trong khi legacy 14.3° khớp H/D thật 1.38);
-    # từ chối fit, quay về fallback cũ thay vì bù chiều cao bằng góc ảo.
-    if top["radius"] > max_r * 1.0001:
+    # R49: bán kính fit lệch ≤2% maxR là nhiễu mask/bo vành (vase-001:
+    # R=1.0077·maxR) — KHÔNG phải cung méo. Trước đây ngưỡng 1.0001 từ chối fit
+    # vase-001 khiến góc nâng rơi về legacy 14.3° (dừng sớm ở vai) trong khi
+    # cung ellipse thật cao ~24° (R·sin e ≈ 24 hàng) → H/D bị kéo cao 1.43 thay
+    # vì ~1.30 và đỉnh bị dựng thành vòm hẹp. Chỉ từ chối khi lệch >2%.
+    if top["radius"] > max_r * 1.02:
         return None
     rim_frac = min(1.2, top["radius"] / max(1e-6, max_r))
     if rim_frac < C.ELEVATION_ARC_MIN_RIM_FRAC:
@@ -1392,13 +1393,27 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
             # hẳn. Trước đây L>=12 bắt nhầm vase-001 là vai vòm nhưng vẫn hở
             # miệng nhỏ (0.26R) tạo vòng cổ lạ; còn vành rộng thật (synthetic
             # L≈R·sin e) lại bị giữ cung → sai H/D ở e cao.
+            # R49: dùng sin(e) của chính fit cung trên (top_fit["sin"]), không
+            # dùng sin_est (góc blend có thể thấp hơn nhiều) và không bao giờ
+            # xếp cung của VÀNH RỘNG (bán kính ≥0.70 maxR, vd vase-001
+            # R=57.9/57.5) là vai vòm kín — làm vậy đỉnh bị dựng thành vòm
+            # hẹp 0.28R + nắp phẳng như "nắp lồng" thay vì miệng rộng.
+            is_wide_rim = top_fit["radius"] >= C.VASE_WIDE_RIM_FRAC * top_fit["maxR"]
             is_dome_shoulder = (
-                top_fit["L"] >= 12
-                and top_fit["L"] >= 1.5 * float(top_fit["radius"]) * float(sin_est)
+                (not is_wide_rim)
+                and top_fit["L"] >= 12
+                and top_fit["L"] >= 1.5 * float(top_fit["radius"]) * float(top_fit["sin"])
             )
             if is_dome_shoulder:
                 top_cap = 0
-            elif top_fit["radius"] >= C.VASE_WIDE_RIM_FRAC * top_fit["maxR"]:
+            elif is_wide_rim and top_fit["L"] >= 12:
+                # R49: vành rộng + cung ellipse dài (vai bo tròn, vd vase-001
+                # L=29 ≈ 1.2·R·sin e): cắt sát tuyến làm vành thành ống sắc
+                # cạnh, đỉnh phẳng 1.0R → silhouette top5 rộng hơn ảnh 7.6pp.
+                # Giữ lại phần đầu cung (~0.42L) làm vai bo: đỉnh 0.89R rồi
+                # loe dần ra maxR, khớp ảnh và trông như gốm thật.
+                top_cap = max(2, int(round(0.42 * float(top_fit["L"]))))
+            elif is_wide_rim:
                 # Miệng loe rộng (bán kính cung trên ≈ maxR): cắt đủ cung +2
                 # để vành không bị hụt bán kính; miệng/thân thuôn giữ -2.
                 top_extra = 2

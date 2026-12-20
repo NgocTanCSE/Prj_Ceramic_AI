@@ -186,7 +186,8 @@ def build_surface_maps(texture, relief, normal_min=0.35):
 
 
 def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10,
-                  fade=0.0, plan=None, body_center=None, body_half=None):
+                  fade=0.0, plan=None, body_center=None, body_half=None,
+                  symmetric_body=False):
     img = _to_rgba(image_bytes)
     native = np.asarray(mask) > 0
     trimmed_mask = _erode(native, rounds=1)
@@ -242,6 +243,31 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
             bx1 = int(round(max(bx0 + 2, min(img.width - 1, cx_img + half_img))))
             img = img.crop((bx0, 0, bx1 + 1, img.height))
             full_mask = full_mask[:, bx0:bx1 + 1]
+            if symmetric_body:
+                # R49: cốc có quai — mask thân phải ĐỐI XỨNG quanh trục. Hàng
+                # nào có quai nhô ra (bề rộng một phía lớn hơn hẳn phía kia)
+                # thì cắt về bán kính phía thân sạch. Trước R48 texture thân
+                # lấy cả gốc/bóng quai ở mép phải rồi row-normalize kéo rộng →
+                # vết quai "khoét" lên mặt thân ngay cạnh quai (nhìn như thủng).
+                axis_col = cx_img - bx0
+                hh, ww = full_mask.shape
+                for yy in range(hh):
+                    row = full_mask[yy]
+                    xs_r = np.flatnonzero(row)
+                    if xs_r.size == 0:
+                        continue
+                    l_r, r_r = int(xs_r[0]), int(xs_r[-1])
+                    lr = max(0.0, axis_col - l_r)
+                    rr_ = max(0.0, r_r - axis_col)
+                    mx = max(lr, rr_)
+                    if mx > 1e-6 and (mx - min(lr, rr_)) / mx > 0.03:
+                        br = min(lr, rr_)
+                        lo_r = max(0, int(math.floor(axis_col - br)))
+                        hi_r = min(ww - 1, int(math.ceil(axis_col + br)))
+                        newrow = np.zeros_like(row)
+                        if hi_r >= lo_r:
+                            newrow[lo_r:hi_r + 1] = row[lo_r:hi_r + 1]
+                        full_mask[yy] = newrow
 
         img = _resize_to(img, size)
         mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.BILINEAR)
@@ -423,6 +449,50 @@ def _opening_rows(photo, base, photo_w, lift_min=55.0, smooth_max=3.0,
     return None
 
 
+def estimate_pile_mouth_color(image_bytes, mask):
+    """R49: màu lòng/viền miệng cho ảnh pile — lấy từ phễu miệng của vùng
+    MỘT vật đã tách (textureMask), không lấy từ cả chồng hay hàng viền sáng.
+
+    Trong ảnh pile (cốc men tối), hàng trên cùng của vùng vật là cung ellipse
+    miệng: viền men bắt sáng rất sáng + lòng cốc tối. `_opening_rows` thấy
+    dải sáng ở đỉnh nên lấy median sáng làm màu lòng → lòng/viền thành xám
+    nhạt như chậu. Ở đây lấy 15% hàng trên của vùng, chọn nhóm pixel TỐI
+    nhất (luma ≤ percentile 15) — đúng lòng/phần khuất của miệng — rồi lấy
+    median màu.
+    """
+    mask_bool = np.asarray(mask) > 0
+    if mask_bool.size == 0 or int(mask_bool.sum()) < 16:
+        return None
+    image = Image.open(io.BytesIO(image_bytes)).convert("RGB")
+    h_m, w_m = mask_bool.shape
+    if image.size != (w_m, h_m):
+        mask_full = np.asarray(
+            Image.fromarray((mask_bool * 255).astype(np.uint8)).resize(
+                image.size, Image.BILINEAR
+            )
+        ) > 128
+    else:
+        mask_full = mask_bool
+    ys, xs = np.nonzero(mask_full)
+    if xs.size < 16:
+        return None
+    y0, y1 = int(ys.min()), int(ys.max())
+    span = max(1, y1 - y0 + 1)
+    top_h = max(3, int(round(span * 0.15)))
+    rgb = np.asarray(image, dtype=np.float64)
+    patch_mask = np.zeros_like(mask_full)
+    patch_mask[y0:y0 + top_h] = mask_full[y0:y0 + top_h]
+    cols = rgb[patch_mask]
+    if cols.shape[0] < 8:
+        return None
+    luma = cols @ np.array([0.299, 0.587, 0.114])
+    thr = float(np.percentile(luma, 15))
+    dark = cols[luma <= thr]
+    if dark.shape[0] < 3:
+        return None
+    return np.median(dark, axis=0)
+
+
 def estimate_mouth_color(image_bytes, mask, elevation_deg):
     """Màu trung vị của vùng miệng/lòng nhìn thấy trong ảnh gốc.
 
@@ -460,7 +530,7 @@ def estimate_mouth_color(image_bytes, mask, elevation_deg):
 
 
 def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
-                        photo_mouth_color=None):
+                        photo_mouth_color=None, inner_color_override=None):
     if size is None:
         size = front.width
     size = max(16, int(size))
@@ -531,6 +601,14 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
             inner_color = base_vec.copy()
         else:
             inner_color = estimate
+
+    if inner_color_override is not None:
+        # R49: ảnh pile — màu lòng/viền lấy từ nhóm tối của phễu miệng (xem
+        # estimate_pile_mouth_color) thay vì dải sáng do _opening_rows bắt nhầm.
+        inner_color = np.clip(
+            np.asarray(inner_color_override, dtype=np.float64).reshape(3), 0.0, 255.0
+        )
+        has_mouth_color = True
 
     # R12: phần texture ngoài dải ảnh (mặt sau mô hình) KHÔNG được là một mảng
     # phẳng màu men. Nếu phẳng, vành/bevel ở mặt sau lấy đúng màu men trong khi

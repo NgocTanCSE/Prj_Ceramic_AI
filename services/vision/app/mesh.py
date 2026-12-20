@@ -400,66 +400,13 @@ def _handle_tube_from_mask(crop, info):
     px = _smooth_1d(px, sig_path)
     py = _smooth_1d(py, sig_path)
     rr = np.maximum(0.5, _smooth_1d(rr, sig_r))
-    # --- kéo hai đầu lún vào thân (theo hướng về trục) để che mặt cắt ---
-    outward = 1.0 if float(info.get("outward", 1.0)) >= 0 else -1.0
-    def extend_end(px_arr, py_arr, rr_arr, at_start):
-        # R48b: nối đầu ống vào thân bằng cung Bezier tiếp tuyến liên tục với
-        # trục quai (không bẻ góc vuông như R48a — gây vết gấp ở khớp trên),
-        # đầu trong thân nằm ngang theo phương bán kính và lún sâu r+4px.
-        inw = np.array([-outward, 0.0])
-        if at_start:
-            B = np.array([px_arr[0], py_arr[0]])
-            tf = np.array([px_arr[min(4, len(px_arr) - 1)] - px_arr[0],
-                           py_arr[min(4, len(py_arr) - 1)] - py_arr[0]])
-            r_end = float(rr_arr[0])
-            rest_x, rest_y, rest_r = px_arr, py_arr, rr_arr
-        else:
-            B = np.array([px_arr[-1], py_arr[-1]])
-            tf = np.array([px_arr[-1] - px_arr[max(0, len(px_arr) - 5)],
-                           py_arr[-1] - py_arr[max(0, len(py_arr) - 5)]])
-            r_end = float(rr_arr[-1])
-            rest_x, rest_y, rest_r = px_arr, py_arr, rr_arr
-        tn = float(np.linalg.norm(tf))
-        if tn < 1e-6:
-            tf = np.array([outward, 0.0])
-        else:
-            tf = tf / tn
-        # R48c: bán kính đoạn chôn trong thân lấy ≥0.85 trung vị ống (đầu
-        # skeleton ở vùng mảnh sát thân bị nhỏ → ống thắt cổ & hở khớp); kéo
-        # sâu thêm 8px để nắp ống nằm hẳn trong thân, không lộ vết cắt.
-        r_tail = max(r_end, 0.85 * float(np.median(rr_arr)))
-        ext_len = r_tail + 8.0
-        n_ext = max(4, int(round(ext_len / max(1e-6, step_px))))
-        A = B + inw * ext_len
-        if at_start:
-            # A -> B, tiếp tuyến tại B = tf (hướng đi tiếp vào vòng quai)
-            P0, P3 = A, B
-            P1 = A - inw * (0.45 * ext_len)
-            P2 = B - tf * (0.55 * ext_len)
-            ss = np.linspace(0.0, 1.0, n_ext + 1)[:-1]  # bỏ B (đã có)
-            rev = True
-        else:
-            # B -> A, tiếp tuyến tại B = tf, tại A = inw (chui ngang vào thân)
-            P0, P3 = B, A
-            P1 = B + tf * (0.55 * ext_len)
-            P2 = A - inw * (0.45 * ext_len)
-            ss = np.linspace(0.0, 1.0, n_ext + 1)[1:]   # bỏ B (đã có)
-            rev = False
-        if rev:
-            ss = ss[::-1]
-        ex = ((1-ss)**3)*P0[0] + 3*((1-ss)**2)*ss*P1[0] + 3*(1-ss)*(ss**2)*P2[0] + (ss**3)*P3[0]
-        ey = ((1-ss)**3)*P0[1] + 3*((1-ss)**2)*ss*P1[1] + 3*(1-ss)*(ss**2)*P2[1] + (ss**3)*P3[1]
-        er = np.full_like(ss, r_tail)
-        if at_start:
-            return (np.concatenate([ex, rest_x]),
-                    np.concatenate([ey, rest_y]),
-                    np.concatenate([er, rest_r]))
-        return (np.concatenate([rest_x, ex]),
-                np.concatenate([rest_y, ey]),
-                np.concatenate([rest_r, er]))
     # R48: kiểm tra ống trục-giữa tái tạo đúng silhouette mask trước khi kéo
     # đầu vào thân (IoU + sai lệch biên ngoài theo hàng). Lệch nhiều (mask có
     # móc/dị dạng như mug-005) → trả None để rơi về marching-cubes R43.
+    # R49: kiểm tra trên bán kính DT gốc (trước khi kẹp) — kẹp bán kính là bước
+    # làm mượt thị giác, làm lệch IoU xuống dưới ngưỡng oan cho quai tốt
+    # (mug-006: IoU 0.809 → 0.790 khi kẹp, prof_err vẫn 0.08) và đẩy nó về
+    # marching-cubes gợn.
     recon = np.zeros((mask_u8.shape[0] * up, mask_u8.shape[1] * up), dtype=np.uint8)
     for _i in range(len(px)):
         cv2.circle(recon, (int(round(px[_i] * up)), int(round(py[_i] * up))),
@@ -491,9 +438,75 @@ def _handle_tube_from_mask(crop, info):
         prof_err = float(np.max(np.abs(pm[valid] - pr[valid]))) / extent_px
     if iou < 0.80 or prof_err > 0.22:
         return None
+    # R49: đầu skeleton nằm ở góc lòng/root – DT nhỏ đi ~50% (3.3px so 6.3px
+    # giữa quai) nên ống bị THẮT CỔ ở khớp, còn khúc uốn ở đầu bị phình như
+    # "cục". Kẹp bán kính ống quanh trung vị thật (≥0.92r, ≤1.12r) rồi làm
+    # trơn nhẹ → ống đều, khớp dày như ảnh.
+    r_ref = float(np.median(rr))
+    rr = np.clip(rr, 0.92 * r_ref, 1.12 * r_ref)
+    rr = _smooth_1d(rr, sig_r)
+    # R49: cắt đoạn đuôi skeleton bị mảnh/cụt ở hai đầu (arc ~0.8r) rồi nối
+    # vào thân bằng Bezier từ điểm M trên vòng quai (đã đủ dày) chui ngang
+    # vào thân. Trước R48c nối từ chính endpoint với tiếp tuyến hướng lên →
+    # Bezier vòng xuống dưới rồi mới lên, tạo cục lồi trong lòng quai.
+    outward = 1.0 if float(info.get("outward", 1.0)) >= 0 else -1.0
+    inw = np.array([-outward, 0.0])
+
+    def _trim_and_extend(px_arr, py_arr, at_start):
+        seg_t = np.hypot(np.diff(px_arr), np.diff(py_arr))
+        s_t = np.concatenate([[0.0], np.cumsum(seg_t)])
+        tot = float(s_t[-1])
+        trim_len = min(0.45 * tot, 0.8 * r_ref)
+        # điểm M trên trục, cách đầu một đoạn trim_len
+        m_s = trim_len if at_start else tot - trim_len
+        M = np.array([float(np.interp(m_s, s_t, px_arr)),
+                      float(np.interp(m_s, s_t, py_arr))])
+        if at_start:
+            j = int(np.searchsorted(s_t, min(tot, m_s + 1.2 * r_ref)))
+            j = min(max(j, 1), len(px_arr) - 1)
+            tM = np.array([px_arr[j] - px_arr[0], py_arr[j] - py_arr[0]])
+        else:
+            j = int(np.searchsorted(s_t, max(0.0, m_s - 1.2 * r_ref))) - 1
+            j = max(0, min(j, len(px_arr) - 2))
+            tM = np.array([px_arr[-1] - px_arr[j], py_arr[-1] - py_arr[j]])
+        tn = float(np.linalg.norm(tM))
+        tM = tM / tn if tn > 1e-6 else np.array([outward, 0.0])
+        # A: tâm ống nằm hẳn trong thân, ngang theo phương bán kính
+        ext_len = r_ref + 10.0
+        A = M + inw * ext_len
+        # Bezier bậc 3: tại A tiếp tuyến hướng RA (outward), tại M tiếp tuyến
+        # trùng hướng đi của trục quai (tM) → khớp trơn, không gấp khúc.
+        L = float(np.linalg.norm(M - A))
+        n_ext = max(4, int(round((L + 2.0 * r_ref) / max(1e-6, step_px))))
+        if at_start:
+            # đi từ A (trong thân) → M (ra quai)
+            P0, P3 = A, M
+            P1 = A + (M - A) * 0.35 + np.array([outward, 0.0]) * (0.15 * L)
+            P2 = M - tM * (0.45 * L)
+            ss = np.linspace(0.0, 1.0, n_ext + 1)[:-1]
+        else:
+            # đi từ M (từ quai) → A (chui vào thân)
+            P0, P3 = M, A
+            P1 = M + tM * (0.45 * L)
+            P2 = A + (M - A) * 0.35 - np.array([outward, 0.0]) * (0.15 * L)
+            ss = np.linspace(0.0, 1.0, n_ext + 1)[1:]
+        ex = ((1-ss)**3)*P0[0] + 3*((1-ss)**2)*ss*P1[0] + 3*(1-ss)*(ss**2)*P2[0] + (ss**3)*P3[0]
+        ey = ((1-ss)**3)*P0[1] + 3*((1-ss)**2)*ss*P1[1] + 3*(1-ss)*(ss**2)*P2[1] + (ss**3)*P3[1]
+        return ex, ey, M, trim_len
+
+    # cắt hai đầu trục theo arc-length rồi nối Bezier vào thân
+    ex_s, ey_s, M_s, trim_s = _trim_and_extend(px, py, True)
+    ex_e, ey_e, M_e, trim_e = _trim_and_extend(px, py, False)
+    seg_c = np.hypot(np.diff(px), np.diff(py))
+    s_c = np.concatenate([[0.0], np.cumsum(seg_c)])
+    mid = (s_c >= trim_s) & (s_c <= s_c[-1] - trim_e)
+    px = np.concatenate([ex_s, px[mid], ex_e])
+    py = np.concatenate([ey_s, py[mid], ey_e])
+    rr = np.concatenate([np.full(len(ex_s), r_ref),
+                         np.interp(s_c[mid], s_c, rr),
+                         np.full(len(ex_e), r_ref)])
+    px, py, rr = px, py, rr
     _handle_tube_from_mask.last_metrics = (round(iou, 3), round(prof_err, 3))
-    px, py, rr = extend_end(px, py, rr, True)
-    px, py, rr = extend_end(px, py, rr, False)
     # R48c: resample đều + làm trơn nhẹ TOÀN bộ trục (kể cả đoạn nối) để bán
     # kính/tiếp tuyến biến đổi liên tục tại khớp quai–thân, không tạo nếp gấp.
     seg2 = np.hypot(np.diff(px), np.diff(py))
@@ -509,6 +522,12 @@ def _handle_tube_from_mask(crop, info):
         px = _smooth_1d(px, 1.0 / max(1e-6, step2))
         py = _smooth_1d(py, 1.0 / max(1e-6, step2))
         rr = np.maximum(0.5, _smooth_1d(rr, 1.0 / max(1e-6, step2)))
+        rr = np.clip(rr, 0.92 * r_ref, 1.12 * r_ref)
+    # R49: tỉ lệ bán kính nhỏ/lớn dọc trục ống (guard chống thắt cổ ở khớp;
+    # R48 trước sửa: 3.3/6.8 ≈ 0.49).
+    _handle_tube_from_mask.last_radius_ratio = float(
+        np.percentile(rr, 7) / max(1e-9, np.percentile(rr, 93))
+    )
     # --- dựng ống tròn trong toạ độ mask-pixel rồi map sang world ---
     n = len(px)
     tangent = np.stack([np.gradient(px), np.gradient(py)], axis=1)

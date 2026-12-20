@@ -1513,3 +1513,59 @@ E2E `photo-3d-real` 24/24 + `photo-camera` PASS (**25 passed**). Docker rebuilt 
 H/D 1.429; vase-005 1.742; mug-001 0.584; vase-006 1.929 — watertight. Ảnh app :3000:
 `r46_default_mug-001.png` (quai ống tròn mượt có hạt men), `r46_default_vase-001.png` (đỉnh
 liền phẳng màu, nét hơn), `r46_default_vase-005.png` (cốc đúng tỉ lệ).
+
+---
+
+## R49. Hình + texture + màu: miệng rộng vase-001, cốc pile đúng tỉ lệ/miệng, quai hết thắt cổ, màu Neutral
+
+**Người dùng báo (sau R48):** vẫn thấy 3 vấn đề cũ (quai cốc chưa mịn; chiều cao + miệng bình hoa
+vase-001 & pile vase-005); "màu sắc nếu fix không có vấn đề thì cứ fix nhẹ".
+
+**Bất biến R49:**
+1. **Silhouette vase miệng rộng (silhouette.py):**
+   - Ngưỡng từ chối fit cung trên `max_r*1.0001` → `1.02`: vase-001 fit R=1.0077·maxR là cung
+     ellipse thật (L=29); trước bị từ chối nên góc nâng rơi về legacy 14.3° → H/D 1.43, đỉnh bị
+     dựng thành vòm hẹp. Nay e=**23.8°** (đúng cung ellipse), H/D **1.301**.
+   - `is_dome_shoulder` dùng `top_fit["sin"]` và không xếp vành rộng `radius ≥ 0.70·maxR` là vai
+     vòm kín → vase-001 hết "nắp lồng".
+   - Vành rộng + cung dài `L≥12`: giữ đầu cung `top_cap = 0.42·L` làm vai bo; đỉnh 0.881R loe ra
+     maxR, thành trong mở (13568 đỉnh hướng vào tâm), không `solidTop`.
+2. **Pile vase-tumbler (shape_specs.py + detail_check.py):** height 1.915→**2.165** (H/D 1.970),
+   thickness_ratio 0.105→**0.22** (lòng ≈77–81% đường kính ngoài, vành dày như ảnh). Bbox Voronoi
+   MỘT cốc trong ảnh vase-005 là 39×84 px → tỉ lệ 2.154 (dải cũ [1.45,1.80] dựa số đo 1.90 sai
+   của R47); `detail_check` mục 1 → [1.85,2.10], mục 5 bỏ hardcode [1.84,2.00], so trực tiếp
+   `textureRegion.sizePx` ±4% như mục 4. Đo được H/D 1.970, chiếu FE 2.118 vs cốc ảnh 2.154 (−1.6%).
+3. **Lòng/viền miệng pile (texture.py + main.py):** `estimate_pile_mouth_color` lấy median nhóm
+   tối nhất (luma ≤ p15) của 15% hàng trên vùng MỘT vật (`tex_mask`), truyền `inner_color_override`
+   khi `fromPile` → lòng/viền vase-005 [47,48,35] (luma 45), trước là xám nhạt [178,182,170] do
+   `_opening_rows` bắt nhầm dải sáng đỉnh.
+4. **Texture thân cốc có quai (texture.py + main.py):** `symmetric_body=True` khi mug có handle —
+   mask thân cắt đối xứng quanh trục (bỏ phần quai nhô ra) trước row-normalize → hết vệt "khoét"
+   cạnh quai trên thân. Test tổng hợp quai đỏ: 1378 px lọt vào → 0.
+5. **Quai cốc (mesh.py):** kiểm tra tái tạo silhouette (IoU/prof_err) trên bán kính DT gốc TRƯỚC
+   khi kẹp (kẹp làm mug-006 rơi oan 0.809→0.790 dù prof_err 0.073), rồi kẹp bán kính ống
+   `[0.92,1.12]·median` + smooth, cắt đuôi skeleton mảnh `0.8r`, nối vào thân bằng Bezier tiếp
+   tuyến từ điểm M (chôn ngang `r+10px`), resample + smooth + kẹp lại. p7/p93 bán kính: mug-001
+   0.901, mug-003 0.869, mug-004 0.839, mug-006 0.823 (trước ~0.49 thắt cổ); mug-005 vẫn fallback
+   có chủ đích (prof_err 0.318 > 0.22 do mask dị dạng). `last_radius_ratio` làm guard test.
+6. **Màu FE (CeramicCanvas3D.jsx — 1 dòng):** `ReinhardToneMapping` → `NeutralToneMapping`
+   (Khronos PBR Neutral) giữ men trắng/vàng đúng ảnh hơn; mean vùng trung tâm mug-001
+   [188,187,183]→[208,206,200], vase-001 [157,164,134]→[183,194,144] (`color_cmp_*`).
+7. **Test mới:** `test_wide_rim_vase_keeps_round_shoulder_and_open_top`,
+   `test_pile_tumbler_mouth_is_narrow_and_dark`, `test_mug_body_texture_excludes_handle_root`,
+   `test_handle_tube_radius_uniform_no_neck_at_roots`; cập nhật test pile dùng `textureRegion.sizePx`.
+
+**Bằng chứng (đỏ → xanh):**
+- `detail_check` 0 FAIL: vase-001 projected 1.430 vs ảnh 1.448 (−1.3%), top cliff 0.029; vase-005
+  H/D 1.970 và projected 2.118 vs cốc ảnh 2.154 (−1.6%); handle maxDiff mug-001 0.163, mug-003
+  0.089, mug-004 0.146, mug-005 0.198, mug-006 0.111 (≤0.32).
+- `shape_truth` 0 FAIL/24: vase-001 rim5 **4.3pp ≤5** (trước 7.6pp), rim10 2.3, IoU 0.974, H/D
+  chiếu khớp; `surface_check` 0 FAIL/24; `fidelity` PASS; `golden24` 14 ok + 10 partial + 0 rejected;
+  `outline_check` PASS; `pytest` **39 passed**.
+- E2E `photo-3d-real` 24/24 + `photo-camera` + `mug-handle`: **26 passed**. Docker rebuilt `vision`
+  (build_r49_final) + `fe` (Neutral); sha256 host↔container khớp 5 file vision
+  (main/mesh/shape_specs/silhouette/texture).
+- Live API :8000: mug-001 H/D **0.584** watertight; vase-001 H/D **1.302** watertight, elev 23.6;
+  vase-005 H/D **1.970** watertight (textureRegion 40×84 ở longEdge 256). Ảnh app :3000:
+  `color_after_mug-001.png`, `color_after_vase-001.png`, `color_after_vase-005.png`,
+  `cmp_r49b_*.png`, `mug_r49b_zoom.png`.

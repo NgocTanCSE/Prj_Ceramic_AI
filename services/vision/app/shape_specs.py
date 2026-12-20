@@ -52,9 +52,15 @@ TALL = {
     # mask 256px cao/rộng ≈ 1.87 (cốc trái) và 1.90 (cốc trước) → cốc 3D lùn/mập
     # hơn ảnh. 1.741 cho chiếu ≈1.906 khớp cốc thật.
     "vase-tumbler": {
-        "height": 1.915,
+        # R49: cốc đơn trong ảnh pile đo trên vùng Voronoi một cốc (39×84 px)
+        # có tỉ lệ ảnh H/W = 2.154. Chiếu ở góc mặc định FE (0.24 rad) cần
+        # H/D ≈ 1.97 (trước R47/R48 1.742 → chiếu 1.93, vẫn lùn/hụt so 2.15).
+        "height": 2.165,
         "radius": 0.55,
-        "thickness_ratio": 0.105,
+        # R49: miệng cốc trong ảnh chỉ rộng ≈77% đường kính ngoài (vành dày
+        # men tối); thickness_ratio 0.105 để lòng hở 89.5% → nhìn như chậu
+        # rộng miệng. 0.22 cho lòng ≈77% và vành bo dày như ảnh.
+        "thickness_ratio": 0.22,
         "foot_ratio": 0.82,
         "foot_height_ratio": 0.035,
         "rim_round_ratio": 0.115,

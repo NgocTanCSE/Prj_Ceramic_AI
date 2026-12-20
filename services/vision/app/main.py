@@ -252,7 +252,8 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
             body_center = float(axis_px) / mask_w
             body_half = float(max_r_px) * 1.02 / mask_w
         texture_image, texture_meta = texture_mod.build_texture(
-            raw, tex_mask, plan=plan, body_center=body_center, body_half=body_half
+            raw, tex_mask, plan=plan, body_center=body_center, body_half=body_half,
+            symmetric_body=bool(shape.get("modelType") == "mug" and meta.get("handle")),
         )
         if options.wantMask:
             # Nội bộ cho cổng đo: mask MÀ texture dùng (với pile là một vật đã
@@ -296,12 +297,21 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
             )
             result["uvMode"] = "planar-top"
         else:
-            photo_mouth_color = texture_mod.estimate_mouth_color(
-                raw, mask, shape.get("viewElevationDeg")
-            )
+            from_pile = bool((shape.get("metrics") or {}).get("fromPile"))
+            if from_pile:
+                # R49: ảnh pile — lòng/viền lấy từ phễu miệng của vùng MỘT vật
+                # (tex_mask), không lấy từ mask cả chồng.
+                photo_mouth_color = texture_mod.estimate_pile_mouth_color(raw, tex_mask)
+                inner_override = photo_mouth_color
+            else:
+                photo_mouth_color = texture_mod.estimate_mouth_color(
+                    raw, mask, shape.get("viewElevationDeg")
+                )
+                inner_override = None
             lathe_texture, front_frac, mouth_band, inner_uv = texture_mod.build_lathe_texture(
                 texture_image, texture_meta.get("baseColor") or [236, 232, 220],
                 photo_mouth_color=photo_mouth_color,
+                inner_color_override=inner_override,
             )
             final_texture = lathe_texture
             normal_img, rough_img = texture_mod.build_surface_maps(

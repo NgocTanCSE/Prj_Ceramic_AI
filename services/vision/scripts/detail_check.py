@@ -42,13 +42,16 @@ SAMPLES = "FE/src/data/processed"
 PILE_SAMPLES = ("bowl-001", "bowl-003", "bowl-006", "vase-005")
 PILE_ASPECT_BAND = {
     "bowl": (0.42, 0.56),
-    "vase": (1.45, 1.80),
+    # R49: vùng Voronoi MỘT cốc trong ảnh vase-005 là 39×84 px (tỉ lệ ảnh
+    # 2.154); bỏ phóng đại theo góc nâng (góc mặc định FE 0.24 rad) ra H/D
+    # thật ≈1.97. Dải cũ 1.45–1.80 dựa trên số đo sai 1.90 của R47 nên vẫn
+    # để cốc lùn hơn ảnh ~11%; xem mục 5 so trực tiếp với vùng ảnh.
+    "vase": (1.85, 2.10),
 }
 PILE_REGION_ASPECT_MAX_ERR = 0.05
 TOP_CLIFF_MAX = 0.10
 HANDLE_PROFILE_MAX_DIFF = 0.32
 ASPECT_MATCH_MAX = 0.04
-PILE_VASE_PROJ_BAND = (1.84, 2.00)
 MUG_SAMPLES = ("mug-001", "mug-003", "mug-004", "mug-005", "mug-006")
 
 
@@ -291,9 +294,11 @@ def main_entry():
                     f"{name}: tỉ lệ mesh chiếu {proj:.3f} lệch ảnh {src:.3f} ({err * 100:+.1f}%)"
                 )
 
-    # 5) Pile vase: cốc mẫu chiếu ở góc mặc định FE phải khớp tỉ lệ cốc đơn trong
-    # ảnh (cốc trái 1.87, cốc trước 1.90 — đo trên mask 256px). Trước R47 H/D
-    # 1.65 cho chiếu 1.814 → cốc lùn/mập hơn ảnh.
+    # 5) Pile vase: cốc mẫu chiếu ở góc mặc định FE phải khớp tỉ lệ vùng MỘT
+    # cốc đã chọn làm texture trong ảnh (R49: đo trực tiếp bbox textureRegion
+    # 39×84 px → 2.154; trước đây hardcode [1.84,2.00] từ số đo sai 1.90 nên
+    # H/D 1.742 bị coi là đạt dù chiếu ra 1.93 lệch ảnh -10%). Ngưỡng ±4%
+    # giống mục 4.
     for name in PILE_SAMPLES:
         raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
         res = main._process(
@@ -311,15 +316,24 @@ def main_entry():
         proj = float(np.ptp(v[:, 1] * math.cos(er) - v[:, 2] * math.sin(er))) / max(
             1e-9, float(np.ptp(v[:, 0]))
         )
-        lo, hi = PILE_VASE_PROJ_BAND
-        ok = lo <= proj <= hi
+        region = (res.get("metrics") or {}).get("textureRegion") or {}
+        size_px = region.get("sizePx") or []
+        if len(size_px) == 2 and size_px[0] > 0:
+            src = float(size_px[1]) / float(size_px[0])
+        else:
+            mask = _mask(res)
+            ys, xs = np.nonzero(mask)
+            src = float(ys.max() - ys.min() + 1) / float(xs.max() - xs.min() + 1)
+        err = (proj - src) / max(1e-9, src)
+        ok = abs(err) <= ASPECT_MATCH_MAX
         print(
-            f"{name:9s} pile vase projected H/W={proj:.3f} "
-            f"band=[{lo:.2f},{hi:.2f}] -> {'PASS' if ok else 'FAIL'}"
+            f"{name:9s} pile vase projected H/W={proj:.3f} vs single-cup photo={src:.3f} "
+            f"err={err * 100:+.1f}% (±{ASPECT_MATCH_MAX * 100:.0f}%) -> {'PASS' if ok else 'FAIL'}"
         )
         if not ok:
             failures.append(
-                f"{name}: pile vase chiếu ra {proj:.3f} ngoài dải cốc ảnh [{lo:.2f},{hi:.2f}]"
+                f"{name}: pile vase chiếu ra {proj:.3f} lệch cốc ảnh {src:.3f} "
+                f"({err * 100:+.1f}%)"
             )
 
     print("\n" + "=" * 96)
