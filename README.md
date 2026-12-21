@@ -1,6 +1,24 @@
+<!--
+  Copyright (c) 2026 Lê Ngọc Tân (https://github.com/NgocTanCSE)
+
+  Licensed under the Apache License, Version 2.0 (the "License");
+  you may not use this file except in compliance with the License.
+  You may obtain a copy of the License at
+
+      http://www.apache.org/licenses/LICENSE-2.0
+
+  Unless required by applicable law or agreed to in writing, software
+  distributed under the License is distributed on an "AS IS" BASIS,
+  WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+  See the License for the specific language governing permissions and
+  limitations under the License.
+-->
+
 # GỐM VIỆT • 3D CERAMIC DESIGN STUDIO & WORKSHOP O2O PLATFORM (MVP)
 
 Dự án nền tảng thương mại điện tử kết hợp trải nghiệm thực tế ảo (3D WebGL) và dịch vụ O2O (Online-to-Offline) cho làng gốm mỹ nghệ truyền thống Việt Nam — trọng tâm Làng gốm Biên Hòa (Tân Vạn, Đồng Nai).
+
+**Bản quyền (c) 2026 Lê Ngọc Tân ([GitHub: NgocTanCSE](https://github.com/NgocTanCSE)).** Dự án được phát hành theo giấy phép [Apache License 2.0](LICENSE).
 
 ---
 

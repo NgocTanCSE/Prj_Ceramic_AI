@@ -1,6 +1,8 @@
 {
   "name": "ceramic-craft-api",
   "version": "1.0.0",
+  "license": "Apache-2.0",
+  "author": "Lê Ngọc Tân (https://github.com/NgocTanCSE)",
   "description": "AI & Generative Co-Creator Engine for Ceramic Platform",
   "main": "server.js",
   "type": "module",

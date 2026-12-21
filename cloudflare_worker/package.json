@@ -1,6 +1,8 @@
 {
   "name": "ceramic-ai-3d",
   "version": "0.1.0",
+  "license": "Apache-2.0",
+  "author": "Lê Ngọc Tân (https://github.com/NgocTanCSE)",
   "description": "Cloudflare Worker: photo -> silhouette -> 3D lathe points (pure JS) + AI image editing via Workers AI. Deploys image to Cloudflare Pages (FE: Three.js lathe 3D).",
   "private": true,
   "type": "module",

@@ -1,6 +1,8 @@
 {
   "name": "ceramic-craft-be",
   "version": "1.0.0",
+  "license": "Apache-2.0",
+  "author": "Lê Ngọc Tân (https://github.com/NgocTanCSE)",
   "description": "Backend Core Service for Ceramic Craft-Tech E-Commerce & Workshop Platform",
   "main": "server.js",
   "type": "module",
