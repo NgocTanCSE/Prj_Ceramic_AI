@@ -26,7 +26,7 @@ def _front_uv(mesh):
 
 
 def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None,
-              elevation_deg=0.0):
+              elevation_deg=0.0, solid_top=False):
     verts = mesh.vertices
     x = verts[:, 0]
     y = verts[:, 1]
@@ -115,6 +115,13 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
         (t > 0.985) & (normals[:, 1] > 0.15)
     )
 
+    # R50: vật ĐÓNG ĐỈNH (nắp+núm, solidTop) không có lòng/miệng. Trước đây
+    # các điều kiện "inner" (normal hướng lên ở đỉnh / t>0.985) gán nắp vào
+    # swatch phẳng → nắp mất hoa văn/viền nâu và trông như khối trơn. Tắt hẳn
+    # nhánh inner cho solid_top; nắp dùng chính phép chiếu ảnh (decal).
+    if solid_top:
+        inner = np.zeros_like(inner)
+
     if vband is not None:
         foot_v, rim_v = float(vband[0]), float(vband[1])
         foot_v = min(0.98, max(0.0, foot_v))
@@ -148,12 +155,40 @@ def _decal_uv(mesh, front_frac=0.78, vband=None, vband_mouth=None, inner_uv=None
     phi = np.arctan2(x, z)
     u = float(front_frac) * (0.5 + 0.5 * np.sin(phi))
 
+    # R50: mặt TRÊN của nắp (normal hướng lên) chiếu thẳng theo x (planar
+    # ngang) vào ảnh, thay vì u theo sin(phi) của thành trụ (gây kéo hoa văn/
+    # màu núm thành vòng quanh nắp). v vẫn là phép chiếu S của ảnh.
+    if solid_top:
+        top_face = normals[:, 1] > 0.15
+        if bool(top_face.any()):
+            body_r = max(1e-6, float(np.percentile(radius, 99.0)))
+            u_top = float(front_frac) * 0.5 * (
+                1.0 + np.clip(x / body_r, -1.0, 1.0)
+            )
+            u = np.where(top_face, u_top, u)
+
     # R31: mặt trong + đáy lòng + vành miệng dùng MỘT swatch phẳng duy nhất do
     # build_lathe_texture ghi vào vùng texture ngoài mặt ngoài sử dụng; u/v hằng
     # nên không quét qua nhiều hàng ảnh ngoài. Fallback cũ giữ cho caller không
     # truyền inner_uv.
     if inner.any():
-        if inner_uv is not None:
+        if isinstance(inner_uv, dict):
+            # R50: dải gradient lòng bình — u cố định trong swatch, v đi từ
+            # sát vành (sáng, đúng màu miệng ảnh) xuống đáy lòng (tối) theo
+            # độ cao chuẩn hoá t, để miệng bình nhìn rõ là hốc rỗng có chiều sâu.
+            u0 = float(inner_uv["u0"])
+            u1 = float(inner_uv["u1"])
+            v0 = float(inner_uv["v0"])
+            v1 = float(inner_uv["v1"])
+            d_top = float(inner_uv.get("depth_top", 0.92))
+            d_bot = float(inner_uv.get("depth_bottom", 0.08))
+            s_in = np.clip((t - d_bot) / max(1e-6, d_top - d_bot), 0.0, 1.0)
+            # mặt vành trên cùng (vành miệng) luôn lấy màu sáng sát vành
+            rim_flat = (normals[:, 1] > 0.55) & (t > 0.85) & (inward <= 0.15)
+            s_in = np.where(rim_flat, 1.0, s_in)
+            u = np.where(inner, 0.5 * (u0 + u1), u)
+            v = np.where(inner, v0 + s_in * (v1 - v0), v)
+        elif inner_uv is not None:
             u = np.where(inner, float(inner_uv[0]), u)
             v = np.where(inner, float(inner_uv[1]), v)
         else:
@@ -203,12 +238,14 @@ def _handle_vertex_mask(mesh):
 def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=False,
                   decal=False, front_frac=0.78, vband=None, vband_mouth=None,
                   inner_uv=None, name="ceramic", normal_texture=None,
-                  roughness_texture=None, elevation_deg=0.0):
+                  roughness_texture=None, elevation_deg=0.0, solid_top=False,
+                  handle_uv=None):
     if planar:
         uv = _planar_uv(mesh)
     elif decal:
         uv = _decal_uv(mesh, front_frac, vband=vband, vband_mouth=vband_mouth,
-                       inner_uv=inner_uv, elevation_deg=elevation_deg)
+                       inner_uv=inner_uv, elevation_deg=elevation_deg,
+                       solid_top=solid_top)
         handle_mask = _handle_vertex_mask(mesh)
         if handle_mask.any():
             uv = np.asarray(uv, dtype=np.float64).copy()
@@ -220,20 +257,29 @@ def apply_texture(mesh, texture_image, roughness=0.15, metallic=0.0, planar=Fals
             all_v = np.asarray(mesh.vertices, dtype=np.float64)
             yspan_h = max(1e-9, float(np.ptp(all_v[:, 1])))
             th = np.clip((hv[:, 1] - float(all_v[:, 1].min())) / yspan_h, 0.0, 1.0)
-            if vband is not None:
-                fv = min(0.98, max(0.0, float(vband[0])))
-                rv = min(1.0, max(fv + 0.02, float(vband[1])))
-                vh = fv + (rv - fv) * th
-            else:
-                vh = 1.0 - th
             rad_h = np.hypot(hv[:, 0], hv[:, 2])
             rmin_h = float(rad_h.min())
             rspan_h = max(1e-9, float(rad_h.max() - rmin_h))
             fh = np.clip((rad_h - rmin_h) / rspan_h, 0.0, 1.0)
-            # R48b: lấy vùng men có hạt ở dải trái texture (u 0.03–0.16, tránh
-            # viền vàng đỉnh v>.85 và đáy v<.15) — quai có hạt men như thân.
-            uv[handle_mask, 0] = 0.03 + 0.13 * fh
-            uv[handle_mask, 1] = np.clip(0.22 + 0.56 * th, 0.03, 0.97)
+            if isinstance(handle_uv, dict):
+                # R50: swatch men thật của quai (vàng kim/trắng speckle) do
+                # build_lathe_texture chép từ vùng quai trong ảnh.
+                hu0 = float(handle_uv["u0"])
+                hu1 = float(handle_uv["u1"])
+                hv0 = float(handle_uv["v0"])
+                hv1 = float(handle_uv["v1"])
+                uv[handle_mask, 0] = hu0 + (hu1 - hu0) * fh
+                uv[handle_mask, 1] = hv0 + (hv1 - hv0) * th
+            else:
+                if vband is not None:
+                    fv = min(0.98, max(0.0, float(vband[0])))
+                    rv = min(1.0, max(fv + 0.02, float(vband[1])))
+                    vh = fv + (rv - fv) * th
+                else:
+                    vh = 1.0 - th
+                # Fallback R48b: dải men trái texture (u 0.03–0.16).
+                uv[handle_mask, 0] = 0.03 + 0.13 * fh
+                uv[handle_mask, 1] = np.clip(0.22 + 0.56 * th, 0.03, 0.97)
     else:
         uv = _front_uv(mesh)
     material = trimesh.visual.material.PBRMaterial(

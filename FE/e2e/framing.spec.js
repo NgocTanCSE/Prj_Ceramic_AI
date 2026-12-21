@@ -366,6 +366,76 @@ async function measureCanvasSilhouette(page) {
   });
 }
 
+/**
+ * R50d-A: chống hồi quy "bạc trắng mặt trong" của plate-001 (mặt phẳng men
+ * bóng phản chiếu trần RoomEnvironment). Đo trực tiếp pixel trong vùng lõi
+ * = 40% giữa của bbox silhouette front (co 30% mỗi phía để bỏ viền/men rim),
+ * nên không phụ thuộc vị trí pixel cố định khi framing đổi nhẹ.
+ *
+ * Số đo thật (cùng pose, /tmp/opencode/r50d_A2_plate-001_before.png vs
+ * /tmp/opencode/r50d_A2_plate-001_after.png, log r50d_A2_test_red/green.txt):
+ *   - trước fix: whiteFrac(min(r,g,b)>200) = 1.0000, lumaStd = 1.45
+ *     (mặt trong gần như phẳng trắng [217,232,248], p90−p10 = 3.70);
+ *   - sau fix:   whiteFrac = 0.0000, lumaStd = 19.63 (texture lá/veins rõ,
+ *     p90−p10 = 51.18).
+ * Ngưỡng chọn có biên rộng cả hai phía: whiteFrac < 0.10, lumaStd > 6.
+ */
+async function measurePlateCore(page, bbox) {
+  return page.evaluate(([bx0, by0, bx1, by1]) => {
+    const canvas = document.querySelector('canvas');
+    if (!canvas) throw new Error('Không tìm thấy canvas');
+    const w = canvas.width;
+    const h = canvas.height;
+    const off = document.createElement('canvas');
+    off.width = w;
+    off.height = h;
+    const ctx = off.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(canvas, 0, 0, w, h);
+    const d = ctx.getImageData(0, 0, w, h).data;
+
+    const bw = bx1 - bx0 + 1;
+    const bh = by1 - by0 + 1;
+    const shrink = 0.30;
+    const x0 = Math.max(0, Math.round(bx0 + bw * shrink));
+    const x1 = Math.min(w - 1, Math.round(bx1 - bw * shrink));
+    const y0 = Math.max(0, Math.round(by0 + bh * shrink));
+    const y1 = Math.min(h - 1, Math.round(by1 - bh * shrink));
+
+    let n = 0;
+    let white = 0;
+    let sum = 0;
+    let sumSq = 0;
+    const lumas = [];
+    for (let y = y0; y <= y1; y += 1) {
+      for (let x = x0; x <= x1; x += 1) {
+        const i = (y * w + x) * 4;
+        const r = d[i];
+        const g = d[i + 1];
+        const b = d[i + 2];
+        if (Math.min(r, g, b) > 200) white += 1;
+        const l = 0.299 * r + 0.587 * g + 0.114 * b;
+        lumas.push(l);
+        sum += l;
+        sumSq += l * l;
+        n += 1;
+      }
+    }
+    if (!n) throw new Error('Vùng lõi plate rỗng');
+    lumas.sort((a, b) => a - b);
+    const q = (p) => lumas[Math.min(n - 1, Math.floor((n - 1) * p))];
+    const mean = sum / n;
+    const variance = Math.max(0, sumSq / n - mean * mean);
+    return {
+      coreBox: [x0, y0, x1, y1],
+      pixels: n,
+      whiteFrac: white / n,
+      lumaStd: Math.sqrt(variance),
+      lumaContrast: q(0.9) - q(0.1),
+      meanLuma: mean,
+    };
+  }, bbox);
+}
+
 async function readDiag(page) {
   return page.evaluate(() => {
     const d = window.__ceramicDiag?.();
@@ -428,6 +498,9 @@ for (const sample of SAMPLES) {
 
       const front = await measureCanvasSilhouette(page);
       const diagFront = await readDiag(page);
+      const plateCore = sample.id === 'plate-001'
+        ? await measurePlateCore(page, front.bbox)
+        : null;
       fs.mkdirSync(SHOTS_DIR, { recursive: true });
       const frontPng = await canvasPng(page);
       if (frontPng) {
@@ -466,6 +539,14 @@ for (const sample of SAMPLES) {
           ),
           elevDeg: diagFront?.elevationDeg,
           rotDeg: diagFront?.bodyParentRot?.[1] * 180 / Math.PI,
+          ...(plateCore ? {
+            core: {
+              whiteFrac: +plateCore.whiteFrac.toFixed(4),
+              lumaStd: +plateCore.lumaStd.toFixed(2),
+              lumaContrast: +plateCore.lumaContrast.toFixed(2),
+              meanLuma: +plateCore.meanLuma.toFixed(1),
+            },
+          } : {}),
         },
         rot90: {
           maxRatio: +rotated.maxRatio.toFixed(3),
@@ -497,6 +578,17 @@ for (const sample of SAMPLES) {
         `${sample.id} chính diện: tỉ lệ ${front.maxRatio.toFixed(3)} ngoài [0.58, 0.88]`
       ).toBeLessThanOrEqual(0.88);
 
+      if (plateCore) {
+        expect.soft(
+          plateCore.whiteFrac,
+          `plate-001 chính diện: lõi lá bị bạc trắng (whiteFrac=${plateCore.whiteFrac.toFixed(3)}, cần < 0.10)`
+        ).toBeLessThan(0.10);
+        expect.soft(
+          plateCore.lumaStd,
+          `plate-001 chính diện: hoa văn lõi lá quá phẳng (lumaStd=${plateCore.lumaStd.toFixed(2)}, cần > 6)`
+        ).toBeGreaterThan(6);
+      }
+
       expect.soft(rotated.bw > 0 && rotated.bh > 0, `${sample.id} xoay 90°: silhouette rỗng`).toBe(true);
       expect.soft(
         Math.min(...Object.values(rotated.margins)),
@@ -513,3 +605,61 @@ for (const sample of SAMPLES) {
     });
   });
 }
+
+/**
+ * R50 — đồng nhất cỡ giữa các mẫu: ảnh nguồn đều chuẩn hoá vật thể chiếm
+ * 0.653 cạnh khung vuông; FE phải cho mọi mẫu chiếm cùng một tỉ lệ cạnh ngắn
+ * canvas (không còn bình cao to / bình rộng nhỏ).
+ */
+test.describe('Framing 3D — đồng nhất cỡ giữa các mẫu (R50)', () => {
+  test.setTimeout(480_000);
+
+  test('vase-001 (cao) và vase-002 (rộng) chiếm cùng tỉ lệ cạnh ngắn canvas', async ({ page }) => {
+    const measured = [];
+    for (const id of ['vase-001', 'vase-002']) {
+      await gotoHome(page);
+      await sidebarNav(page, NAV.gallery).click();
+      await expect(page.locator('#gallery-grid')).toBeVisible({ timeout: 60_000 });
+
+      const article = page
+        .locator('#gallery-grid article')
+        .filter({ has: page.locator(`img[src*="pottery-${id}.png"]`) })
+        .first();
+      await expect(article).toBeVisible({ timeout: 60_000 });
+      await article.scrollIntoViewIfNeeded();
+      await article.getByRole('button', { name: 'Nạp vào 3D', exact: true }).click({ timeout: 60_000 });
+
+      const canvas = page.locator('canvas').first();
+      await expect(canvas).toBeVisible({ timeout: 60_000 });
+      await waitForGlbSettled(page);
+      const overlay = page.getByText('Đang đúc phôi 3D từ ảnh', { exact: false }).first();
+      if (await overlay.isVisible().catch(() => false)) {
+        await overlay.waitFor({ state: 'hidden', timeout: 15_000 }).catch(() => {});
+      }
+      const rotatingBtn = page.getByRole('button', { name: /Đang xoay 360°/ }).first();
+      if (await rotatingBtn.isVisible().catch(() => false)) {
+        await rotatingBtn.click({ timeout: 15_000 });
+      }
+      await page.getByRole('button', { name: 'Chính diện', exact: true }).first().click({ timeout: 15_000 });
+      await page.waitForTimeout(300);
+      await waitFrames(page, 2);
+
+      const sil = await measureCanvasSilhouette(page);
+      // Cạnh ngắn canvas = min(w,h); đo cạnh dài nhất của silhouette theo pixel.
+      const shortSideFill = Math.max(sil.bw, sil.bh) / Math.min(sil.w, sil.h);
+      measured.push({ id, fill: +shortSideFill.toFixed(3), bbox: sil.bbox, canvas: [sil.w, sil.h] });
+    }
+    console.log(`[framing-shared] ${JSON.stringify(measured)}`);
+    for (const m of measured) {
+      expect
+        .soft(m.fill, `${m.id}: chiếm ${m.fill} cạnh ngắn canvas (ngoài [0.62, 0.82])`)
+        .toBeGreaterThanOrEqual(0.62);
+      expect
+        .soft(m.fill, `${m.id}: chiếm ${m.fill} cạnh ngắn canvas (ngoài [0.62, 0.82])`)
+        .toBeLessThanOrEqual(0.82);
+    }
+    const fills = measured.map((m) => m.fill);
+    const spread = Math.max(...fills) / Math.min(...fills);
+    expect(spread, `lệch cỡ giữa hai mẫu ${spread.toFixed(3)}× (yêu cầu < 1.10×)`).toBeLessThan(1.10);
+  });
+});

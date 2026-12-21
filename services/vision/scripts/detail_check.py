@@ -42,11 +42,11 @@ SAMPLES = "FE/src/data/processed"
 PILE_SAMPLES = ("bowl-001", "bowl-003", "bowl-006", "vase-005")
 PILE_ASPECT_BAND = {
     "bowl": (0.42, 0.56),
-    # R49: vùng Voronoi MỘT cốc trong ảnh vase-005 là 39×84 px (tỉ lệ ảnh
-    # 2.154); bỏ phóng đại theo góc nâng (góc mặc định FE 0.24 rad) ra H/D
-    # thật ≈1.97. Dải cũ 1.45–1.80 dựa trên số đo sai 1.90 của R47 nên vẫn
-    # để cốc lùn hơn ảnh ~11%; xem mục 5 so trực tiếp với vùng ảnh.
-    "vase": (1.85, 2.10),
+    # R50: cốc biên trái/phải của pile vase-005 có H/W biểu kiến 1.744/1.814
+    # (trung bình 1.78); trừ góc nâng FE 0.24 rad ra H/D thật ≈1.60. R49 đo
+    # nhầm vùng Voronoi 39×84 (gộp miệng cốc hàng sau) = 2.154 → H/D 1.97,
+    # render cao gấp ~10% cốc thật. Dải đúng theo số đo cốc biên 1.52–1.72.
+    "vase": (1.52, 1.72),
 }
 PILE_REGION_ASPECT_MAX_ERR = 0.05
 TOP_CLIFF_MAX = 0.10
@@ -294,11 +294,11 @@ def main_entry():
                     f"{name}: tỉ lệ mesh chiếu {proj:.3f} lệch ảnh {src:.3f} ({err * 100:+.1f}%)"
                 )
 
-    # 5) Pile vase: cốc mẫu chiếu ở góc mặc định FE phải khớp tỉ lệ vùng MỘT
-    # cốc đã chọn làm texture trong ảnh (R49: đo trực tiếp bbox textureRegion
-    # 39×84 px → 2.154; trước đây hardcode [1.84,2.00] từ số đo sai 1.90 nên
-    # H/D 1.742 bị coi là đạt dù chiếu ra 1.93 lệch ảnh -10%). Ngưỡng ±4%
-    # giống mục 4.
+    # 5) Pile vase: cốc mẫu chiếu ở góc mặc định FE phải khớp tỉ lệ MỘT cốc
+    # thật trong ảnh — đo trên dải 25% bề rộng ở hai rìa pile (cốc biên ít bị
+    # cốc hàng sau che), trung bình trái/phải (R50). Trước R47/R49 lấy bbox
+    # Voronoi giữa (39×84) bị gộp miệng cốc sau → tưởng cốc cao 2.15. Ngưỡng
+    # ±4% giống mục 4.
     for name in PILE_SAMPLES:
         raw = open(os.path.join(SAMPLES, f"pottery-{name}.png"), "rb").read()
         res = main._process(
@@ -316,14 +316,13 @@ def main_entry():
         proj = float(np.ptp(v[:, 1] * math.cos(er) - v[:, 2] * math.sin(er))) / max(
             1e-9, float(np.ptp(v[:, 0]))
         )
-        region = (res.get("metrics") or {}).get("textureRegion") or {}
-        size_px = region.get("sizePx") or []
-        if len(size_px) == 2 and size_px[0] > 0:
-            src = float(size_px[1]) / float(size_px[0])
-        else:
-            mask = _mask(res)
-            ys, xs = np.nonzero(mask)
-            src = float(ys.max() - ys.min() + 1) / float(xs.max() - xs.min() + 1)
+        from app import pile as pile_mod
+
+        src = pile_mod.single_cup_aspect(_mask(res))
+        if not src:
+            region = (res.get("metrics") or {}).get("textureRegion") or {}
+            size_px = region.get("sizePx") or []
+            src = (float(size_px[1]) / float(size_px[0])) if len(size_px) == 2 and size_px[0] > 0 else proj
         err = (proj - src) / max(1e-9, src)
         ok = abs(err) <= ASPECT_MATCH_MAX
         print(

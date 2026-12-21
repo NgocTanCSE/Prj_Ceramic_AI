@@ -12,8 +12,8 @@ viện chỉ có 4 loại, còn ảnh thật có đĩa vuông, đĩa sóng, đĩ
 | --- | --- | --- |
 | leaf | plate-001 | biên độ outline ≥ 0.20 (đo 0.576: hai đầu nhọn) |
 | square | plate-003 | hài bậc 4 ≥ 0.030 (đo k4 0.050) |
-| scalloped | plate-002/004/006 | hài bậc 6 ≥ 0.010 (đo 0.010–0.013) |
-| round | plate-005 | còn lại |
+| scalloped | plate-002/004/006 | k6 là harmonic TRỘI (≥ mọi harmonic khác) và ≥ sàn 0.008 |
+| round | plate-005 | còn lại (k2 trội, k6 ≤ 0.0013) |
 """
 
 from . import base
@@ -37,7 +37,24 @@ DISH_FAMILIES = {
 # 0.20 nằm giữa hai nhóm: 2.7× trên vuông, 2.9× dưới lá.
 LEAF_MIN_AMPLITUDE = 0.20
 SQUARE_MIN_K4 = 0.030
-SCALLOP_MIN_K6 = 0.010
+# R50d: scalloped = k6 TRỘI (≥ mọi harmonic khác) + sàn nhiễu 0.008, không
+# dùng ngưỡng tuyệt đối 0.010 sát biên. Số đo host/live 24 mẫu:
+#   - round plate-005: k2 trội 0.0192–0.0204, k6 0.0010–0.0013 (lớn nhất chỉ
+#     0.0013 ⇒ sàn 0.008 cách ~6×, không thể nhận nhầm).
+#   - scalloped plate-002/006: k6 0.0116–0.0127, harmonic kế tiếp ~0.005;
+#     plate-004: host k6 0.0101 (k2 0.0063, k5 0.0041), live k6 0.0097
+#     (k2 0.0061, k5 0.0044) — mask lệch 13 px làm k6 vượt/xuống sát 0.010
+#     trong khi k6 vẫn là harmonic lớn nhất (0.0097 ≥ 0.0061, ~1.6×).
+# Ngưỡng cũ 0.010 chỉ cách số live 3% và số host 1% nên đổi nhãn do jitter;
+# sàn 0.008 nằm ~18% dưới scallop thật nhỏ nhất và ~6× trên round, còn điều
+# kiện trội mới phân biệt 6 thuỳ thật với ellipse/đĩa tròn có k6 vượt sàn.
+SCALLOP_MIN_K6 = 0.008
+
+
+def _k6_is_dominant(harmonics, k6):
+    """Scallop = đối xứng 6 thuỳ: k6 phải ≥ mọi harmonic còn lại."""
+    others = [float(v or 0.0) for key, v in harmonics.items() if key != "k6"]
+    return k6 >= max(others, default=0.0)
 
 DISH_MODEL_TYPES = ("plate", "bowl")
 
@@ -59,7 +76,7 @@ def classify_dish(outline, model_type="plate"):
         return "plate-leaf"
     if k4 >= SQUARE_MIN_K4:
         return "plate-square"
-    if k6 >= SCALLOP_MIN_K6:
+    if k6 >= SCALLOP_MIN_K6 and _k6_is_dominant(harmonics, k6):
         return "plate-scalloped"
     return "plate-round"
 

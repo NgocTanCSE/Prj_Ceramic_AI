@@ -113,6 +113,30 @@ def _empty_result(seg_source, timings):
 
 
 def _plate_plan(shape, mask):
+    if shape.get("family") == "plate-leaf":
+        # R50d: plan của lá là đúng silhouette ảnh nhìn từ trên (không kéo
+        # ellipse). Texture planar-top vì vậy phải phủ đúng bbox lá, trục
+        # thẳng (theta=0), không xoay/kéo theo ellipse fit 1.49×.
+        box = (shape.get("metrics") or {}).get("plateLeafBBox")
+        width = float(np.asarray(mask).shape[1])
+        if box:
+            x0, y0 = float(box["minX"]), float(box["minY"])
+            x1, y1 = float(box["maxX"]), float(box["maxY"])
+        else:
+            m = np.asarray(mask) > 0
+            rows = np.nonzero(m.any(axis=1))[0]
+            cols = np.nonzero(m.any(axis=0))[0]
+            if rows.size == 0 or cols.size == 0 or width <= 1e-9:
+                return None
+            x0, x1 = float(cols.min()), float(cols.max())
+            y0, y1 = float(rows.min()), float(rows.max())
+        cx = (x0 + x1) / 2.0
+        cy = (y0 + y1) / 2.0
+        a = (x1 - x0 + 1.0) / 2.0
+        b = (y1 - y0 + 1.0) / 2.0
+        if a <= 1e-9 or b <= 1e-9 or width <= 1e-9:
+            return None
+        return (cx / width, cy / width, a / width, b / width, 0.0)
     footprint = shape.get("footprint") or {}
     ellipse = footprint.get("ellipse")
     if not ellipse:
@@ -251,9 +275,18 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
         if axis_px is not None and max_r_px is not None and mask_w > 0:
             body_center = float(axis_px) / mask_w
             body_half = float(max_r_px) * 1.02 / mask_w
+        handle_meta = meta.get("handle") or {}
+        handle_path = handle_meta.get("path") or []
+        handle_span = None
+        if handle_path:
+            t_vals = [float(p.get("t", 0.0)) for p in handle_path if isinstance(p, dict)]
+            if t_vals:
+                handle_span = (min(t_vals), max(t_vals))
         texture_image, texture_meta = texture_mod.build_texture(
             raw, tex_mask, plan=plan, body_center=body_center, body_half=body_half,
-            symmetric_body=bool(shape.get("modelType") == "mug" and meta.get("handle")),
+            symmetric_body=bool(shape.get("modelType") == "mug" and handle_meta),
+            handle_span=handle_span,
+            handle_outward=handle_meta.get("outward"),
         )
         if options.wantMask:
             # Nội bộ cho cổng đo: mask MÀ texture dùng (với pile là một vật đã
@@ -308,10 +341,19 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
                     raw, mask, shape.get("viewElevationDeg")
                 )
                 inner_override = None
-            lathe_texture, front_frac, mouth_band, inner_uv = texture_mod.build_lathe_texture(
-                texture_image, texture_meta.get("baseColor") or [236, 232, 220],
-                photo_mouth_color=photo_mouth_color,
-                inner_color_override=inner_override,
+            handle_swatch = None
+            if shape.get("modelType") == "mug" and handle_meta:
+                try:
+                    handle_swatch = texture_mod.build_handle_swatch(raw, mask, meta)
+                except Exception:
+                    handle_swatch = None
+            lathe_texture, front_frac, mouth_band, inner_uv, handle_uv = (
+                texture_mod.build_lathe_texture(
+                    texture_image, texture_meta.get("baseColor") or [236, 232, 220],
+                    photo_mouth_color=photo_mouth_color,
+                    inner_color_override=inner_override,
+                    handle_swatch=handle_swatch,
+                )
             )
             final_texture = lathe_texture
             normal_img, rough_img = texture_mod.build_surface_maps(
@@ -324,6 +366,8 @@ def _process(raw, product_id=None, model_type_hint=None, options=None):
                 vband_mouth=mouth_band, inner_uv=inner_uv,
                 normal_texture=normal_img, roughness_texture=rough_img,
                 elevation_deg=shape.get("viewElevationDeg") or 0.0,
+                solid_top=bool(meta.get("solidTop")),
+                handle_uv=handle_uv,
             )
             result["uvMode"] = "lathe-decal"
         result["texture"] = texture_meta

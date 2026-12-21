@@ -220,9 +220,26 @@ def build_closed_profile_from_outer(outer_points, options=None):
             {"x": contact_r, "y": 0.0},
             {"x": outer_base_r, "y": 0.0},
         ]
-        for i in range(outer_samples + 1):
-            y = (H * i) / outer_samples
+        # R50: nắp (lid) cần ĐƯỜNG RÃNH dưới mép nắp để đọc ra "nắp + thân"
+        # thay vì một khối trơn; lấy vị trí rộng nhất vùng nắp (dưới núm) rồi
+        # khoét nhẹ một rãnh Gauss ngay dưới mép nắp. Lấy mẫu dày gấp đôi để
+        # rãnh đủ mảnh, vẫn bám silhouette (không đổi bán kính đỉnh).
+        lid = bool(options.get("lid"))
+        res_n = outer_samples * 2 if lid else outer_samples
+        y_peak = None
+        if lid:
+            i_lo = int(round(0.45 * res_n))
+            i_hi = int(round(0.92 * res_n))
+            i_peak = max(range(i_lo, i_hi + 1), key=lambda i: outer_at((H * i) / res_n))
+            y_peak = (H * i_peak) / res_n
+        groove_y = (y_peak - 0.030 * H) if y_peak is not None else None
+        groove_sig = max(1e-5, 0.016 * H)
+        for i in range(res_n + 1):
+            y = (H * i) / res_n
             x = outer_at(y)
+            if groove_y is not None:
+                dip = math.exp(-0.5 * ((y - groove_y) / groove_sig) ** 2)
+                x *= 1.0 - 0.035 * dip
             prev = pts[-1]
             if abs(prev["x"] - x) < 1e-6 and abs(prev["y"] - y) < 1e-6:
                 continue
@@ -255,22 +272,53 @@ def build_closed_profile_from_outer(outer_points, options=None):
     for y in wall_ys:
         pts.append({"x": max(1e-4, outer_at(y) - thickness), "y": y})
 
-    for k in range(1, rim_segments + 1):
-        a = math.pi - (math.pi / 2) * (k / rim_segments)
-        pts.append({
-            "x": max(1e-4, inner_corner_cx + rim_round * math.cos(a)),
-            "y": rim_top_y + rim_round * math.sin(a),
-        })
+    # R50: vành bo môi tiếp tuyến với THÀNH (không phải cung tròn ghép vào
+    # thành đứng). Silhouette thật gần miệng thuôn vào (dr/dy < 0) nên cung
+    # tròn R49 tạo gãy góc ~50° tại chỗ nối thành–môi (nhìn như cạnh sắc).
+    # Dùng Bezier bậc 3 khớp hướng tiếp tuyến thành ở hai đầu + mặt trên ngang.
+    _eps = max(1e-4, 0.01 * H)
+    _y0 = max(0.0, rim_top_y - _eps)
+    _y1 = min(H, rim_top_y + _eps)
+    _slope = (outer_at(_y1) - outer_at(_y0)) / max(1e-9, _y1 - _y0)
+
+    def _unit2(vx, vy):
+        n = math.hypot(vx, vy)
+        return (vx / n, vy / n) if n > 1e-9 else (0.0, 1.0)
+
+    def _bezier3(p0, c1, c2, p3, n):
+        outp = []
+        for kk in range(1, n + 1):
+            _t = kk / float(n)
+            _u = 1.0 - _t
+            outp.append({
+                "x": max(1e-4, _u ** 3 * p0[0] + 3 * _u * _u * _t * c1[0]
+                         + 3 * _u * _t * _t * c2[0] + _t ** 3 * p3[0]),
+                "y": _u ** 3 * p0[1] + 3 * _u * _u * _t * c1[1]
+                + 3 * _u * _t * _t * c2[1] + _t ** 3 * p3[1],
+            })
+        return outp
+
+    _p_in0 = (inner_at_rim, rim_top_y)
+    _p_in3 = (inner_corner_cx, H)
+    _chord_in = math.hypot(_p_in3[0] - _p_in0[0], _p_in3[1] - _p_in0[1])
+    _k_in = 0.40 * _chord_in
+    _t_in0 = _unit2(_slope, 1.0)
+    _c1_in = (_p_in0[0] + _k_in * _t_in0[0], _p_in0[1] + _k_in * _t_in0[1])
+    _c2_in = (_p_in3[0] - _k_in, _p_in3[1])
+    for p in _bezier3(_p_in0, _c1_in, _c2_in, _p_in3, rim_segments):
+        pts.append(p)
 
     pts.append({"x": max(1e-4, outer_corner_cx), "y": H})
 
+    _p_out0 = (outer_corner_cx, H)
+    _p_out3 = (outer_at_rim, rim_top_y)
+    _chord_out = math.hypot(_p_out3[0] - _p_out0[0], _p_out3[1] - _p_out0[1])
+    _k_out = 0.40 * _chord_out
+    _t_out3 = _unit2(-_slope, -1.0)
+    _c1_out = (_p_out0[0] + _k_out, _p_out0[1])
+    _c2_out = (_p_out3[0] - _k_out * _t_out3[0], _p_out3[1] - _k_out * _t_out3[1])
     outer_arc = []
-    for k in range(1, rim_segments + 1):
-        a = math.pi / 2 - (math.pi / 2) * (k / rim_segments)
-        p = {
-            "x": max(1e-4, outer_corner_cx + rim_round * math.cos(a)),
-            "y": rim_top_y + rim_round * math.sin(a),
-        }
+    for p in _bezier3(_p_out0, _c1_out, _c2_out, _p_out3, rim_segments):
         pts.append(p)
         outer_arc.append(p)
 

@@ -4,7 +4,12 @@ import cv2
 import numpy as np
 
 from . import constants as C
-from .archetype import PROFILE_SPEC, build_closed_profile_from_outer
+from .archetype import (
+    PROFILE_SPEC,
+    build_closed_profile_from_outer,
+    eval_pchip,
+    pchip_slopes,
+)
 
 
 class _LathePoints(list):
@@ -680,12 +685,24 @@ def measure_profile(mask, bbox, model_type="vase"):
         wide = max(left, right)
         narrow = min(left, right)
         wide_side = 1 if right >= left else -1
-        asymmetric = wide > 1e-6 and (wide - narrow) / wide > C.ASYM_RATIO
+        # R50: ngưỡng lệch thấp (2%) cho cốc có quai: gốc quai dính thân làm
+        # lệch 5–10% từng hàng; ngưỡng 12% cũ bỏ sót các hàng sát gốc quai nên
+        # bán kính nhảy giữa narrow/trung bình → vân ngấn ngang trên thân.
+        asymmetric = wide > 1e-6 and (wide - narrow) / wide > min(C.ASYM_RATIO, 0.02)
         # Chỉ bỏ phần nhô khi bề rộng lớn hơn nằm ĐÚNG PHÍA QUAI; lệch do thân
         # nghiêng/đáy lệch trục (phía ngược lại) phải lấy trung bình hai bên.
         strip = in_handle or (asymmetric and handle_outward != 0
                               and wide_side == handle_outward)
-        radii.append(narrow if strip else (left + right) / 2.0)
+        # R50: khi bỏ phía quai phải lấy đúng phía THÂN SẠCH (ngược hướng
+        # quai), không lấy min(left,right): mép quai dính thân jitter ±2px
+        # làm min() nhảy giữa 2 phía → vân ngấn ngang trên thân cốc.
+        if handle_outward > 0:
+            clean = left
+        elif handle_outward < 0:
+            clean = right
+        else:
+            clean = narrow
+        radii.append(clean if strip else (left + right) / 2.0)
 
     if all(v is None for v in radii):
         return None
@@ -809,10 +826,19 @@ def _half_width_rows(mask, model_type="vase"):
         wide_ = max(left, right)
         narrow = min(left, right)
         wide_side = 1 if right >= left else -1
-        asymmetric = wide_ > 1e-6 and (wide_ - narrow) / wide_ > C.ASYM_RATIO
+        asymmetric = wide_ > 1e-6 and (wide_ - narrow) / wide_ > min(C.ASYM_RATIO, 0.02)
         strip = in_handle or (asymmetric and handle_outward != 0
                               and wide_side == handle_outward)
-        radii.append(narrow if strip else (left + right) / 2.0)
+        # R50: khi bỏ phía quai phải lấy đúng phía THÂN SẠCH (ngược hướng
+        # quai), không lấy min(left,right): mép quai dính thân jitter ±2px
+        # làm min() nhảy giữa 2 phía → vân ngấn ngang trên thân cốc.
+        if handle_outward > 0:
+            clean = left
+        elif handle_outward < 0:
+            clean = right
+        else:
+            clean = narrow
+        radii.append(clean if strip else (left + right) / 2.0)
 
     filled = list(radii)
     for i, v in enumerate(filled):
@@ -1437,12 +1463,19 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
     #   * bề cao của CẢ silhouette (`span_rows`) quyết định kích thước thật H.
     photo_aspect = span_rows / max(1e-6, max_r * 2.0)
 
+    # R50: nội suy PCHIP trên các hàng curve thay vì nội suy tuyến tính từng
+    # hàng. Bản cũ tạo đạo hàm gãy tại MỖI hàng mask (256px) → lathe profile
+    # thành các khúc gấp nhỏ; dưới đèn men bóng hiện các vòng ngấn ngang trên
+    # thân cốc ("chưa cong hoàn hảo" / "men bị lỗi"). PCHIP giữ C1 liên tục.
+    _curve_xs = np.arange(curve.size, dtype=np.float64)
+    _curve_ms = pchip_slopes(_curve_xs.tolist(), curve.tolist())
+
     def sample_curve(t):
-        pos = t * (curve.size - 1)
-        i0 = int(math.floor(pos))
-        i1 = min(curve.size - 1, i0 + 1)
-        f = pos - i0
-        return float(curve[i0] * (1 - f) + curve[i1] * f)
+        pos = float(t) * (curve.size - 1)
+        return float(eval_pchip(
+            _curve_xs.tolist(), curve.tolist(), _curve_ms,
+            min(float(curve.size - 1), max(0.0, pos)),
+        ))
 
     # R34: chiều cao 3D đo trực tiếp từ span silhouette + bán kính vành/chân
     # (công thức trực giao bên dưới), không còn dùng công thức legacy
@@ -1569,7 +1602,8 @@ def extract_lathe_profile(mask, bbox, model_type="vase", samples=None, aspect_ra
         "rim_round_ratio": spec["rim_round_ratio"],
         "foot_radius": foot_pass_px * scene_scale * fit_scale,
         "outer_samples": num_samples,
-        "rim_segments": 8,
+        "rim_segments": 14,
+        "lid": bool(has_lid),
         # R47: đỉnh giữ nguyên dạng vòm bo (top_cap=0, vase-001) là mặt trên
         # liền bo kín — không khoét miệng hở nhỏ 0.26R tạo vòng cổ lạ như R43.
         "solid_top": bool(has_lid or top_cap == 0),

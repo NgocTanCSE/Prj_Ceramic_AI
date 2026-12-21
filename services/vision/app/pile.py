@@ -273,3 +273,32 @@ def describe_selection(sel, mask_area):
                  int(box.get("maxX", 0)), int(box.get("maxY", 0))],
         "sizePx": [int(sel.get("width", 0)), int(sel.get("height", 0))],
     }
+
+
+def single_cup_aspect(mask):
+    """R50: tỉ lệ H/W biểu kiến của MỘT cốc ở rìa pile (trái + phải).
+
+    Vùng Voronoi quanh một đỉnh DT có thể gộp cả miệng cốc hàng sau phía trên
+    (vase-005: 39×84 → 2.15) trong khi cốc thật cao/rộng ≈1.78. Cốc ngoài cùng
+    bên trái/phải ít bị che nhất: cắt 25% bề rộng mask ở mỗi rìa rồi lấy bbox
+    của phần đó; trả trung bình hai rìa (không phụ thuộc tên mẫu).
+    """
+    m = np.asarray(mask) > 0
+    ys, xs = np.nonzero(m)
+    if xs.size < 64:
+        return None
+    x0, x1 = int(xs.min()), int(xs.max())
+    bw = x1 - x0 + 1
+    cut = max(4, int(round(0.25 * bw)))
+    vals = []
+    for sub in (m[:, :x0 + cut + 1], m[:, x1 - cut:]):
+        sy, sx = np.nonzero(sub)
+        if sx.size < 32:
+            continue
+        w = sx.max() - sx.min() + 1
+        h = sy.max() - sy.min() + 1
+        if w > 0 and h > 0:
+            vals.append(float(h) / float(w))
+    if not vals:
+        return None
+    return float(sum(vals) / len(vals))

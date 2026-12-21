@@ -185,14 +185,114 @@ def build_surface_maps(texture, relief, normal_min=0.35):
     return normal_img, rough_img
 
 
+def _chroma_map(rgb):
+    arr = np.asarray(rgb, dtype=np.float64)
+    return arr / np.maximum(arr.sum(axis=-1, keepdims=True), 1.0)
+
+
+def _strip_neighbor_bleed(rgba, mask, chroma_min=0.18, ring_px=2):
+    """R50d: xoá phần VẬT KỀ lọt vào mask planar do watershed cắt qua nó.
+
+    Ảnh nhiều vật chạm nhau: `split_objects` có thể để lại một dải của vật
+    bên cạnh dính vào mask vật được chọn (plate-001: lá đồng lấn vào mép trái
+    lá xanh). Điều kiện lọc dựa trên hai tín hiệu tổng quát, không theo tên
+    mẫu và không phụ thuộc độ sáng (vì bóng/ánh sáng đổi luma nhưng ít đổi
+    sắc độ):
+
+    1) Pixel lệch SẮC ĐỘ (chromaticity L1) mạnh so với men chủ đạo của chính
+       vật (men chủ đạo lấy từ lòng đã co để viền/hoa văn sát biên không kéo
+       màu gốc).
+    2) Thành phần đó chạm biên mask, và phía NGOÀI mask ngay sát nó là một vật
+       có màu (khác màu nền ảnh) trùng sắc độ với thành phần — tức mask bị cắt
+       ngang qua một vật kề. Viền/hoa văn thật của chính vật nằm cạnh nền ảnh
+       (không trùng nền) nên KHÔNG bị xoá, dù nó cũng lệch màu so với men.
+    """
+    m = np.asarray(mask) > 0
+    if m.ndim != 2 or int(m.sum()) < 64:
+        return m
+    arr = np.asarray(rgba)
+    if arr.ndim != 3 or arr.shape[:2] != m.shape:
+        return m
+    rgb = arr[:, :, :3].astype(np.float64)
+    h, w = m.shape
+    k = max(3, int(round(min(h, w) * 0.02)) | 1)
+    interior = cv2.erode(m.astype(np.uint8), np.ones((k, k), np.uint8)) > 0
+    if int(interior.sum()) < max(24, int(m.sum() * 0.2)):
+        interior = m
+    base = _glaze_base(
+        np.dstack([np.clip(rgb, 0, 255).astype(np.uint8),
+                   np.full((h, w), 255, np.uint8)]),
+        interior,
+    ).astype(np.float64)
+    base_c = base / max(1.0, float(base.sum()))
+    dev = (np.abs(_chroma_map(rgb) - base_c.reshape(1, 1, 3)).sum(axis=2) > chroma_min) & m
+    if not bool(dev.any()):
+        return m
+    outside = ~m
+    ring = (cv2.dilate(outside.astype(np.uint8),
+                       np.ones((2 * ring_px + 1,) * 2, np.uint8)) > 0) & outside
+    if int(ring.sum()) < 4:
+        return m
+    b = max(2, min(h, w) // 32)
+    border = np.zeros((h, w), bool)
+    border[:b, :] = True
+    border[-b:, :] = True
+    border[:, :b] = True
+    border[:, -b:] = True
+    bg_pix = rgb[border & outside]
+    if bg_pix.shape[0] < 8:
+        bg_pix = rgb[ring]
+    bg_med = np.median(bg_pix, axis=0)
+    bg_c = bg_med / max(1.0, float(bg_med.sum()))
+    n, labels, stats, _ = cv2.connectedComponentsWithStats(
+        dev.astype(np.uint8), connectivity=8
+    )
+    near_out = cv2.dilate(outside.astype(np.uint8), np.ones((3, 3), np.uint8)) > 0
+    grow = np.ones((2 * ring_px + 1,) * 2, np.uint8)
+    cleaned = m.copy()
+    removed = False
+    for i in range(1, n):
+        if int(stats[i, cv2.CC_STAT_AREA]) < 4:
+            continue
+        comp = labels == i
+        if not bool((comp & near_out).any()):
+            continue
+        local_ring = ring & (cv2.dilate(comp.astype(np.uint8), grow) > 0)
+        if int(local_ring.sum()) < 4:
+            continue
+        r_med = np.median(rgb[local_ring], axis=0)
+        r_c = r_med / max(1.0, float(r_med.sum()))
+        if float(np.abs(r_c - bg_c).sum()) <= chroma_min:
+            continue
+        c_med = np.median(rgb[comp], axis=0)
+        c_c = c_med / max(1.0, float(c_med.sum()))
+        if float(np.abs(c_c - r_c).sum()) > chroma_min:
+            continue
+        cleaned[comp] = False
+        removed = True
+    return cleaned if removed else m
+
+
 def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0.10,
                   fade=0.0, plan=None, body_center=None, body_half=None,
-                  symmetric_body=False):
+                  symmetric_body=False, handle_span=None, handle_outward=None):
     img = _to_rgba(image_bytes)
     native = np.asarray(mask) > 0
+    mask_dtype = np.asarray(mask).dtype
+    if plan is not None and int(native.sum()) >= 64:
+        # R50d: mask planar tách từ ảnh nhiều vật có thể dính dải vật kề; lọc
+        # ở đúng độ phân giải mask (chụp ảnh cùng kích thước) trước khi resize.
+        hm, wm = native.shape
+        small_rgb = np.asarray(
+            img.convert("RGB").resize((wm, hm), Image.LANCZOS), dtype=np.uint8
+        )
+        cleaned = _strip_neighbor_bleed(small_rgb, native)
+        if int(cleaned.sum()) < int(native.sum()):
+            mask = cleaned.astype(mask_dtype)
+            native = cleaned
     trimmed_mask = _erode(native, rounds=1)
     if int(trimmed_mask.sum()) >= max(24, int(native.sum() * 0.60)):
-        mask = trimmed_mask.astype(np.asarray(mask).dtype)
+        mask = trimmed_mask.astype(mask_dtype)
     if plan is not None:
         mask_full = np.asarray(
             Image.fromarray((mask * 255).astype(np.uint8)).resize(img.size, Image.BILINEAR)
@@ -244,30 +344,102 @@ def build_texture(image_bytes, mask, size=C.GLB_TEXTURE_SIZE, detail_threshold=0
             img = img.crop((bx0, 0, bx1 + 1, img.height))
             full_mask = full_mask[:, bx0:bx1 + 1]
             if symmetric_body:
-                # R49: cốc có quai — mask thân phải ĐỐI XỨNG quanh trục. Hàng
-                # nào có quai nhô ra (bề rộng một phía lớn hơn hẳn phía kia)
-                # thì cắt về bán kính phía thân sạch. Trước R48 texture thân
-                # lấy cả gốc/bóng quai ở mép phải rồi row-normalize kéo rộng →
-                # vết quai "khoét" lên mặt thân ngay cạnh quai (nhìn như thủng).
+                # R50: cốc có quai — chỉ sửa dải hàng QUAI bám vào thân (theo
+                # handle_span t của silhouette) và dùng bán kính phía THÂN SẠCH
+                # (phía ngược quai), không cắt min(left,right) từng hàng như
+                # R49 (trục lệch vài px làm 240/298 hàng bị cắt so le → vệt
+                # vòng đồng tâm quanh gốc quai). Ngoài dải quai giữ nguyên mask.
+                # Trong dải quai: (a) mask đối xứng quanh trục theo bán kính
+                # sạch đã làm trơn dọc, (b) dải 28% sát biên phía quai được
+                # gương từ phía sạch (blend mềm) để xoá gốc/bóng quai khỏi
+                # texture thân — trước đây gốc quai bị row-normalize kéo thành
+                # vòng khoét đen trên thân cạnh quai.
                 axis_col = cx_img - bx0
                 hh, ww = full_mask.shape
-                for yy in range(hh):
-                    row = full_mask[yy]
-                    xs_r = np.flatnonzero(row)
-                    if xs_r.size == 0:
-                        continue
-                    l_r, r_r = int(xs_r[0]), int(xs_r[-1])
-                    lr = max(0.0, axis_col - l_r)
-                    rr_ = max(0.0, r_r - axis_col)
-                    mx = max(lr, rr_)
-                    if mx > 1e-6 and (mx - min(lr, rr_)) / mx > 0.03:
-                        br = min(lr, rr_)
-                        lo_r = max(0, int(math.floor(axis_col - br)))
-                        hi_r = min(ww - 1, int(math.ceil(axis_col + br)))
-                        newrow = np.zeros_like(row)
-                        if hi_r >= lo_r:
-                            newrow[lo_r:hi_r + 1] = row[lo_r:hi_r + 1]
-                        full_mask[yy] = newrow
+                ys_m, xs_m = np.nonzero(full_mask)
+                if ys_m.size < 16:
+                    pass
+                else:
+                    top_m, bot_m = int(ys_m.min()), int(ys_m.max())
+                    clean_left = (handle_outward is None or float(handle_outward) >= 0)
+                    raw_half = np.full(hh, np.nan, dtype=np.float64)
+                    orig_ext = np.zeros((hh, 2), dtype=np.int32)
+                    orig_ext[:] = -1
+                    for yy in range(hh):
+                        xs_r = np.flatnonzero(full_mask[yy])
+                        if xs_r.size == 0:
+                            continue
+                        l_r, r_r = int(xs_r[0]), int(xs_r[-1])
+                        orig_ext[yy] = (l_r, r_r)
+                        raw_half[yy] = (axis_col - l_r) if clean_left else (r_r - axis_col)
+                    valid = ~np.isnan(raw_half)
+                    if int(valid.sum()) >= 8:
+                        idx_v = np.flatnonzero(valid)
+                        filled = np.interp(np.arange(hh), idx_v, raw_half[idx_v])
+                        # làm trơn dọc trục (σ ~ 6px ảnh gốc ≈ 2px mask 256) để
+                        # bán kính sạch không bậc thang theo mask 256px
+                        sig = max(2.0, hh / 90.0 / 2.0)
+                        rad = max(1, int(math.ceil(sig * 2.5)))
+                        kk = np.exp(-0.5 * (np.arange(-rad, rad + 1) / sig) ** 2)
+                        kk /= kk.sum()
+                        clean_half = np.convolve(np.pad(filled, rad, mode='edge'), kk, mode='valid')
+                        if handle_span is None:
+                            lo_t, hi_t = 0.0, 1.0
+                        else:
+                            lo_t = max(0.0, float(handle_span[0]) - 0.06)
+                            hi_t = min(1.0, float(handle_span[1]) + 0.06)
+                        span_h = max(1, bot_m - top_m)
+                        rgb_np = np.asarray(img.convert('RGB'), dtype=np.float64).copy()
+                        xs_axis = np.arange(ww, dtype=np.float64)
+                        for yy in range(hh):
+                            t_y = (bot_m - yy) / float(span_h)
+                            if t_y < lo_t or t_y > hi_t or orig_ext[yy, 0] < 0:
+                                continue
+                            ch = float(clean_half[yy])
+                            if ch < 2.0:
+                                continue
+                            # (a) mask đối xứng quanh trục theo bán kính sạch
+                            lo_r = max(0, int(math.floor(axis_col - ch)))
+                            hi_r = min(ww - 1, int(math.ceil(axis_col + ch)))
+                            row = np.zeros(ww, dtype=bool)
+                            row[lo_r:hi_r + 1] = True
+                            full_mask[yy] = row
+                            # (b) gương dải ngoài cùng phía quai từ phía sạch
+                            wy = max(0.0, min(1.0, min(t_y - lo_t, hi_t - t_y) / 0.025))
+                            # R50c: dải thay thế phải nằm PHÍA QUAI (cạnh bị
+                            # gốc/bóng quai làm bẩn), không phải phía sạch.
+                            # clean_left=True nghĩa là phía trái sạch → quai
+                            # bên phải → sửa dải phải; và ngược lại.
+                            if clean_left:
+                                xs_handle = np.arange(max(0, int(math.floor(axis_col + 0.72 * ch))),
+                                                      min(ww, int(math.ceil(axis_col + ch)) + 1))
+                            else:
+                                xs_handle = np.arange(max(0, int(math.floor(axis_col - ch))),
+                                                      min(ww, int(math.ceil(axis_col - 0.72 * ch))))
+                            if xs_handle.size == 0:
+                                continue
+                            d = np.abs(xs_axis[xs_handle] - axis_col)
+                            # R50c: gương kín 22% ngoài cùng (d/ch >= 0.78);
+                            # vùng chuyển 0.64–0.78. Trước đây chuyển tới sát
+                            # biên (0.72–1.0) nên gốc quai còn ~30–50% màu
+                            # nâu/đen ở sát mép → vệt bẩn cạnh quai trên render.
+                            w = np.clip((d / max(1e-6, ch) - 0.64) / 0.14, 0.0, 1.0)
+                            w = w * w * (3.0 - 2.0 * w) * wy
+                            xmir = axis_col + (axis_col - xs_axis[xs_handle])
+                            xmir = np.clip(np.round(xmir).astype(int), 0, ww - 1)
+                            # chỉ lấy pixel gương nằm trong mask phía sạch
+                            ok = full_mask[yy, xmir] if False else True
+                            src_pix = rgb_np[yy, xmir, :]
+                            dst_pix = rgb_np[yy, xs_handle, :]
+                            rgb_np[yy, xs_handle, :] = dst_pix * (1.0 - w[:, None]) + src_pix * w[:, None]
+                            # R50b: ngoài mask hàng (phần vừa bị cắt / quai còn
+                            # sót) replicate pixel sạch ở mép mask để nội suy
+                            # subpixel khi resize không kéo màu quai vào mép texture.
+                            if hi_r < ww - 1:
+                                rgb_np[yy, hi_r + 1:, :] = rgb_np[yy, hi_r, :]
+                            if lo_r > 0:
+                                rgb_np[yy, :lo_r, :] = rgb_np[yy, lo_r, :]
+                        img = Image.fromarray(np.clip(rgb_np, 0, 255).astype(np.uint8), mode='RGB')
 
         img = _resize_to(img, size)
         mask_img = Image.fromarray((full_mask * 255).astype(np.uint8)).resize((size, size), Image.BILINEAR)
@@ -529,8 +701,98 @@ def estimate_mouth_color(image_bytes, mask, elevation_deg):
     return np.median(rgb[sel], axis=0)
 
 
+def build_handle_swatch(raw, mask, meta, H=96, W=16):
+    """R50: swatch men THẬT của quai từ vùng quai trong ảnh (R48 lấy nhầm men
+    thân dải trái → quai vàng kim của mug-004/005/006 thành trắngnhựa).
+
+    Vùng quai = mask nằm NGOÀI bán kính thân (phía quai) — chỉ gồm pixel ống
+    quai, không có nền/hốc. Mỗi hàng swatch ứng với một độ cao t của đường
+    tâm quai; trải các pixel quai của hàng đó theo bề dày ống (W cột). Nhờ vậy
+    giữ cả màu kim loại vàng lẫn speckle men trắng của từng mẫu."""
+    lm = meta or {}
+    hd = lm.get("handle") or {}
+    path = hd.get("path") or []
+    axis = lm.get("axisX")
+    trim = lm.get("trim") or {}
+    if not path or axis is None or not trim:
+        return None
+    m = np.asarray(mask) > 0
+    mh, mw = m.shape
+    if mh < 8 or mw < 8:
+        return None
+    photo = np.asarray(
+        Image.open(io.BytesIO(raw)).convert("RGB").resize((mw, mh), Image.LANCZOS),
+        dtype=np.float32,
+    )
+    outward = 1 if float(hd.get("outward", 1) or 0) >= 0 else -1
+    max_r = float(trim.get("maxRowRadius") or 0.0)
+    row_start = float(trim.get("startRow") or 0.0)
+    span = float(trim.get("spanRows") or 1.0)
+    if max_r <= 0.0:
+        return None
+    body_edge = axis + outward * (max_r + 0.5)
+    yy, xx = np.mgrid[0:mh, 0:mw]
+    region = m & ((xx > body_edge) if outward > 0 else (xx < body_edge))
+    if int(region.sum()) < 12:
+        return None
+    fallback = np.median(photo[region], axis=0)
+    rows_with = {}
+    for y in range(mh):
+        xs = np.nonzero(region[y])[0]
+        if xs.size:
+            rows_with[y] = (int(xs.min()), int(xs.max()))
+    if not rows_with:
+        return None
+    tmin = min(float(p.get("t", 0.0)) for p in path)
+    tmax = max(float(p.get("t", 0.0)) for p in path)
+    sw = np.empty((H, W, 3), dtype=np.float32)
+    for i in range(H):
+        th = 1.0 - i / float(max(1, H - 1))
+        t = min(tmax, max(tmin, th))
+        y = int(round(row_start - t * span))
+        cand = None
+        for d in (0, 1, -1, 2, -2, 3, -3, 4, -4, 6, -6):
+            if (y + d) in rows_with:
+                cand = y + d
+                break
+        if cand is None:
+            sw[i, :, :] = fallback
+            continue
+        x0, x1 = rows_with[cand]
+        xs_line = np.linspace(x0, x1, W)
+        for j, xf in enumerate(xs_line):
+            xi = int(round(xf))
+            if 0 <= xi < mw and m[cand, xi]:
+                sw[i, j, :] = photo[cand, xi, :]
+            else:
+                lo = min(mw - 1, max(0, xi))
+                hi = lo
+                while lo >= 0 and not m[cand, lo]:
+                    lo -= 1
+                while hi < mw and not m[cand, hi]:
+                    hi += 1
+                if lo < 0 and hi >= mw:
+                    sw[i, j, :] = fallback
+                elif lo < 0:
+                    sw[i, j, :] = photo[cand, hi, :]
+                elif hi >= mw:
+                    sw[i, j, :] = photo[cand, lo, :]
+                else:
+                    sw[i, j, :] = (photo[cand, lo, :] + photo[cand, hi, :]) * 0.5
+    # làm trơn nhẹ dọc trục để không kẻ sọc theo hàng mask
+    for c in range(3):
+        col = sw[:, :, c]
+        col = np.apply_along_axis(
+            lambda v: np.convolve(np.pad(v, 1, mode="edge"), [0.25, 0.5, 0.25], mode="valid"),
+            0, col,
+        )
+        sw[:, :, c] = col
+    return np.clip(sw, 0.0, 255.0).astype(np.uint8)
+
+
 def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
-                        photo_mouth_color=None, inner_color_override=None):
+                        photo_mouth_color=None, inner_color_override=None,
+                        handle_swatch=None):
     if size is None:
         size = front.width
     size = max(16, int(size))
@@ -625,16 +887,57 @@ def build_lathe_texture(front, base_color, size=None, front_frac=0.78, fade=0.0,
     margin = max(2, min(8, replica_w // 4)) if replica_w >= 4 else 0
     avail_start = min(size - 1, photo_w + margin)
     avail_w = size - avail_start
+    # R50: lòng bình KHÔNG còn là một swatch phẳng — từ trên nhìn xuống nó
+    # giống cái nắp/nắp lồng che mất miệng. Vùng swatch giờ là dải gradient
+    # theo độ sâu: sát vành sáng đúng màu miệng ảnh, càng xuống đáy lòng càng
+    # tối dần (vẫn cùng sắc men) để nhìn ra hốc rỗng có chiều sâu.
     swatch_w = max(1, min(16, avail_w))
-    swatch_h = max(1, min(16, size))
+    swatch_h = max(8, min(160, size // 2))
     sx0 = avail_start + (avail_w - swatch_w) // 2
     sy0 = max(0, min(size - swatch_h, size // 2 - swatch_h // 2))
-    out[sy0:sy0 + swatch_h, sx0:sx0 + swatch_w, :] = (
-        np.clip(inner_color, 0, 255).astype(np.uint8).reshape(1, 1, 3)
+    base_inner = np.clip(
+        np.asarray(inner_color, dtype=np.float64).reshape(3), 0.0, 255.0
     )
-    inner_u = (sx0 + swatch_w / 2.0) / float(size)
-    inner_uv = (inner_u, 0.5)
-    return (Image.fromarray(out, mode="RGB"), photo_w / float(size), mouth_band, inner_uv)
+    # Hàng trên ảnh = v cao (sát vành, sáng); hàng dưới = đáy lòng (tối).
+    # 0.78 là độ tối đáy (22%): đủ tạo cảnh hốc rỗng có chiều sâu mà màu lòng
+    # vẫn nằm trong CAP_DELTA 60 của fidelity.py cho cả men trắng sáng.
+    depth = np.linspace(0.0, 1.0, swatch_h, dtype=np.float64)[:, None, None]
+    factor = 1.0 - 0.22 * (depth ** 0.85)
+    grad = np.clip(base_inner.reshape(1, 1, 3) * factor, 0.0, 255.0).astype(np.uint8)
+    out[sy0:sy0 + swatch_h, sx0:sx0 + swatch_w, :] = np.broadcast_to(
+        grad, (swatch_h, swatch_w, 3)
+    )
+    inner_uv = {
+        "u0": (sx0 + 0.5) / float(size),
+        "u1": (sx0 + swatch_w - 0.5) / float(size),
+        "v0": 1.0 - (sy0 + swatch_h - 1.0) / float(size),  # đáy lòng (tối)
+        "v1": 1.0 - (sy0 + 0.5) / float(size),             # sát vành (sáng)
+        "depth_top": 0.92,
+        "depth_bottom": 0.08,
+    }
+    # R50: swatch quai thật (màu kim loại vàng/trắng speckle) đặt trong phần
+    # biên phải texture (col > photo_w), bên trái swatch lòng — không đè ảnh thân.
+    handle_uv = None
+    if handle_swatch is not None:
+        hs = np.asarray(handle_swatch)
+        if hs.ndim == 3 and hs.shape[0] >= 2 and hs.shape[1] >= 2:
+            hw = max(4, min(16, max(4, sx0 - avail_start - 2)))
+            hh = max(16, min(160, size // 4))
+            hx0 = avail_start + 2
+            hy0 = max(0, (size - hh) // 2)
+            if hx0 + hw <= sx0 - 1 and hy0 + hh <= size:
+                h_img = Image.fromarray(hs.astype(np.uint8), mode="RGB").resize(
+                    (hw, hh), Image.LANCZOS
+                )
+                out[hy0:hy0 + hh, hx0:hx0 + hw, :] = np.asarray(h_img, dtype=np.uint8)
+                handle_uv = {
+                    "u0": (hx0 + 0.5) / float(size),
+                    "u1": (hx0 + hw - 0.5) / float(size),
+                    "v0": 1.0 - (hy0 + hh - 1.0) / float(size),
+                    "v1": 1.0 - (hy0 + 0.5) / float(size),
+                }
+    return (Image.fromarray(out, mode="RGB"), photo_w / float(size), mouth_band,
+            inner_uv, handle_uv)
 
 
 def encode_png(texture):

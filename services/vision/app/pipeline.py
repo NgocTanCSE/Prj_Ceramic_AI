@@ -211,7 +211,7 @@ def reference_section(model_type, half_width, scene_scale):
         "max_radius": max_radius,
         "samples": C.PROFILE_SAMPLES,
         "outer_samples": C.PROFILE_SAMPLES,
-        "rim_segments": 8,
+        "rim_segments": 14,
     })
     bottom_y = -height / 2.0
     points = [
@@ -327,12 +327,31 @@ def describe_objects(mask, model_type_hint=None):
 def families_elevation(dish_outline, model_type, mask):
     """Góc nâng của ảnh: đo từ ellipse vành (đĩa) hoặc cung miệng (dáng đứng)."""
     if model_type in FLAT_TYPES:
+        # R50d: lá không deproject ellipse (hình dài sẵn) → nhìn thẳng mặt trên.
+        if dish_outline and dish_outline.get("deprojected") is False:
+            return 90.0
         deg = families.base.elevation_from_ellipse(dish_outline)
         if deg is not None:
             return deg
     measured = silhouette.measure_profile(mask, silhouette.bbox_of(mask), model_type)
     rad = silhouette.estimate_view_elevation(measured, model_type, mask)
     return None if rad is None else math.degrees(rad)
+
+
+def dish_outline_with_family(mask, model_type):
+    """R50d: outline mặt bằng + họ dáng, đồng bộ hình học với cách suy góc nâng.
+
+    Lá (`plate-leaf`) được phân loại trên outline đã khử phối cảnh (ngưỡng R13b
+    đo trên outline đó), nhưng hình học dùng lại đúng silhouette ảnh nhìn từ
+    trên (deproject=False) — xem `outline.plan_outline`.
+    """
+    dish_outline = outline_mod.plan_outline(mask)
+    family = families.classify_dish(dish_outline, model_type)
+    if family == "plate-leaf":
+        raw_outline = outline_mod.plan_outline(mask, deproject=False)
+        if raw_outline is not None:
+            dish_outline = raw_outline
+    return dish_outline, family
 
 
 FLAT_TYPES = ("plate", "bowl")
@@ -562,14 +581,15 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
                 work_mask = texture_region
             work_box = silhouette.bbox_of(work_mask)
             footprint = plan_footprint(work_mask, work_box)
-            dish_outline = outline_mod.plan_outline(work_mask)
-            family = families.classify_dish(dish_outline, hint)
+            dish_outline, family = dish_outline_with_family(work_mask, hint)
             section = _reference_section_for(
                 family, footprint["halfWidth"], footprint["sceneScale"])
             result["family"] = family
             result["footprint"] = footprint
             result["lathePoints"] = section["points"]
             result["latheMeta"] = section["meta"]
+            elevation = families_elevation(dish_outline, hint, work_mask)
+            result["viewElevationDeg"] = None if elevation is None else round(elevation, 1)
             if dish_outline is not None:
                 result["planOutline"] = dish_outline
                 result["shapeSource"]["rim"] = "outline"
@@ -588,8 +608,7 @@ def analyze(mask, model_type_hint=None, want_modulation=True, cropped=False, aut
         # Họ dáng quyết định TIẾT DIỆN và ĐỘ SÂU. Trước đây mọi ảnh đĩa đều gọi
         # `reference_section('plate')` — một profile duy nhất — nên đĩa vuông,
         # đĩa sóng và đĩa lá đều ra cùng một dáng, H/D luôn 0.1032.
-        dish_outline = outline_mod.plan_outline(mask)
-        family = families.classify_dish(dish_outline, model_type)
+        dish_outline, family = dish_outline_with_family(mask, model_type)
         section = _reference_section_for(family, footprint["halfWidth"], footprint["sceneScale"])
         result["modelType"] = model_type
         result["family"] = family

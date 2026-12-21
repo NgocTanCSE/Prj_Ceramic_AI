@@ -69,7 +69,9 @@ def compare(res, mask):
     r_mesh = mesh_outline(scene)
     if r_mesh is None:
         return None
-    ref = outline_mod.plan_outline(mask)
+    # R50d: lá không deproject (silhouette = mặt bằng) — tham chiếu cùng quy ước.
+    deproject = res.get("family") != "plate-leaf"
+    ref = outline_mod.plan_outline(mask, deproject=deproject)
     if ref is None:
         return None
     # `radii[i]` ứng với góc tuyệt đối i·2π/bins (R16c), `theta` = 0.
@@ -92,12 +94,13 @@ def compare(res, mask):
     }
 
 
-def photo_top_radial(mask, bins=96):
+def photo_top_radial(mask, bins=96, deproject=True):
     """r(θ) của mặt bằng ảnh nhìn TỪ TRÊN, độc lập với `outline.plan_outline`.
 
     Lấy contour mask → fit ellipse → khử phối cảnh bằng kéo dọc trục y ảnh
     1/sin(e) (sin e = minor/major của ellipse fit) → bin theo góc TUYỆT ĐỐI
-    của ảnh. Trả (r chuẩn hoá, góc trục = 0).
+    của ảnh. Trả (r chuẩn hoá, góc trục = 0). `deproject=False` (R50d — lá):
+    dùng thẳng silhouette ảnh làm mặt bằng, không kéo theo ellipse.
     """
     m = (np.asarray(mask) > 0).astype(np.uint8)
     contours, _ = cv2.findContours(m, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_NONE)
@@ -110,7 +113,7 @@ def photo_top_radial(mask, bins=96):
     a, b = max(d1, d2) / 2.0, min(d1, d2) / 2.0
     if a <= 1e-6 or b <= 1e-6:
         return None
-    sin_e = max(0.05, min(1.0, b / a))
+    sin_e = max(0.05, min(1.0, b / a)) if deproject else 1.0
     pts = contour.reshape(-1, 2).astype(np.float64) - np.array([cx, cy])
     rx = pts[:, 0]
     ry = pts[:, 1] / sin_e
@@ -174,7 +177,7 @@ def direct_top_compare(res, mask, bins=96):
     r_mesh = mesh_top_radial(scene, bins)
     if r_mesh is None:
         return None
-    got = photo_top_radial(mask, bins)
+    got = photo_top_radial(mask, bins, deproject=res.get("family") != "plate-leaf")
     if got is None:
         return None
     r_photo, theta = got

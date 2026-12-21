@@ -499,6 +499,12 @@ nhưng phép khử cũ xoay theo trục dài ellipse nên IoU ảnh thật của
 mesh-vs-ảnh trung bình 0.0138–0.0151 (cùng phép đo). Các đĩa khác: plate-002
 0.0010, plate-003 0.0021, plate-004 0.0010, plate-005 0.0004, plate-006 0.0008.
 
+**Ngoại lệ R50d — `plate-leaf`:** hình lá dài SẴN nên ellipse aspect không phân
+biệt được độ dài lá với phối cảnh; lá KHÔNG kéo dọc trục y `1/sin e`.
+`outline.plan_outline(mask, deproject=False)` giữ `stretch_y=1` (mặt bằng = đúng
+silhouette ảnh nhìn từ trên), trả `deprojected=False`, `elevationDeg=90`, và
+pipeline đặt `viewElevationDeg=90`. Xem R50d.
+
 ### R16c. Bin `radii[i]` là bin ĐẶT GIỮA tại `θ = 2πi/bins`
 
 **Bất biến:** mọi bên bin theo cùng quy ước
@@ -1009,6 +1015,12 @@ vase-001 0.507→0.848 cả hai hướng (min margin 0.074); mug-001 0.586/0.477
 zoom giữ nguyên 93% qua 8 mẫu ~2.4s, `rotation.y` vẫn tăng 1.656→1.696 rad.
 E2E "Bật/Tắt xoay tự động 360 độ" PASS (`/tmp/opencode/fe_studio_rotate_r40.txt`).
 Bundle :3000 sau rebuild `index-BcCqXIAt.js` (có `computeFitDistance`).
+
+**Cập nhật R50/R50d:** `FIT_MARGIN=1.16` và fit hai trục ở trên đã được thay
+bằng fit theo khung vuông tham chiếu `tanRef = tanV·min(aspect,1)` với
+`PHOTO_FILL=0.73` (`computeFitDistance` trả `needed`, không còn `FIT_MARGIN`);
+xem R50d. Việc bỏ `autoFit`/refit khi xoay/reset/chọn diện trên cây làm việc
+hiện tại là thay đổi FE của user, không thuộc commit R50.
 
 ---
 
@@ -1569,3 +1581,228 @@ vase-001 & pile vase-005); "màu sắc nếu fix không có vấn đề thì c�
   vase-005 H/D **1.970** watertight (textureRegion 40×84 ở longEdge 256). Ảnh app :3000:
   `color_after_mug-001.png`, `color_after_vase-001.png`, `color_after_vase-005.png`,
   `cmp_r49b_*.png`, `mug_r49b_zoom.png`.
+
+---
+
+## R50. Hình + texture + FE: lòng bình có chiều sâu, cốc pile đúng tỉ lệ, nối cốc mượt, nắp có rãnh, quai đúng men, khung 3D đồng nhất
+
+**Người dùng báo (6 ảnh):** (1–2) "mất cái miệng rồi bạn, mấy cái bình khác cũng bị như vậy";
+(3) "còn cái bình này thì cao quá, không giống mẫu" (vase-005 pile); (4) "chỗ nối của mấy cái
+cốc bị như này, và còn chưa được cong hoàn hảo lắm" (vết vân ngang quanh gốc quai + thân cốc);
+(5) "mấy cái có nắp thì bị không có khía nên kỳ kỳ" (mug-003); (6) "để ý mấy cái bình đó thì
+có cái to hơn mẫu nhưng cũng có cái nhỏ hơn mẫu" + "lớp men chỉnh lại nhé nó đang bị sai sai
+kiểu nhìn như bị lỗi".
+
+**Bất biến R50:**
+1. **Lòng/miệng bình có chiều sâu (texture.py + glb.py):** swatch lòng là dải gradient một cột
+   theo độ sâu (`factor = 1 − 0.22·depth^0.85`, u cố định trong swatch, v từ `depth_bottom 0.08`
+   → `depth_top 0.92`), cùng sắc men/miệng nguồn. Thay bất biến R31 "lòng phẳng 1 màu" (lòng phẳng
+   chính là thứ làm miệng giống nắp). Test mới
+   `test_lathe_inner_wall_uses_depth_gradient_of_source_glaze_not_outer_stripe`: u nằm trọn trong
+   swatch (span ≤0.02), residual so `k·glaze` p95 ≤12, k∈[0.74,1.03], biên độ p95−p5 ≥0.14,
+   tương quan k~t ≥0.9 — vẫn cấm cột ảnh ngoài lọt vào lòng.
+2. **Vase-005 pile đúng tỉ lệ một cốc (shape_specs.py + pile.py + detail_check.py):** R49 đo nhầm
+   ô Voronoi 39×84 (gộp miệng cốc hàng sau) ra 2.154 → H/D 1.970, cao hơn cốc thật ~10%.
+   `single_cup_aspect(mask)` đo cốc biên trái/phải (25% bề rộng mask mỗi rìa, không theo tên mẫu)
+   = 1.744/1.814 → 1.779; `vase-tumbler` height 2.165→**1.760**, radius 0.55, thickness 0.22;
+   dải pile vase (1.52,1.72); detail_check mục 5 so trực tiếp `single_cup_aspect` ±4%. Kết quả
+   H/D **1.602**, chiếu FE **1.761** vs 1.779 (**−1.0%**).
+3. **Chỗ nối cốc mượt + hết vân ngang gốc quai (archetype.py + silhouette.py + texture.py):**
+   - vành cốc nối bằng Bezier bậc 3 tiếp tuyến cả nhánh trong/ngoài (`rim_segments` 8→14);
+     `sample_curve` chuyển từ nội suy tuyến tính từng hàng sang PCHIP → hết gấp khúc ngang trên
+     thân; test `test_mug_rim_join_is_tangent_smooth` (góc gãy ≤28°).
+   - bán kính hàng cốc có quai lấy đúng phía THÂN SẠCH (ngược hướng quai), ngưỡng lệch
+     `min(ASYM_RATIO, 0.02)` cho cốc: hết nhảy bán kính giữa phía quai/thân; độ gồ ghề bậc 2
+     r/R: mug-001 0.00059→0.00035, mug-004 0.00097→0.00062, mug-006 0.00119→0.00061.
+   - texture thân cốc `symmetric_body`: mask đối xứng quanh trục theo bán kính sạch đã lọc Gauss
+     dọc; dải ngoài phía QUAI được gương từ phía sạch; sửa nhầm phía R50b (gương nhầm lên phía
+     sạch → vệt gốc quai còn nguyên): gương kín 22% ngoài cùng (`d/ch ≥ 0.78`, chuyển 0.64–0.78),
+     replicate pixel sạch ngoài mask. Test tổng hợp
+     `test_mug_handle_root_mirrors_clean_side_on_handle_side` cho cả quai phải/trái (đã kiểm đỏ
+     khi đảo phía gương, xanh sau sửa).
+4. **Nắp mug-003 có rãnh + chi tiết ảnh (archetype.py + glb.py + main.py + silhouette.py):**
+   `solidTop` không gán swatch lòng nữa; mặt trên nắp chiếu planar ngang theo x vào ảnh (giữ viền
+   nâu/núm), vẫn dùng phép chiếu S cho v; profile nắp lấy mẫu dày gấp đôi + khoét rãnh Gauss dưới
+   mép nắp (`groove_y = y_peak − 0.030·H`, `σ = 0.016·H`, dip 3.5%). Test
+   `test_solid_top_lid_uses_photo_projection_not_flat_swatch` (u span ≥0.35, std RGB ≥12, núm
+   R−B ≥20) và `test_lid_profile_has_groove_under_lid_edge` (drop ≥2%).
+5. **Quai cốc dùng đúng men quai từ ảnh (texture.py + main.py + glb.py):** R48 lấy men thân dải
+   trái (u 0.03–0.16) nên quai vàng kim mug-004/005/006 thành trắng nhựa. `build_handle_swatch`
+   cắt vùng quai (mask ngoài bán kính thân, phía quai) thành swatch 16×96 theo độ cao;
+   `build_lathe_texture` đặt swatch ở biên phải (u 0.78–0.88, trái swatch lòng), `apply_texture`
+   nhận `handle_uv` để map quai vào đó. Test `test_handle_swatch_keeps_real_handle_color`:
+   median R−B quai mug-004 ≥40 (đo 84) vs mug-001 ≤20 (đo 4), std ≥3 cả hai; cập nhật
+   `test_handle_is_smooth_tube_with_glaze_speckle` (UV quai trong swatch 0.78–0.88).
+6. **FE khung 3D cùng tỉ lệ mẫu (CeramicCanvas3D.jsx — computeFitDistance):** fit riêng từng trục
+   (ngang/dọc) làm bình cao chiếm ~1.03–1.07 cạnh ngắn canvas còn bình rộng ~0.95 → so ảnh mẫu
+   (mọi vật max = 0.656 khung vuông) có cái to hơn/cái nhỏ hơn. Fit theo
+   `max(lateralX, lateralY) / (tanV·min(aspect,1)·0.73)` trong khung vuông tham chiếu: mọi mô hình
+   chiếm cùng 0.73 cạnh ngắn canvas (R50d nâng từ 0.70; lý do + số đo ở R50d). Test E2E mới trong
+   `framing.spec.js` (vase-001 cao vs vase-002 rộng: max pixel/cạnh ngắn ∈ [0.62,0.82], lệch hai
+   mẫu <1.10×).
+7. **FE lớp men ảnh không còn nhựa ướt/bạc trắng (CeramicCanvas3D.jsx):**
+   `computePhotoGlazeSurface(bakedR)` cho GLB ảnh: `roughness = clamp(bakedR, 0, 1)`,
+   `gloss = clamp((0.55 − roughness)/0.5, 0, 1)`, `specularIntensity = clamp(1 − 1.125·gloss, 0.05, 1)`
+   (roughness 0.15 → 0.10; roughness ≥0.55 → 1.0), clearcoat `0.10·gloss`, clearcoatRoughness
+   `0.30 + roughness·0.45`, envMapIntensity `0.10 + 0.05·gloss`, sheen `0.01·gloss`;
+   `upgradeToPhysicalMaterial` copy `specularIntensity` từ nguồn (mặc định 1.0); `mat.specularIntensity`
+   gán ở 3 nơi (glazeOverride ~1437, baked ~1450, GLTFLoader load ~2035); `normalScale` 0.55 cho
+   normalMap ảnh. Root cause bạc trắng plate-001: three r173 dùng `scene.environmentIntensity` thay cho
+   `material.envMapIntensity` khi `material.envMap === null` + `scene.environment !== null`
+   (`WebGLRenderer.js:2114-2116`) → envMapIntensity 0.10–0.15 là no-op; nguồn sáng chính là IBL
+   RoomEnvironment (environmentIntensity=0: pixel tâm 217→17), phản xạ gương trên men phẳng r=0.15
+   hướng camera; `specularIntensity=0` hết bạc [133,175,209], còn clearcoat/sheen/metalness/envMapIntensity
+   không đổi pixel. Số đo A2: plate-001 core shrink 0.30 whiteFrac **1.0000→0.0000**, lumaStd
+   **1.45→19.63**, contrast 3.70→51.18, meanLuma 229.4→164.4; vase-001 meanAbs 1.140, mug-004 meanAbs
+   1.076, plate-002 (rough 0.6) không đổi; slider GLB plate-001 r 0.05/0.15/0.40/0.55 →
+   specInt 0.05/0.10/0.6625/1.0, không nấc nào chết — chi tiết + test E2E washout ở R50d.
+
+**Bằng chứng (đỏ → xanh; ghi nhận R50 gốc — số cuối R50d xem mục R50d bên dưới):**
+- `pytest` **44 passed** (từ 42 test + 2 test mới/đổi R50c); `detail_check` 0 FAIL (vase-005 H/D
+  1.602, proj 1.761 vs 1.779 −1.0%; handle maxDiff mug-001 0.163, mug-003 0.082, mug-004 0.150,
+  mug-005 0.150, mug-006 0.111); `shape_truth` 0 FAIL/24; `surface_check` 0 FAIL/24; `fidelity`
+  PASS; `golden24` 14 ok + 10 partial + 0 rejected; `outline_check` PASS.
+- Docker rebuilt `vision` + `fe`; sha256 host↔container khớp 8 file vision
+  (main/texture/glb/silhouette/archetype/pile/shape_specs/pipeline). Live API :8000: vase-001 H/D
+  1.302 watertight (inner 14080 đỉnh, gradient lòng 139..176), vase-002 0.937 (inner 11264),
+  vase-006 1.929; vase-005 partial H/D 1.602 watertight; mug-001 0.584 watertight (handle R−B 4),
+  mug-004 0.918 watertight (handle R−B 85), mug-003 1.035.
+- Ảnh app :3000 sau rebuild: `r50b_vase-001.png`, `r50b_vase-003.png`, `r50b_vase-004.png`,
+  `r50b_vase-002.png`, `r50b_vase-006.png` (miệng mở có chiều sâu, khung đồng nhất, men dịu),
+  `r50b_vase-005.png` (cốc thấp đúng mẫu), `r50b_mug-001.png` (hết vệt ngang gốc quai),
+  `r50b_mug-003.png` (nắp có rãnh/mặt ảnh/núm nâu), `r50b_mug-004.png` (quai vàng kim),
+  `r50b_mug-005.png`, `r50b_mug-006.png`.
+
+---
+
+## R50d. Lá `plate-leaf`: plan = silhouette ảnh (không deproject ellipse), texture planar-top phủ đúng bbox lá (hết lẫn lá đồng), phân loại scalloped bền vững host/live, material hết bạc trắng (specularIntensity), khung FE 0.73
+
+**Vấn đề người dùng báo:** plate-001 (đĩa lá) nhìn từ trên bị bạc trắng mặt trong và hình lá bị kéo dài 2:1;
+texture lá xanh còn lẫn vệt màu lá đồng bên cạnh; khung 3D các mẫu chưa đồng nhất.
+
+**Bất biến R50d:**
+1. **`plate-leaf` KHÔNG deproject ellipse (outline.py + pipeline.py + main.py):** hình lá dài SẴN nên
+   ellipse aspect không phân biệt được độ dài lá với phối cảnh. `outline.plan_outline(mask,
+   deproject=False)` giữ `stretch_y=1` (`deprojected=False`, `elevationDeg=90`); pipeline
+   `dish_outline_with_family` vẫn phân loại lá trên outline deproject (ngưỡng R13b) nhưng dùng lại
+   silhouette ảnh `plan_outline(mask, deproject=False)` cho hình học, `families_elevation` trả
+   `90.0` nên `viewElevationDeg=90`. Plan = silhouette ảnh nhìn từ trên. Test mới
+   `test_leaf_plate_plan_matches_silhouette_not_ellipse_stretched`: mesh plan aspect khớp mask bbox
+   ±5% (đo plate-001: projected H/W **1.341** vs ảnh **1.338** = **+0.2%** trong `detail_check` ±4%;
+   mesh extents **2.360×3.176** → z/x **1.346** vs mask aspect **1.359** = −1.0%, trong ±5%).
+2. **Texture planar-top phủ đúng bbox lá, `theta=0` (main.py):** `main._plate_plan` cho `plate-leaf`
+   lấy bbox (`metrics.plateLeafBBox`, fallback bbox mask) trả `(cx/w, cy/w, a/w, b/w, 0.0)` —
+   không xoay/kéo theo ellipse fit 1.49×. Test trên khẳng định `theta=0` (≤1e-6) và texture plan
+   aspect lệch silhouette ≤3%. plate-001 `uvMode="planar-top"`.
+3. **`outline_check`/`direct_top_compare` dùng tham chiếu raw cho lá, CÙNG ngưỡng:**
+   `outline_check.compare` và `photo_top_radial`/`direct_top_compare` truyền
+   `deproject = family != "plate-leaf"` (lá dùng silhouette ảnh, không kéo ellipse), giữ nguyên
+   ngưỡng `MAX_MEAN_ERR=0.020`, `MAX_PEAK_ERR=0.060` — không nới ngưỡng. Đo plate-001:
+   mean **0.005**, peak **0.027**; top0 **0.0048**, tPeak **0.027** tại +0°.
+4. **FE framing R50d (CeramicCanvas3D.jsx):** `PHOTO_FILL` **0.70→0.73**. Lý do: canvas 768×900
+   (dọc) nên cạnh dài của lá nằm dọc canvas, `maxRatio = PHOTO_FILL·768/900`; 0.70 chỉ đạt
+   **0.579 < 0.58** (FAIL ngưỡng E2E), 0.73 đạt **0.603** đo thật. Bằng chứng
+   `/tmp/opencode/r50g_framing_all.txt`: **4/4 PASS** — vase-001 front/rot90 **0.650/0.650**,
+   mug-001 **0.810/0.810**, plate-001 front **0.603** (log `r50g_plate_mat2.txt`: 0.602) / rot90
+   **0.720**, margins mọi mẫu **≥0.095**. R50 shared: vase-001 **0.762** vs vase-002 **0.793**,
+   spread **1.041 < 1.10**, cả hai trong **[0.62, 0.82]**. Chạy lại cuối trên code hoàn chỉnh
+   (`/tmp/opencode/r50d_final_framing.txt`, 4/4 PASS): vase-001 0.650, mug-001 0.810, plate-001
+   front **0.604** / rot90 **0.720** (minMargin 0.135/0.193), vase-001 0.762 vs vase-002 0.793
+   spread 1.041; `front.core` plate-001 whiteFrac **0**, lumaStd **19.69**, contrast 51.21,
+   meanLuma 164.2.
+5. **Texture planar không lẫn vật kề — hết sliver lá đồng (texture.py):** mask watershed plate-001
+   (256px, 3972 px) dính **92 px** lá đồng (`x=147..152, y=117..147`) → texture 1024 có **7709 px
+   nâu** (khối lớn **7582 px**). Fix generic `_strip_neighbor_bleed(rgba, mask, chroma_min=0.18,
+   ring_px=2)` gọi trong `build_texture` nhánh `plan is not None` **trước resize**: chỉ lọc thành
+   phần lệch sắc độ mạnh so với men chủ đạo, chạm biên mask, phía ngoài mask sát nó là vật màu khác
+   nền và trùng sắc độ; giữ viền/hoa văn thật cạnh nền. Kết quả texture plate-001 local/live:
+   brown px **7709→10** (khối lớn **7582→8 px**, còn lại viền vàng thật), mask lọc 92 px, men xanh
+   **97.8%→99.3%**; plate-002..006 bị lọc **0 px**. Test mới
+   `test_planar_mask_filter_strips_neighbor_bleed_but_keeps_own_rim` và
+   `test_leaf_plate_texture_has_no_neighbor_leaf_bleed`.
+6. **Phân loại `plate-scalloped` bền vững host/live (families/__init__.py):** live plate-004 có
+   **k6=0.0097 < 0.010** (ngưỡng tuyệt đối cũ) dù k6 vẫn là harmonic trội (k2=0.0061, k5=0.0044) →
+   bị xếp nhầm `plate-round`, projected aspect lệch **+8.28% > 4%**; host mask lệch 13 px cho
+   k6=0.0101 nên test host che lỗi. Sửa `SCALLOP_MIN_K6 = 0.008` + `_k6_is_dominant()` (k6 ≥ mọi
+   harmonic khác): scalloped ⇔ `k6 ≥ 0.008 and _k6_is_dominant`; giữ thứ tự leaf→square→scalloped→
+   round. Bằng số: round plate-005 k2 trội **0.0192–0.0204**, k6 **0.0010–0.0013** (cách sàn ~6×);
+   scallop plate-002/004/006 k6 **0.0097–0.0127** trội; case k6=0.0110>0.010 nhưng k2=0.0192 vẫn
+   phải `plate-round` (chứng minh không phải chỉ hạ ngưỡng). Test mới
+   `test_dish_family_requires_dominant_k6_at_live_boundary` (`test_vision.py:212`); live sau sửa
+   plate-004 là `plate-scalloped`, watertight, extents **[2.56673, 0.39, 2.60355]**, H/D **0.1498**,
+   projected err **+1.50%**; các đĩa khác giữ nguyên nhãn (`r50d_C_fix_live_check.txt`).
+7. **Material plate-001 hết bạc trắng — giảm `specularIntensity`, giữ roughness
+   (CeramicCanvas3D.jsx + framing.spec.js):** root cause đã chứng minh: three r173 `WebGLRenderer`
+   dùng `scene.environmentIntensity` thay cho `material.envMapIntensity` khi `material.envMap === null`
+   và `scene.environment !== null` (`node_modules/three/src/renderers/WebGLRenderer.js:2114-2116`) →
+   `envMapIntensity` 0.10–0.15 trong `computePhotoGlazeSurface` là **no-op** (ghi chú để sau này không
+   hiểu nhầm tác dụng của envMapIntensity; nó không phải nguyên nhân đã sửa). Nguồn sáng chính là IBL
+   RoomEnvironment (`environmentIntensity=0`: pixel tâm 217→17), phản xạ gương trên men phẳng roughness
+   0.15 hướng camera; `specularIntensity=0` hết bạc [133,175,209], còn clearcoat/sheen/metalness/
+   envMapIntensity không đổi pixel. Fix: giữ `roughness = raw` (clamp 0..1, bỏ sàn 0.40),
+   `gloss = clamp((0.55 − roughness)/0.5, 0, 1)`, thêm
+   `specularIntensity = clamp(1 − 1.125·gloss, 0.05, 1)` (roughness 0.15 → 0.10; roughness ≥0.55 →
+   1.0); clearcoat `0.10·gloss`, clearcoatRoughness `0.30 + roughness·0.45`, envMapIntensity
+   `0.10 + 0.05·gloss`, sheen `0.01·gloss`; `upgradeToPhysicalMaterial` copy `specularIntensity` từ
+   material nguồn mặc định 1.0 (~dòng 265-267); gán `mat.specularIntensity` tại 3 nơi: glazeOverride
+   (~1437), baked (~1450), GLTFLoader load (~2035). Giảm F0 dielectric giữ Fresnel góc xiên highlight
+   viền, không đổi roughness semantics/slider.
+   - **Số đo A2** (cùng pose; `/tmp/opencode/r50d_A2_compare.txt`, ảnh `r50d_A2_*`): plate-001 disk
+     40×40 trước avg **[219.6, 232.3, 246.1]**, min>200 **100%**, luma>230 **671** → sau avg
+     **[139.3, 170.4, 199.5]**, min>200 **0%**, luma>230 **0**. Core metric (shrink 0.30): trước
+     whiteFrac **1.0000**, lumaStd **1.45**, contrast **3.70**, meanLuma **229.4** → sau whiteFrac
+     **0.0000**, lumaStd **19.63**, contrast **51.18**, meanLuma **164.4**. vase-001 mean
+     [196.5, 197.3, 176.0]→[195.1, 196.5, 173.4] (meanAbs **1.140**); mug-004 mean
+     [195.7, 188.8, 179.7]→[194.7, 187.7, 178.2] (meanAbs **1.076**); plate-002 (rough 0.6, gloss 0)
+     không đổi.
+   - **Slider GLB plate-001** (`glazeOverride=true`): r 0.05/0.15/0.40/0.55 → specInt
+     **0.05/0.10/0.6625/1.0**; changed px: 0.05→0.15 **60,548**; 0.15→0.40 **143,507**;
+     0.40→0.55 **135,223** (không nấc nào chết).
+   - **Test E2E washout** trong `FE/e2e/framing.spec.js`: `measurePlateCore` (~dòng 383–439) đo vùng lõi
+     40% giữa bbox silhouette front (co 30% mỗi phía), gọi cho plate-001 sau front (~dòng 500–502),
+     assert `whiteFrac(min(r,g,b)>200) < 0.10` và `lumaStd > 6` (~dòng 581–589); log `[framing]` cuối có
+     trường `front.core`. Đỏ→xanh: `/tmp/opencode/r50d_A2_test_red.txt` (whiteFrac **1.0**, lumaStd
+     **1.45** FAIL) → `/tmp/opencode/r50d_A2_test_green.txt` (whiteFrac **0.0**, lumaStd **19.63** PASS).
+
+**Bằng chứng cổng (code cuối sau A, lead verify):**
+- `pytest`: **48 passed** (53 warnings, 194.70s) — `/tmp/opencode/r50d_lead_pytest.txt` (trước C:
+  47 passed `/tmp/opencode/r50d_B_pytest.txt`; trước B: 45 passed `/tmp/opencode/r50g_pytest_local.txt`).
+- **B đỏ→xanh:** `/tmp/opencode/r50d_B_test_red.txt` (2 failed: `test_planar_mask_filter...`,
+  `test_leaf_plate_texture...`; plate-001 còn 7709 px nâu) → `/tmp/opencode/r50d_B_test_green.txt`
+  (2 passed, 45 deselected in 4.60s); live texture sau fix brown total **10 px**, largest
+  component **8 px**, blueShare **0.9929** (`r50d_B_live_check.txt`).
+- **C đỏ→xanh:** `/tmp/opencode/r50d_C_fix_red.txt` (1 failed: `test_dish_family_requires_dominant_k6_at_live_boundary`,
+  live plate-004 trả `plate-round`; 47 passed) → `/tmp/opencode/r50d_C_fix_pytest.txt` (**48 passed**).
+- **6 cổng lead final** (`/tmp/opencode/r50d_lead_{detail_check,shape_truth,surface_check,fidelity,golden24,outline_check}.txt`,
+  repo root, exit 0, **0 FAIL**): `detail_check` PASS 0 FAIL (plate-001 projected H/W 1.341 vs 1.338
+  +0.2%; plate-004 **0.581 vs 0.572 +1.5%** ≤4%; vase-005 pile H/D 1.602; handles PASS);
+  `shape_truth` **PASS 0 FAIL/24**; `surface_check` **PASS 0 FAIL/24**; `fidelity` **PASS 0 lỗi**
+  (plate-001 IoU **0.963**, aspErr **0.0%**, mesh H/D **0.131**); `golden24` **14 ok + 10 partial +
+  0 rejected**; `outline_check` **PASS** mọi đĩa (plate-001 mean 0.005 / peak 0.027 / top0 0.0048 /
+  tPeak 0.027 tại +0°). (C-fix logs trước đó: `/tmp/opencode/r50d_C_fix_*` vẫn PASS.)
+- **Audit 24 live API final:** `/tmp/opencode/r50d_audit24_report.md` + `/tmp/opencode/r50d_audit24/summary.json`
+  (log `/tmp/opencode/r50d_lead_audit.log`) → **14 ok + 10 partial + 0 rejected**, watertight **24/24**,
+  đúng type/family **24/24**, **0 flag**; plate-001 −0.99%, plate-004 +1.50% `plate-scalloped`
+  (trước fix `plate-round` +8.28% → +1.50%); report chi tiết `/tmp/opencode/r50d_C_fix_report.md`.
+- **Rebuild final:** `vision` + `fe` healthy; sha256 host↔container khớp; bundle FE
+  `index-B2slc_AB.js` có `specularIntensity:1-1.125*e`; grep sạch `__ceramicDebug`/`__ceramicSetMat`;
+  `git diff --check` sạch.
+
+**E2E final (subagent E + lead, code cuối, log `/tmp/opencode/r50d_final_*.txt`):**
+- **12/12 suite, 76/76 test PASS, exit 0** (chạy tuần tự trên `E2E_PORT=3300`; lưu ý API `:8000`
+  allowlist CORS origin 3300 — chạy browser ở port khác như 3320 bị chặn fetch vision, log lỗi
+  `/tmp/opencode/r50d_final_port3320_cors/`, không phải lỗi sản phẩm trên app :3000):
+  `framing` **4/4** (786s, `/tmp/opencode/r50d_final_framing.txt`), `sidebar-controls` **7/7**
+  (691s), `studio` **7/7** (375s), `photo-camera` **1/1** (40s, `sag=12.0px` ≥12),
+  `vase001-controls` **1/1** (94s), `render-fidelity` **3/3**, `photo-objects` **5/5**,
+  `shape-accuracy` **2/2**, `mug-handle` **1/1**, `photo-3d-real` **24/24**, `gallery` **4/4**,
+  `parser-accuracy` **17/17**.
+- `framing.spec.js` mới PASS cả assertion chống bạc trắng: plate-001 `front.core.whiteFrac=0`
+  (<0.10), `lumaStd=19.69` (>6), `lumaContrast=51.21`, `meanLuma=164.2`; front 0.604 / rot90 0.720;
+  vase-001 0.650; mug-001 0.810; shared vase-001 0.762 vs vase-002 0.793 spread 1.041 <1.10.
+- **App thật `:3000` sau rebuild `fe` final (lead):** `/tmp/opencode/r50d_lead_app3000.log` +
+  ảnh `r50d_lead_app3000_{plate-001,plate-004,vase-001,mug-004}.png`: cả 4 mẫu `isGlb=true`,
+  `hasBody=true`; plate-001 elev 88.18°, material `roughness=0.15` (không bị clamp — slider giữ
+  đúng), clearcoat 0.08, core80 whiteFrac **0**, lumaStd **18.40**, meanLuma 165.2; plate-004 elev
+  34°, roughness 0.6, clearcoat 0 (scalloped H/D 0.15); vase-001 elev 23.6°, mug-004 elev 3.7°,
+  quai vàng kim/hoa văn rõ.

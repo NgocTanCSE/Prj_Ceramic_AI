@@ -75,7 +75,7 @@ def _polar_outline(contour, cx, cy, stretch_y, bins):
     return np.interp(grid, grid[seen], radii[seen])
 
 
-def plan_outline(mask, bins=OUTLINE_BINS):
+def plan_outline(mask, bins=OUTLINE_BINS, deproject=True):
     """Đường viền MẶT BẰNG chuẩn hoá của một vật phẳng.
 
     Trả `radii` với trung bình = 1.0 để nhân trực tiếp vào bán kính profile,
@@ -85,6 +85,11 @@ def plan_outline(mask, bins=OUTLINE_BINS):
     +x của ẢNH (x sang phải, y xuống dưới), là tâm của bin thứ i (R16c). `theta`
     luôn 0 vì đã khử phối cảnh theo trục ảnh; mesh dùng cùng góc (xem
     `apply_plan_outline`).
+
+    `deproject=False` (R50d — lá): hình lá dài SẴN nên tỉ lệ ellipse không
+    phân biệt được độ dài lá với góc chụp; kéo trục y theo 1/sin_e làm lá thành
+    2:1 giả. Khi đó mặt bằng = đúng silhouette ảnh nhìn từ trên (stretch=1),
+    `elevationDeg=90`, `deprojected=False`.
     """
     contour = _contour_of(mask)
     if contour is None:
@@ -95,7 +100,8 @@ def plan_outline(mask, bins=OUTLINE_BINS):
         return None
     theta = 0.0
     sin_e = max(0.05, min(1.0, b / a))
-    radii = _polar_outline(contour, cx, cy, 1.0 / sin_e, bins)
+    stretch_y = (1.0 / sin_e) if deproject else 1.0
+    radii = _polar_outline(contour, cx, cy, stretch_y, bins)
     if radii is None:
         return None
 
@@ -121,7 +127,10 @@ def plan_outline(mask, bins=OUTLINE_BINS):
         # trục là 0; giữ khoá `theta` cho tương thích với `data_archetype`.
         "theta": 0.0,
         "aspect": round(float(a / b), 4),
-        "elevationDeg": round(float(np.degrees(np.arcsin(sin_e))), 2),
+        "elevationDeg": (
+            round(float(np.degrees(np.arcsin(sin_e))), 2) if deproject else 90.0
+        ),
+        "deprojected": bool(deproject),
         "harmonics": {f"k{key}": round(val, 4) for key, val in k.items()},
         # Biên độ lớn nhất của đường viền — dùng để biết có nên áp hay không.
         "amplitude": round(float(np.abs(norm - 1.0).max()), 4),

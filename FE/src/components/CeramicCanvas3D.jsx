@@ -21,7 +21,15 @@ const DEFAULT_DISTANCE = 4.6;
 const VIEW_ELEVATION = 0.25;
 const VIEW_ELEVATION_FLAT = 0.62;
 const VIEW_ELEVATION_TALL = 0.24;
-const FIT_MARGIN = 1.16;
+// R50: ảnh mẫu chuẩn hoá mọi vật thể về cùng bề rộng tối đa trên khung vuông.
+// Fit riêng từng trục (ngang/dọc) làm bình cao chiếm gần hết bề cao còn bình
+// rộng bị giới hạn bề ngang → cùng một mẫu mà lúc to hơn, lúc nhỏ hơn ảnh.
+// Fit theo cạnh lớn nhất trong khung vuông tham chiếu để mọi mô hình chiếm đúng
+// cùng một tỉ lệ PHOTO_FILL của cạnh ngắn canvas. R50d: 0.70→0.73 — lá
+// (plate-leaf) nhìn từ trên có cạnh dài dọc canvas 768×900 nên maxRatio =
+// PHOTO_FILL·768/900; 0.70 chỉ đạt 0.579 (<0.58), 0.73 cho 0.60 và vase vẫn
+// 0.76–0.79 trong [0.62,0.82].
+const PHOTO_FILL = 0.73;
 // R46: ảnh sản phẩm chụp bằng lens dài (gần trực giao: mọi độ cao cùng góc nâng).
 // PerspectiveCamera FOV 38° ở khoảng cách vừa khung đặt camera ngang đúng cao
 // độ miệng bình cao (H/D≈1.93) → miệng bị nhìn ngang, mất ellipse miệng/lòng,
@@ -156,6 +164,43 @@ export function computeGlazeSurface(glazeRoughness = 0.18) {
   };
 }
 
+/**
+ * R50: surface cho GLB ảnh chụp — texture đã nướng sẵn sáng/bóng thật. Trước
+ * đây ép clearcoat 0.8 + clearcoatRoughness 0.14 + envMapIntensity 0.65 +
+ * sheen 0.15 như men bóng parametric → render trắng đục, nhìn như nhựa ướt
+ * ("lớp men bị lỗi"). Giữ lớp phủ nhẹ, bóng mờ hơn, sheen gần như tắt.
+ * R50d: mặt phẳng nằm ngang (đĩa lá nhìn từ trên) hứng trọn phản xạ môi
+ * trường RoomEnvironment → mặt trong bị bạc trắng 218/255 dù texture 109.
+ * Hạ clearcoat/env (env 0.10–0.15 như orthographicRenderer) để texture ảnh
+ * thật hiện rõ trên cả mặt phẳng.
+ *
+ * R50d-A (đo trên plate-001, xem rule.md): nguyên nhân là phản xạ IBL gương
+ * của trần sáng trên men phẳng roughness 0.15 — tắt environment đổi pixel
+ * 217→17 (direct light gần như không đóng góp), specularIntensity=0 hết bạc
+ * ([133,175,209]), còn clearcoat=0 / envMapIntensity=0 / sheen=0 không đổi
+ * pixel (three r173 dùng scene.environmentIntensity khi material.envMap null,
+ * bỏ qua envMapIntensity). Giữ nguyên roughness để slider độ bóng vẫn ghi
+ * đúng 0.05–0.55; giảm specularIntensity (F0 lớp dielectric) cho men ảnh:
+ * gloss 0.8 (roughness 0.15) → 0.10, giảm dần đều về 1.0 ở gloss 0
+ * (roughness ≥0.55, mẫu chạm khắc 0.5–0.6 giữ nguyên như cũ). Fresnel ở góc
+ * xiên vẫn giữ highlight men ở viền.
+ */
+export function computePhotoGlazeSurface(bakedRoughness = 0.15) {
+  const roughness = clamp(
+    Number.isFinite(bakedRoughness) ? bakedRoughness : 0.15, 0, 1
+  );
+  const gloss = clamp((0.55 - roughness) / 0.5, 0, 1);
+  return {
+    gloss,
+    roughness,
+    specularIntensity: clamp(1 - 1.125 * gloss, 0.05, 1),
+    clearcoat: 0.10 * gloss,
+    clearcoatRoughness: 0.30 + roughness * 0.45,
+    envMapIntensity: 0.10 + 0.05 * gloss,
+    sheen: 0.01 * gloss,
+  };
+}
+
 export function computePhotoSurface() {
   return {
     roughness: 0.32,
@@ -209,6 +254,9 @@ export function upgradeToPhysicalMaterial(material) {
   up.normalMapType = material.normalMapType ?? THREE.TangentSpaceNormalMap;
   up.roughness = material.roughness ?? 1;
   up.metalness = material.metalness ?? 0;
+  up.specularIntensity = Number.isFinite(material.specularIntensity)
+    ? material.specularIntensity
+    : 1.0;
   up.envMap = material.envMap || null;
   up.envMapIntensity = material.envMapIntensity ?? 1;
   up.transparent = material.transparent;
@@ -458,6 +506,9 @@ export function createStudioOrbitControls({
     const tanV = Math.max(0.05, Math.tan(vFov / 2));
     const aspect = Math.max(0.2, camera.aspect || 1);
     const tanH = Math.max(0.05, tanV * aspect);
+    // Khung vuông tham chiếu: bề ngang/dọc đều tính theo 1 thước đo pixel
+    // chung (cạnh ngắn canvas) để mọi mẫu có cùng kích thước tối đa.
+    const tanRef = Math.max(1e-4, tanV * Math.min(aspect, 1));
 
     const sinE = Math.sin(elevation);
     const cosE = Math.cos(elevation);
@@ -495,8 +546,7 @@ export function createStudioOrbitControls({
             const lateralY = Math.abs(sy * cosE - sz * sinE);
             needed = Math.max(
               needed,
-              depth + lateralX / tanH,
-              depth + lateralY / tanV
+              depth + Math.max(lateralX, lateralY) / (tanRef * PHOTO_FILL)
             );
           }
         }
@@ -512,8 +562,7 @@ export function createStudioOrbitControls({
           const lateralY = Math.abs(fitSample.dot(fitUp));
           needed = Math.max(
             needed,
-            depth + lateralX / tanH,
-            depth + lateralY / tanV
+            depth + Math.max(lateralX, lateralY) / (tanRef * PHOTO_FILL)
           );
         }
       }
@@ -523,12 +572,13 @@ export function createStudioOrbitControls({
       const halfFov = vFov / 2;
       const halfH = Math.atan(tanH);
       const sinTight = Math.min(Math.sin(halfFov), Math.sin(halfH));
-      needed = (radius * modelScale) / Math.max(0.05, sinTight);
+      needed = (radius * modelScale) / (Math.max(0.05, sinTight) * PHOTO_FILL);
     }
     if (!Number.isFinite(needed) || needed <= 0) {
-      needed = (radius * modelScale) / Math.max(0.05, Math.sin(vFov / 2));
+      needed = (radius * modelScale)
+        / (Math.max(0.05, Math.sin(vFov / 2)) * PHOTO_FILL);
     }
-    return needed * FIT_MARGIN;
+    return needed;
   };
 
   const refitNow = (sweep = false) => {
@@ -1253,23 +1303,26 @@ export default function CeramicCanvas3D({
             // đúng men ảnh, không ép về slider 0.15 (làm mọi mẫu bóng phẳng).
             if (mat.color) mat.color.set(0xffffff);
             if (glazeOverride) {
-              mat.roughness = surface.roughness;
-              mat.clearcoat = surface.clearcoat;
-              mat.clearcoatRoughness = surface.clearcoatRoughness;
-              mat.envMapIntensity = surface.envMapIntensity;
-              if (mat.sheen !== undefined) mat.sheen = 0.15;
+              const photo = computePhotoGlazeSurface(surface.roughness);
+              mat.roughness = photo.roughness;
+              mat.specularIntensity = photo.specularIntensity;
+              mat.clearcoat = photo.clearcoat;
+              mat.clearcoatRoughness = photo.clearcoatRoughness;
+              mat.envMapIntensity = photo.envMapIntensity;
+              if (mat.sheen !== undefined) mat.sheen = photo.sheen;
             } else {
               const ud = mat.userData || (mat.userData = {});
               const bakedR = Number.isFinite(ud.bakedRoughness)
                 ? ud.bakedRoughness
                 : (Number.isFinite(mat.roughness) ? mat.roughness : surface.roughness);
               ud.bakedRoughness = bakedR;
-              const baked = computeGlazeSurface(bakedR);
-              mat.roughness = bakedR;
+              const baked = computePhotoGlazeSurface(bakedR);
+              mat.roughness = baked.roughness;
+              mat.specularIntensity = baked.specularIntensity;
               mat.clearcoat = baked.clearcoat;
               mat.clearcoatRoughness = baked.clearcoatRoughness;
               mat.envMapIntensity = baked.envMapIntensity;
-              if (mat.sheen !== undefined) mat.sheen = 0.15 * baked.gloss;
+              if (mat.sheen !== undefined) mat.sheen = baked.sheen;
             }
             // S4: nếu người dùng ĐÃ chọn men thì tô lại texture ảnh theo men đó.
             // Chưa chọn thì giữ nguyên men thật của ảnh (bảo toàn fidelity).
@@ -1844,15 +1897,21 @@ export default function CeramicCanvas3D({
                 // R42: độ bóng + normal/roughness map lấy từ GLB (đo từ ảnh).
                 // Trước đây ép roughness=0.32 + clearcoat=0.10 + env=0.22 nên
                 // mẫu men bóng mất ánh men, mẫu chạm khắc vẫn bóng phẳng.
-                const bakedR = Number.isFinite(mat.roughness) ? mat.roughness : 0.15;
+                const bakedRough = Number.isFinite(mat.roughness) ? mat.roughness : 0.15;
                 mat.userData = mat.userData || {};
-                mat.userData.bakedRoughness = bakedR;
-                const photo = computeGlazeSurface(bakedR);
-                mat.roughness = bakedR;
+                mat.userData.bakedRoughness = bakedRough;
+                const photo = computePhotoGlazeSurface(bakedRough);
+                mat.roughness = photo.roughness;
+                mat.specularIntensity = photo.specularIntensity;
                 mat.clearcoat = photo.clearcoat;
                 mat.clearcoatRoughness = photo.clearcoatRoughness;
                 mat.envMapIntensity = photo.envMapIntensity;
-                if (mat.sheen !== undefined) mat.sheen = 0.15 * photo.gloss;
+                if (mat.sheen !== undefined) mat.sheen = photo.sheen;
+                // R50: normal map ảnh đã nướng sẵn bóng/chạm khắc; giảm lực
+                // normal để bề mặt chạm khắc không bị "nặng/nóng chảy".
+                if (mat.normalMap && mat.normalScale && mat.normalScale.set) {
+                  mat.normalScale.set(0.55, 0.55);
+                }
                 if (mat.color) mat.color.set(0xffffff);
               } else if (mat.roughness !== undefined) {
                 mat.roughness = glazeRoughnessRef.current;

@@ -209,6 +209,64 @@ def test_flower_plate_reports_measured_petals():
     assert result["shapeSource"]["rim"] == "outline", result["shapeSource"]
 
 
+def test_dish_family_requires_dominant_k6_at_live_boundary():
+    """R50d: phân loại scalloped phải bền vững khi mask host/live lệch vài px.
+
+    Live plate-004 (autoIsolate) có k6=0.0097 — thấp hơn ngưỡng tuyệt đối cũ
+    0.010 dù k6 vẫn là harmonic lớn nhất (k2=0.0061, k5=0.0044, amp=0.0288,
+    aspect=1.7868), nên bị rơi nhầm sang plate-round (H/D 0.20, projected
+    aspect lệch ảnh +8.28%). Host mask lệch 13 px cho k6=0.0101 (k2=0.0063,
+    k5=0.0041) nên test cũ vẫn xanh trên host — che lỗi. Bản chất scalloped:
+    6 thuỳ ⇒ k6 phải TRỘI so với mọi harmonic khác + trên sàn nhiễu (round
+    k6≤0.0013; scallop đo được 0.0097–0.0127).
+    """
+    from app.families import classify_dish
+
+    def outline(amp, aspect, **harm):
+        keys = ("k1", "k2", "k3", "k4", "k5", "k6", "k7", "k8", "k9")
+        harmonics = {k: 0.0 for k in keys}
+        harmonics.update({k: float(v) for k, v in harm.items()})
+        return {
+            "amplitude": amp, "aspect": aspect, "harmonics": harmonics,
+            "bins": 96, "theta": 0.0, "radii": [1.0] * 96, "deprojected": True,
+        }
+
+    # Đúng số đo live plate-004 (không phụ thuộc mask host).
+    live_004 = outline(0.0288, 1.7868, k6=0.0097, k2=0.0061, k5=0.0044)
+    assert classify_dish(live_004) == "plate-scalloped", classify_dish(live_004)
+    # Host plate-004 (mask lệch 13 px) vẫn scalloped.
+    host_004 = outline(0.0288, 1.7868, k6=0.0101, k2=0.0063, k5=0.0041)
+    assert classify_dish(host_004) == "plate-scalloped", classify_dish(host_004)
+    # Jitter biên ± nhiễu nhỏ quanh k6=0.0097 vẫn scalloped.
+    for k6 in (0.0091, 0.0094, 0.0101, 0.0110):
+        case = outline(0.028, 1.7868, k6=k6, k2=0.0062, k5=0.0043)
+        assert classify_dish(case) == "plate-scalloped", (k6, classify_dish(case))
+    # Các đĩa sóng đã đo khác vẫn scalloped.
+    assert classify_dish(outline(0.0244, 1.3363, k6=0.0122, k5=0.0054)) == "plate-scalloped"
+    assert classify_dish(outline(0.0225, 1.1974, k6=0.0117, k5=0.0042)) == "plate-scalloped"
+
+    # plate-005 round thật: k2 trội, k6 nhỏ ⇒ round.
+    round_005 = outline(0.0284, 1.0196, k6=0.0013, k2=0.0192)
+    assert classify_dish(round_005) == "plate-round", classify_dish(round_005)
+    # k6 vượt ngưỡng cũ 0.010 nhưng KHÔNG trội (k2 lớn hơn) vẫn phải round:
+    # chứng minh không phải chỉ hạ ngưỡng.
+    assert classify_dish(
+        outline(0.028, 1.02, k6=0.0110, k2=0.0192)
+    ) == "plate-round"
+    # k6 trội nhưng dưới sàn nhiễu 0.008 ⇒ round.
+    assert classify_dish(
+        outline(0.02, 1.02, k6=0.0075, k2=0.0020, k5=0.0010)
+    ) == "plate-round"
+
+    # Thứ tự leaf → square → scalloped → round không đổi.
+    assert classify_dish(
+        outline(0.3059, 1.4949, k2=0.2003, k6=0.0104, k5=0.0441)
+    ) == "plate-leaf"
+    assert classify_dish(
+        outline(0.0748, 1.1582, k4=0.0502, k6=0.0025, k5=0.0156)
+    ) == "plate-square"
+
+
 def test_noise_amplitude_is_not_reported_as_petals():
     from app import pipeline
 
@@ -487,6 +545,57 @@ def test_plate_mesh_top_view_matches_photo_without_rotation():
             f"{name}: best shift {stat['bestShiftBins']} bin (lệch 180°?)")
 
 
+def test_leaf_plate_plan_matches_silhouette_not_ellipse_stretched():
+    """R50d: lá là hình dài SẴN — không được suy góc nghiêng từ ellipse và kéo dài.
+
+    Trước sửa: plate-001 (lá xanh) mask 65×87 aspect 1.338 nhưng `fitEllipse`
+    aspect 1.488 bị hiểu là ảnh chụp nghiêng 42° → kéo trục y 1.488×, mesh
+    thành 2:1 (z/x 1.97). Hậu quả: xoay 90° dài gấp đôi, fit sweep làm chính
+    diện chỉ còn 0.46 khung. Lá phẳng không tròn xoay: ellipse aspect không
+    phân biệt được độ dài lá với phối cảnh, nên plan = đúng silhouette ảnh
+    nhìn từ trên (không kéo), camera đúng mặt trên (90°).
+    """
+    from app import main
+
+    raw = open(os.path.join(SAMPLES, "pottery-plate-001.png"), "rb").read()
+    res = main._process(
+        raw, "pottery-plate-001",
+        options=main.Options(wantGlb=True, wantMask=True, autoIsolate=True),
+    )
+    assert res.get("family") == "plate-leaf", res.get("family")
+    assert res.get("viewElevationDeg") == 90.0, res.get("viewElevationDeg")
+    outline = res.get("planOutline") or {}
+    assert outline.get("deprojected") is False, outline.get("deprojected")
+    assert abs(float(outline.get("elevationDeg") or 0.0) - 90.0) <= 0.1, outline.get("elevationDeg")
+
+    mask = np.asarray(Image.open(io.BytesIO(
+        base64.b64decode(res["maskPng"].split(",", 1)[1])))) > 128
+    ys, xs = np.nonzero(mask)
+    src_aspect = float(ys.max() - ys.min() + 1) / float(xs.max() - xs.min() + 1)
+
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    ext = mesh.bounds[1] - mesh.bounds[0]
+    mesh_aspect = float(ext[2]) / max(1e-9, float(ext[0]))
+    err = abs(mesh_aspect / src_aspect - 1.0)
+    assert err <= 0.05, (
+        f"plate-001 plan {mesh_aspect:.3f} lệch silhouette {src_aspect:.3f} ({err * 100:.1f}% > 5%)"
+    )
+
+    # Texture planar-top phải phủ đúng bbox silhouette lá (trục thẳng, không
+    # xoay ellipse) để hoa văn không bị kéo lệch khỏi hình.
+    plan = main._plate_plan(res, mask)
+    assert plan is not None
+    assert abs(float(plan[4])) <= 1e-6, plan
+    tex_aspect = float(plan[3]) / max(1e-9, float(plan[2]))
+    err_t = abs(tex_aspect / src_aspect - 1.0)
+    assert err_t <= 0.03, (
+        f"plate-001 texture plan aspect {tex_aspect:.3f} lệch silhouette {src_aspect:.3f}"
+    )
+
+
 def test_corner_mask_fallback_matches_rembg_verdict():
     from PIL import Image
 
@@ -542,9 +651,16 @@ def _geometry_radial_inward(mesh):
     return inner_wall, underside
 
 
-def test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe():
-    """Lòng bình lathe-decal phải là một màu phẳng lấy từ ảnh/men, không phải dải
-    màu ngoài (u hằng, v quét qua nhiều hàng ảnh) tạo các vòng vàng/xanh trong lòng."""
+def test_lathe_inner_wall_uses_depth_gradient_of_source_glaze_not_outer_stripe():
+    """R50: lòng bình dùng MỘT cột swatch lòng, cùng SẮC màu men nguồn nhưng
+    tối dần theo độ sâu (gradient 1 chiều) để miệng đọc ra hốc rỗng thay vì
+    nắp phẳng — R31 cấm dải màu/vân ảnh ngoài lọt vào lòng.
+
+    - Mọi đỉnh thành trong cùng u (không quét vân ảnh ngoài).
+    - Màu = k · màu men, residual L1 p95 ≤ 12 (không đổi sắc).
+    - k cao nhất sát miệng (≥0.95), thấp nhất ở đáy ≥0.74, biên độ p95-p5
+      ≥ 0.14 (swatch phẳng R49 có biên độ 0 → đỏ) và tương quan thuận với
+      độ cao (càng lên miệng càng sáng)."""
     product_id = "vase-004"
     result, mesh, texture = _process_lathe_glb(product_id)
     inner_wall, _ = _geometry_radial_inward(mesh)
@@ -552,24 +668,129 @@ def test_lathe_inner_wall_uses_flat_source_glaze_not_outer_stripe():
         f"{product_id}: chỉ có {int(inner_wall.sum())} đỉnh thành trong theo hình học"
     )
     colors, uv = _sample_embedded_texture(mesh, texture, inner_wall)
-    median_rgb = np.median(colors, axis=0)
-    dist_median = np.abs(colors - median_rgb).sum(axis=1)
-    p95_median = float(np.percentile(dist_median, 95))
+    u_span = [float(uv[:, 0].min()), float(uv[:, 0].max())]
+    assert u_span[1] - u_span[0] <= 0.02, (
+        f"{product_id}: thành trong quét nhiều cột u={np.round(u_span, 4).tolist()} "
+        "— có thể lấy vân ảnh ngoài"
+    )
     glaze = np.asarray(
         (result.get("texture") or {}).get("baseColor") or [0, 0, 0], dtype=np.float64
+    ).reshape(3)
+    denom = max(1e-9, float(glaze @ glaze))
+    k = (colors @ glaze) / denom
+    residual = np.abs(colors - k[:, None] * glaze[None, :]).sum(axis=1)
+    p95_resid = float(np.percentile(residual, 95))
+    assert p95_resid <= 12.0, (
+        f"{product_id}: lòng đổi sắc khác màu men {glaze.tolist()}: "
+        f"residual L1 p95={p95_resid:.1f} (>12) — dải/vân ảnh ngoài lọt vào lòng?"
     )
-    dist_glaze = np.abs(colors - glaze.reshape(1, 3)).sum(axis=1)
-    frac_outer_from_glaze = float((dist_glaze > 48.0).mean())
-    u_span = [float(uv[:, 0].min()), float(uv[:, 0].max())]
-    v_span = [float(uv[:, 1].min()), float(uv[:, 1].max())]
-    assert p95_median <= 12.0 and frac_outer_from_glaze <= 0.02, (
-        f"{product_id}: lòng không phẳng/màu nguồn: n={int(inner_wall.sum())}, "
-        f"p95 RGB-L1 tới median={p95_median:.1f} (ngưỡng <=12), "
-        f"median={median_rgb.round(1).tolist()}, "
-        f"tỉ lệ lệch >48 so với màu men {glaze.round(1).tolist()}"
-        f"={frac_outer_from_glaze * 100:.1f}% (ngưỡng <=2%), "
-        f"mean={colors.mean(axis=0).round(1).tolist()}, "
-        f"UV u={np.round(u_span, 4).tolist()} v={np.round(v_span, 4).tolist()}"
+    assert float(k.min()) >= 0.74 and float(k.max()) <= 1.03, (
+        f"{product_id}: hệ số sáng lòng ngoài dải [0.74,1.03]: "
+        f"{k.min():.3f}..{k.max():.3f}"
+    )
+    amp = float(np.percentile(k, 95) - np.percentile(k, 5))
+    assert amp >= 0.14, (
+        f"{product_id}: lòng phẳng không chiều sâu (biên độ sáng {amp:.3f} < 0.14)"
+    )
+    verts = np.asarray(mesh.vertices, dtype=np.float64)[inner_wall]
+    ys = verts[:, 1]
+    t = (ys - ys.min()) / max(1e-9, float(np.ptp(ys)))
+    kc = k - k.mean()
+    tc = t - t.mean()
+    corr = float((kc * tc).sum() / max(1e-9, math.sqrt((kc * kc).sum() * (tc * tc).sum())))
+    assert corr >= 0.9, (
+        f"{product_id}: gradient lòng không tăng dần lên miệng (corr={corr:.3f})"
+    )
+
+
+def test_solid_top_lid_uses_photo_projection_not_flat_swatch():
+    """R50: nắp+núm (solidTop, mug-003) KHÔNG được gán swatch lòng phẳng —
+    mặt nắp phải chiếu vào ảnh (planar ngang) để giữ viền nâu/núm men và độ
+    biến thiên màu như ảnh, không thành khối trơn."""
+    product_id = "mug-003"
+    result, mesh, texture = _process_lathe_glb(product_id)
+    verts = np.asarray(mesh.vertices, dtype=np.float64)
+    normals = np.asarray(mesh.vertex_normals, dtype=np.float64)
+    uv = np.asarray(mesh.visual.uv, dtype=np.float64)
+    y = verts[:, 1]
+    t = (y - y.min()) / max(1e-9, float(np.ptp(y)))
+    h, w, _ = texture.shape
+    col = np.clip((uv[:, 0] * w).astype(int), 0, w - 1)
+    row = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
+    colors = texture[row, col]
+    lid = (t > 0.72) & (normals[:, 1] > 0.15)
+    assert int(lid.sum()) >= 100, f"{product_id}: thiếu đỉnh mặt nắp ({int(lid.sum())})"
+    u_span = float(uv[lid, 0].max() - uv[lid, 0].min())
+    std = colors[lid].std(axis=0)
+    assert u_span >= 0.35, (
+        f"{product_id}: mặt nắp bị dồn về một cột swatch u [{uv[lid,0].min():.3f},"
+        f"{uv[lid,0].max():.3f}]"
+    )
+    assert float(std.mean()) >= 12.0, (
+        f"{product_id}: mặt nắp phẳng màu (std RGB {np.round(std,1).tolist()})"
+    )
+    apex = t > 0.985
+    assert int(apex.sum()) >= 20
+    apex_rgb = colors[apex].mean(axis=0)
+    assert float(apex_rgb[0] - apex_rgb[2]) >= 20.0, (
+        f"{product_id}: núm nắp mất màu men nâu từ ảnh: mean={apex_rgb.round(1).tolist()}"
+    )
+
+
+def test_lid_profile_has_groove_under_lid_edge():
+    """R50: nắp cần rãnh dưới mép nắp để đọc ra nắp+thân (trước đây khối trơn)."""
+    raw = open(os.path.join(SAMPLES, "pottery-mug-003.png"), "rb").read()
+    result = main._process(raw, "pottery-mug-003",
+                           options=main.Options(wantGlb=False, wantProfile=True))
+    pts = result["lathePoints"]
+    assert pts, "mug-003 phải có lathePoints"
+    arr = np.asarray([[p["x"], p["y"]] for p in pts], dtype=np.float64)
+    x = arr[0::2] if False else arr
+    ymin, ymax = float(arr[:, 1].min()), float(arr[:, 1].max())
+    h = max(1e-9, ymax - ymin)
+    sel = (arr[:, 0] > 0.02) & (arr[:, 1] > ymin + 0.45 * h) & (arr[:, 1] < ymin + 0.92 * h)
+    yy = arr[sel, 1]
+    rr = arr[sel, 0]
+    order = np.argsort(yy)
+    yy, rr = yy[order], rr[order]
+    pk = int(np.argmax(rr))
+    band = (yy < yy[pk]) & (yy > yy[pk] - 0.10 * h)
+    assert bool(band.any())
+    drop = 1.0 - float(rr[band].min()) / max(1e-9, float(rr[pk]))
+    assert drop >= 0.02, (
+        f"mug-003: không thấy rãnh dưới mép nắp (drop {drop * 100:.1f}% < 2%)"
+    )
+
+
+def test_mug_rim_join_is_tangent_smooth():
+    """R50: chỗ nối thành–môi cốc phải tiếp tuyến (không gãy góc cạnh sắc).
+    Đo góc quay lớn nhất giữa hai đoạn liên tiếp của profile quanh vành."""
+    raw = open(os.path.join(SAMPLES, "pottery-mug-001.png"), "rb").read()
+    result = main._process(raw, "pottery-mug-001",
+                           options=main.Options(wantGlb=False, wantProfile=True))
+    pts = np.asarray([[p["x"], p["y"]] for p in result["lathePoints"]], dtype=np.float64)
+    ymax = float(pts[:, 1].max())
+    h = float(np.ptp(pts[:, 1]))
+    # các điểm vành (cả hai nhánh trong/ngoài) nằm trong dải trên cùng 8% chiều cao
+    seg = pts[pts[:, 1] > ymax - 0.08 * h]
+    seg = seg[seg[:, 0] > 0.05]
+    # Lathe points xếp theo thứ tự vòng profile: lấy đoạn liền kề trong danh sách gốc
+    idx = [i for i, p in enumerate(result["lathePoints"])
+           if p["y"] > ymax - 0.08 * h and p["x"] > 0.05]
+    seq = pts[idx]
+    ang_max = 0.0
+    for k in range(1, len(seq) - 1):
+        a = seq[k] - seq[k - 1]
+        b = seq[k + 1] - seq[k]
+        na = float(np.hypot(*a))
+        nb = float(np.hypot(*b))
+        if na < 1e-7 or nb < 1e-7:
+            continue
+        c = float(np.clip((a @ b) / (na * nb), -1.0, 1.0))
+        ang = math.degrees(math.acos(c))
+        ang_max = max(ang_max, ang)
+    assert ang_max <= 28.0, (
+        f"mug-001: chỗ nối thành–môi gãy góc {ang_max:.1f}° (>28°)"
     )
 
 
@@ -738,9 +959,9 @@ def test_pile_reference_forms_not_stretched():
     )
     ext = scene.bounds[1] - scene.bounds[0]
     vase_aspect = float(ext[1] / max(ext[0], ext[2]))
-    # R49: vùng một cốc 39×84 px (ảnh 2.154) → H/D thật ≈1.97 (dải cũ 1.45–1.80
-    # dựa trên số đo 1.90 sai của R47).
-    assert 1.85 <= vase_aspect <= 2.10, f"vase pile H/D {vase_aspect:.3f} lệch ảnh"
+    # R50: cốc biên trái/phải có H/W biểu kiến 1.744/1.814 → H/D thật ≈1.60
+    # (R49 đo nhầm vùng Voronoi gộp miệng cốc hàng sau = 2.15 → 1.97 quá cao).
+    assert 1.52 <= vase_aspect <= 1.72, f"vase pile H/D {vase_aspect:.3f} lệch cốc ảnh"
     # R44: không dùng aspect ô Voronoi (bị vật kề cắt hẹp) để suy H/D nữa.
     assert (vase.get("latheMeta") or {}).get("pileAspect") is None
 
@@ -850,10 +1071,10 @@ def test_vase001_projected_aspect_matches_photo():
 
 
 def test_pile_vase_reference_aspect_matches_single_cup():
-    """R49: cốc mẫu pile (vase-005) chiếu ở góc mặc định FE phải khớp tỉ lệ
-    vùng MỘT cốc thật trong ảnh (bbox textureRegion 39×84 px → 2.154). Trước
-    R49 H/D 1.742 → chiếu 1.93 lệch -10% (cốc lùn) vì R47 so với số đo 1.90
-    sai. Ngưỡng ±4% như các mẫu đơn."""
+    """R50: cốc mẫu pile (vase-005) chiếu ở góc mặc định FE phải khớp tỉ lệ
+    MỘT cốc thật trong ảnh. Đo cốc biên trái/phải (25% bề rộng mask mỗi rìa,
+    tránh bị cốc hàng sau che như ô Voronoi giữa 39×84): H/W 1.744 và 1.814 →
+    trung bình 1.779. H/D 1.60 chiếu FE 1.79 (+0.7%). Ngưỡng ±4% như mẫu đơn."""
     raw = open(os.path.join(SAMPLES, "pottery-vase-005.png"), "rb").read()
     res = main._process(
         raw, "pottery-vase-005",
@@ -871,9 +1092,13 @@ def test_pile_vase_reference_aspect_matches_single_cup():
     proj = float(np.ptp(v[:, 1] * math.cos(elev) - v[:, 2] * math.sin(elev))) / float(
         np.ptp(v[:, 0])
     )
-    region = (res.get("metrics") or {}).get("textureRegion") or {}
-    w_px, h_px = region["sizePx"]
-    src = float(h_px) / float(w_px)
+    from app import pile as pile_mod
+
+    mask = np.asarray(
+        Image.open(io.BytesIO(base64.b64decode(res["maskPng"].split(",", 1)[1]))).convert("L")
+    ) > 128
+    src = pile_mod.single_cup_aspect(mask)
+    assert src is not None and 1.65 <= src <= 1.90, f"đo cốc biên {src}"
     err = abs(proj - src) / src
     assert err <= 0.04, (
         f"vase-005 pile: chiếu ở góc FE ra {proj:.3f} (H/D {aspect:.3f}) "
@@ -901,9 +1126,41 @@ def test_handle_is_smooth_tube_with_glaze_speckle():
     assert col_std >= 3.0, (
         f"mug-001: quai vẫn 1 màu phẳng (std={col_std:.2f}); phải lấy vùng men có hạt"
     )
-    assert float(uv[:, 0].min()) >= 0.02 and float(uv[:, 0].max()) <= 0.20, (
-        f"mug-001: UV quai ngoài dải men trái texture: {uv[:, 0].min():.3f}..{uv[:, 0].max():.3f}"
+    # R50: quai dùng swatch men thật của quai trong phần biên phải texture
+    # (u 0.78..0.88), không còn lấy nhầm men thân ở dải trái u 0.03–0.16.
+    assert float(uv[:, 0].min()) >= 0.78 and float(uv[:, 0].max()) <= 0.88, (
+        f"mug-001: UV quai ngoài swatch men quai: {uv[:, 0].min():.3f}..{uv[:, 0].max():.3f}"
     )
+
+
+def test_handle_swatch_keeps_real_handle_color():
+    """R50: quai giữ đúng màu men thật của quai trong ảnh — mug-004/005/006
+    quai vàng kim, mug-001 quai men trắng speckle. Trước R50 mọi quai lấy men
+    thân dải trái → quai vàng thành trắng nhựa (R-B ~4 thay vì ~80)."""
+    from app import glb as glb_mod
+
+    def handle_colors(pid):
+        result, mesh, texture = _process_lathe_glb(pid)
+        hm = glb_mod._handle_vertex_mask(mesh)
+        assert int(hm.sum()) >= 100
+        uv = np.asarray(mesh.visual.uv, dtype=np.float64)[hm]
+        h, w, _ = texture.shape
+        px = np.clip((uv[:, 0] * w).astype(int), 0, w - 1)
+        py = np.clip(((1.0 - uv[:, 1]) * h).astype(int), 0, h - 1)
+        return texture[py, px].astype(np.float64)
+
+    gold = handle_colors("mug-004")
+    white = handle_colors("mug-001")
+    gold_rb = float(np.median(gold[:, 0] - gold[:, 2]))
+    white_rb = float(np.median(white[:, 0] - white[:, 2]))
+    assert gold_rb >= 40.0, (
+        f"mug-004: quai vàng kim mất màu (median R-B={gold_rb:.1f} < 40)"
+    )
+    assert white_rb <= 20.0, (
+        f"mug-001: quai men trắng bị ám vàng (median R-B={white_rb:.1f} > 20)"
+    )
+    assert float(white.std(axis=0).mean()) >= 3.0
+    assert float(gold.std(axis=0).mean()) >= 3.0
 
 
 def test_wide_rim_vase_keeps_round_shoulder_and_open_top():
@@ -1019,6 +1276,54 @@ def test_mug_body_texture_excludes_handle_root():
     assert red_b == 0, f"R49: quai vẫn lọt vào texture thân ({red_b} px đỏ) — mask chưa đối xứng"
 
 
+def test_mug_handle_root_mirrors_clean_side_on_handle_side():
+    """R50c: gốc/bóng quai nằm ở dải NGOÀI phía quai của thân phải được gương
+    từ phía sạch (ngược quai). Bản R50b nhầm phía: với quai bên phải nó gương
+    phía trái (sạch) lên chính phía trái → vệt nâu/đen của gốc quai còn nguyên
+    cạnh quai trên render. Test tổng hợp tô đỏ dải ngoài phía quai cho cả hai
+    hướng (phải: outward=+1, trái: outward=-1)."""
+    import io as _io
+
+    from PIL import Image as _Image
+
+    from app import texture as texture_mod
+
+    W = 256
+    ax = W / 2.0
+    max_half = 40.0
+    for outward in (1, -1):
+        base = np.full((W, W, 3), 255, dtype=np.uint8)
+        mask = np.zeros((W, W), dtype=np.uint8)
+        for yy in range(48, 208):
+            f = (yy - 48) / 160.0
+            half = 18 + 22 * math.sin(math.pi * f) ** 0.6
+            l, r = int(round(ax - half)), int(round(ax + half))
+            base[yy, l:r + 1] = (205, 205, 205)
+            mask[yy, l:r + 1] = 1
+            # gốc quai: phủ đỏ 28% ngoài cùng của thân ở PHÍA QUAI
+            if 90 <= yy <= 150:
+                if outward > 0:
+                    cut = int(round(ax + 0.79 * half))
+                    base[yy, cut:r + 1] = (255, 0, 0)
+                else:
+                    cut = int(round(ax - 0.79 * half))
+                    base[yy, l:cut + 1] = (255, 0, 0)
+        buf = _io.BytesIO()
+        _Image.fromarray(base, mode="RGB").save(buf, format="PNG")
+        out, _ = texture_mod.build_texture(
+            buf.getvalue(), mask, size=128,
+            body_center=0.5, body_half=(max_half * 1.02) / W,
+            symmetric_body=True, handle_span=(0.15, 0.85),
+            handle_outward=outward,
+        )
+        arr = np.asarray(out.convert("RGB"), dtype=np.int16)
+        red = int(((arr[:, :, 0] - arr[:, :, 1]) > 60).sum())
+        assert red == 0, (
+            f"R50c: outward={outward}: còn {red} px đỏ gốc quai ở phía quai "
+            "(gương nhầm lên phía sạch)"
+        )
+
+
 def test_handle_tube_radius_uniform_no_neck_at_roots():
     """R49: ống quai không được thắt cổ ở 2 đầu nối (R48: bán kính tụt từ
     6.3px giữa quai xuống 3.3px ở đầu skeleton → quai thắt cổ + cục lồi ở
@@ -1034,3 +1339,91 @@ def test_handle_tube_radius_uniform_no_neck_at_roots():
     assert ratio >= 0.78, (
         f"mug-001: ống quai bị thắt cổ (p7/p93 bán kính {ratio:.2f} < 0.78)"
     )
+
+
+def test_planar_mask_filter_strips_neighbor_bleed_but_keeps_own_rim():
+    """R50d: mask của một vật phẳng tách từ ảnh nhiều vật bị watershed cắt qua
+    vật kề nên dính một dải màu của vật bên cạnh. Lọc theo màu/liên tục ảnh:
+    chỉ xoá thành phần lệch màu mạnh so với men chủ đạo, chạm biên mask và
+    nối màu với VẬT BÊN NGOÀI mask (không phải nền trắng). Viền vàng thật của
+    chính vật (mỏng, ngoài là nền) phải được giữ nguyên.
+
+    Fixture tổng hợp: lá/đĩa xanh có viền nâu-vàng mỏng bên phải (ngoài là
+    nền trắng) + dải lá đồng lấn qua mép trái (ngoài mask vẫn là lá đồng).
+    """
+    from app import texture as texture_mod
+
+    H = W = 192
+    yy, xx = np.mgrid[0:H, 0:W]
+    img = np.full((H, W, 3), 245, dtype=np.uint8)
+    obj = (((xx - 100.0) / 42.0) ** 2 + ((yy - 96.0) / 54.0) ** 2) <= 1.0
+    img[obj] = (72, 110, 150)
+    # lá đồng bên trái: ảnh gồm cả phần ngoài mask (x<58) lẫn phần lọt vào mask
+    blob = (xx >= 50) & (xx <= 78) & (yy >= 78) & (yy <= 114)
+    copper = (xx >= 36) & (xx <= 78) & (yy >= 74) & (yy <= 118)
+    img[copper] = (150, 105, 62)
+    mask = obj | blob
+    # viền vàng thật của chính vật: mỏng 2 lớp sát biên phải, ngoài là nền trắng
+    dt = cv2.distanceTransform(obj.astype(np.uint8), cv2.DIST_L2, 5)
+    rim = obj & (dt <= 2.0) & (xx >= 100)
+    img[rim] = (96, 70, 44)
+    cleaned = texture_mod._strip_neighbor_bleed(img, mask)
+    blob_inside = blob & ~obj
+    removed = int((blob_inside & ~cleaned).sum())
+    total_blob = int(blob_inside.sum())
+    assert total_blob > 40, total_blob
+    assert removed >= int(0.9 * total_blob), (
+        f"dải vật kề chỉ bị xoá {removed}/{total_blob} px"
+    )
+    kept_rim = int((rim & cleaned).sum())
+    assert kept_rim >= int(0.9 * rim.sum()), (
+        f"viền vàng thật bị ăn mòn: còn {kept_rim}/{int(rim.sum())} px"
+    )
+    glaze = obj & ~copper & ~rim
+    assert int((glaze & ~cleaned).sum()) == 0, "ăn vào men xanh chính"
+
+
+def test_leaf_plate_texture_has_no_neighbor_leaf_bleed():
+    """R50d: texture planar của lá xanh (plate-001) không còn vệt lá đồng bên
+    cạnh ở mép trái. Đo trực tiếp trên baseColorTexture nhúng trong GLB:
+    pixel nâu ((r>g+10)&(r>b+20)) trước sửa 7709 px (một khối 7582 px ở cột 0
+    hàng 4–5 của lưới 8×8); sau sửa phải còn rất ít, không còn khối lớn, đồng
+    thời men xanh/hoa văn lá vẫn đủ phủ (không bị ăn mòn thành mảng phẳng)."""
+    raw = open(os.path.join(SAMPLES, "pottery-plate-001.png"), "rb").read()
+    res = main._process(
+        raw, "pottery-plate-001",
+        options=main.Options(wantGlb=True, wantMask=True, autoIsolate=True),
+    )
+    assert res.get("family") == "plate-leaf", res.get("family")
+    mesh = trimesh.load(
+        trimesh.util.wrap_as_stream(base64.b64decode(res["glbBase64"])),
+        file_type="glb", force="mesh",
+    )
+    tex = np.asarray(
+        mesh.visual.material.baseColorTexture.convert("RGB"), dtype=np.int32
+    )
+    r, g, b = tex[:, :, 0], tex[:, :, 1], tex[:, :, 2]
+    brown = (r > g + 10) & (r > b + 20)
+    total = int(brown.sum())
+    n_lab, _lab, stats, _cent = cv2.connectedComponentsWithStats(
+        brown.astype(np.uint8), connectivity=8
+    )
+    largest = int(stats[1:, cv2.CC_STAT_AREA].max()) if n_lab > 1 else 0
+    assert total < 1500, (
+        f"plate-001 texture còn {total} px nâu lẫn (trước sửa 7709) — còn vệt lá đồng"
+    )
+    assert largest < 400, (
+        f"plate-001 texture còn khối nâu lớn {largest} px (trước sửa 7582)"
+    )
+    # Giữ màu men xanh + hoa văn/gân lá (không bị cắt thành mảng trơn)
+    blue_share = float(((b > r + 15).mean()))
+    assert blue_share > 0.85, f"men xanh chỉ còn {blue_share:.3f} texture"
+    base = np.asarray(
+        (res.get("texture") or {}).get("baseColor") or [89, 115, 138], dtype=np.float64
+    ).reshape(1, 1, 3)
+    pattern_share = float((np.abs(tex.astype(np.float64) - base).sum(axis=2) > 30.0).mean())
+    assert pattern_share > 0.30, (
+        f"hoa văn lá còn quá ít ({pattern_share:.3f} < 0.30) — mask bị ăn mòn"
+    )
+    lum = tex.astype(np.float64) @ np.array([0.299, 0.587, 0.114])
+    assert float(lum.std()) > 12.0, f"texture quá phẳng (std luma {lum.std():.2f})"
