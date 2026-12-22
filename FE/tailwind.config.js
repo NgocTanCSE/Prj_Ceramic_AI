@@ -143,8 +143,8 @@ export default {
         'height': 'height', 'width': 'width', 'spacing': 'margin, padding',
       },
       animation: {
-        'fade-in': 'fadeIn 0.2s ease-out',
-        'slide-up': 'slideUp 0.3s ease-out',
+        'fade-in': 'fadeIn 0.28s cubic-bezier(0.16, 1, 0.3, 1) backwards',
+        'slide-up': 'slideUp 0.34s cubic-bezier(0.16, 1, 0.3, 1) backwards',
         'pulse-slow': 'pulse 2s ease-in-out infinite',
       },
       keyframes: {

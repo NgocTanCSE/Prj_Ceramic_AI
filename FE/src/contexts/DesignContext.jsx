@@ -16,6 +16,10 @@ import React, { createContext, useContext, useState, useMemo, useCallback, useRe
 import { GLAZE_LIST, DEFAULT_GLAZE } from '../data/glazes';
 import { PATTERNS } from '../data/patterns';
 import { photoToModel, absoluteModelUrl } from '../utils/visionApi.js';
+import {
+  DEFAULT_PATTERN_TRANSFORM,
+  DEFAULT_TEXT_TRANSFORM,
+} from '../utils/decalDefaults.js';
 
 /**
  * Design Context - holds the entire 3D ceramic studio state.
@@ -50,6 +54,10 @@ export function DesignProvider({ children }) {
   const [customText, setCustomText] = useState('');
   const [customLathePoints, setCustomLathePoints] = useState(null);
   const [customGlbUrl, setCustomGlbUrl] = useState(null);
+  // Studio chỉ có nội dung khi người dùng THỰC SỰ chọn phôi (Thư viện, Phác
+  // thảo mẫu hoặc tải ảnh). false = màn trống, KHÔNG dựng phôi mẫu mặc định.
+  const [hasActiveDesign, setHasActiveDesign] = useState(false);
+  const activateStudioDesign = useCallback(() => setHasActiveDesign(true), []);
   // S4: người dùng đã CHỦ ĐỘNG chọn men hay chưa. false = giữ men thật của ảnh
   // (bảo toàn fidelity 2D→3D); true = tô lại texture ảnh theo màu men đã chọn.
   const [glazeOverride, setGlazeOverrideState] = useState(false);
@@ -88,10 +96,7 @@ export function DesignProvider({ children }) {
   const [defaultPattern, setDefaultPattern] = useState('sen_co');
   const [defaultPatternImage, setDefaultPatternImage] = useState(null);
   const [defaultPatternTransform, setDefaultPatternTransform] = useState({
-    yPercent: 68,
-    rotationAngle: 0,
-    scale: 1.0,
-    rotation: 0,
+    ...DEFAULT_PATTERN_TRANSFORM,
   });
 
   const resetPatternToDefault = useCallback(() => {
@@ -102,17 +107,11 @@ export function DesignProvider({ children }) {
 
   // ── Tự do điều chỉnh vị trí, kích thước, góc xoay của hoa văn & chữ ──
   const [patternTransform, setPatternTransform] = useState({
-    yPercent: 68,        // Vị trí dọc: 15% (miệng) -> 85% (đáy)
-    rotationAngle: 0,    // Xoay 360 độ quanh thân gốm (-180° đến +180°)
-    scale: 1.0,          // Kích thước (0.5x đến 2.0x)
-    rotation: 0,         // Độ nghiêng xoay (-45° đến +45°)
+    ...DEFAULT_PATTERN_TRANSFORM,
   });
 
   const [textTransform, setTextTransform] = useState({
-    yPercent: 82,        // Vị trí dọc chữ
-    rotationAngle: 0,    // Xoay 360 độ quanh thân gốm
-    fontSize: 44,        // Cỡ chữ (24px đến 64px)
-    placement: 'belly',  // 'belly' (thân trước) hoặc 'bottom' (chân mộc đáy)
+    ...DEFAULT_TEXT_TRANSFORM,
   });
 
   // ── Chế độ tương tác chuột: 'orbit' (xoay 3D), 'drag-pattern' (kéo hoa văn), 'drag-text' (kéo chữ) ──
@@ -135,6 +134,7 @@ export function DesignProvider({ children }) {
       base3DType: shape.base3DType || 'bowl',
     };
     setCustomShapes((prev) => [newShape, ...prev]);
+    setHasActiveDesign(true);
     setModelType(newShape.id);
     if (newShape.glbUrl) {
       setCustomGlbUrl(newShape.glbUrl);
@@ -170,8 +170,35 @@ export function DesignProvider({ children }) {
     setPatternImage(null);
     setCustomText('');
     setCustomLathePoints(null);
-    setPatternTransform({ yPercent: 68, rotationAngle: 0, scale: 1.0, rotation: 0 });
-    setTextTransform({ yPercent: 82, rotationAngle: 0, fontSize: 44, placement: 'belly' });
+    setPatternTransform({ ...DEFAULT_PATTERN_TRANSFORM });
+    setTextTransform({ ...DEFAULT_TEXT_TRANSFORM });
+  }, []);
+
+  // Xóa sạch thiết kế đang mở và đưa Xưởng về màn trống (không tự nạp phôi mẫu).
+  const clearStudioDesign = useCallback(() => {
+    preOverrideGlazeRef.current = null;
+    setHasActiveDesign(false);
+    setSelectedProduct(null);
+    setModelType('mug');
+    setGlazeColor(DEFAULT_GLAZE.color);
+    setGlazeName(DEFAULT_GLAZE.name);
+    setGlazeRoughness(DEFAULT_GLAZE.roughness);
+    setGlazeOverrideState(false);
+    setPattern('none');
+    setPatternImage(null);
+    setPatternTransform({ ...DEFAULT_PATTERN_TRANSFORM });
+    setCustomText('');
+    setTextTransform({ ...DEFAULT_TEXT_TRANSFORM });
+    setCustomLathePoints(null);
+    setCustomGlbUrl(null);
+    setPhotoViewElevationDeg(null);
+    setAiAnalysisResult(null);
+    setIsAiDeconstructing(false);
+    setInteractionMode('orbit');
+    setActiveElement('pattern');
+    setDefaultPattern('none');
+    setDefaultPatternImage(null);
+    setDefaultPatternTransform({ ...DEFAULT_PATTERN_TRANSFORM });
   }, []);
 
   // ── Computed Design Object ──
@@ -205,6 +232,7 @@ export function DesignProvider({ children }) {
 
   const selectProductForDesign = useCallback(async (product) => {
     if (!product) return;
+    setHasActiveDesign(true);
     setSelectedProduct(product);
     const targetType = product.type || product.category || product.aiDeconstructed?.base3DType || 'vase';
     setModelType(targetType);
@@ -223,11 +251,11 @@ export function DesignProvider({ children }) {
     setPattern('none');
     setPatternImage(null);
     setCustomText('');
-    setPatternTransform({ yPercent: 68, rotationAngle: 0, scale: 1.0, rotation: 0 });
-    setTextTransform({ yPercent: 82, rotationAngle: 0, fontSize: 44, placement: 'belly' });
+    setPatternTransform({ ...DEFAULT_PATTERN_TRANSFORM });
+    setTextTransform({ ...DEFAULT_TEXT_TRANSFORM });
     setDefaultPattern('none');
     setDefaultPatternImage(null);
-    setDefaultPatternTransform({ yPercent: 68, rotationAngle: 0, scale: 1.0, rotation: 0 });
+    setDefaultPatternTransform({ ...DEFAULT_PATTERN_TRANSFORM });
     setIsAiDeconstructing(true);
 
     try {
@@ -278,6 +306,9 @@ export function DesignProvider({ children }) {
       selectedProduct,
       setSelectedProduct,
       selectProductForDesign,
+      hasActiveDesign,
+      activateStudioDesign,
+      clearStudioDesign,
       isAiDeconstructing,
       setIsAiDeconstructing,
       aiAnalysisResult,
@@ -327,7 +358,7 @@ export function DesignProvider({ children }) {
       basePrice,
     }),
     [
-      modelType, selectedProduct, selectProductForDesign, isAiDeconstructing, aiAnalysisResult,
+      modelType, selectedProduct, selectProductForDesign, hasActiveDesign, activateStudioDesign, clearStudioDesign, isAiDeconstructing, aiAnalysisResult,
       defaultPattern, defaultPatternImage, resetPatternToDefault,
       glazeColor, glazeName, glazeRoughness,
       pattern, patternImage, patternTransform, customText, textTransform, customLathePoints, customGlbUrl, photoViewElevationDeg, customShapes, addCustomShape,

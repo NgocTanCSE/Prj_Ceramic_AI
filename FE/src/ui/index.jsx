@@ -18,3 +18,4 @@ export { default as Card, ProductCard } from './Card';
 export { default as Input } from './Input';
 export { default as Badge } from './Badge';
 export { default as RadioGroup } from './RadioGroup';
+export { default as Icon } from './Icon';

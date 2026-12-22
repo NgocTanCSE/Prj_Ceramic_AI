@@ -536,6 +536,7 @@ export function computePatternPlacement(opts) {
   const circScale = 1.0;
 
   const tRotAngle = textTransform?.rotationAngle !== undefined ? Number(textTransform.rotationAngle) : 0;
+  const tTilt = textTransform?.rotation !== undefined ? (Number(textTransform.rotation) * Math.PI) / 180 : 0;
   const tShiftX = (tRotAngle / 360) * width;
   const tPlacement = textTransform?.placement || 'belly';
   const textCx = ((width * 0.5 + tShiftX) % width + width) % width;
@@ -566,7 +567,7 @@ export function computePatternPlacement(opts) {
     isDark, isYellow, isBlue, r, g, b,
     defaultCy, pScale, pTilt, pRotAngle, pShiftX, cx, cy,
     patternCircRatio, circScale, aspectCompensation,
-    tRotAngle, tShiftX, tPlacement, textCx, defaultTextCy, textCy,
+    tRotAngle, tTilt, tShiftX, tPlacement, textCx, defaultTextCy, textCy,
     rNorm, circumferenceRatio, maxLineWidth, userFont, norm, fontSize, lineHeight, textAspectCompensation,
   };
 }
@@ -766,13 +767,14 @@ export function drawPatternMotif(ctx, pl, onImageLoaded) {
 /** Vẽ chữ ký thủ công (custom text) lên một ctx — tái sử dụng công thức cũ. */
 export function drawTextMotif(ctx, pl) {
   const { customText, textTransform, modelType, cx, height, width, latheProfile,
-    isDark, textCx, textCy, rNorm, fontSize, norm, lineHeight } = pl;
+    isDark, textCx, textCy, rNorm, fontSize, norm, lineHeight, tTilt } = pl;
   if (!customText || !customText.trim()) return;
   const tPlacement = textTransform?.placement || 'belly';
   const userFont = textTransform?.fontSize !== undefined ? Number(textTransform.fontSize) : 48;
 
   ctx.save();
   ctx.translate(textCx, textCy);
+  if (tTilt) ctx.rotate(tTilt);
   ctx.font = `italic 700 ${fontSize}px "Cormorant Garamond", Georgia, serif`;
   ctx.fillStyle = isDark ? '#FFFFFF' : '#121212';
   ctx.textAlign = 'center';

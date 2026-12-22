@@ -44,11 +44,13 @@ test.describe('Điều hướng giữa các màn hình (Sidebar)', () => {
     ).toBeVisible();
   });
 
-  test('Chuyển sang Xưởng tạo hình (Studio 3D) và thấy canvas WebGL', async ({ page }) => {
+  test('Chuyển sang Xưởng tạo hình (Studio 3D) khi chưa có phôi thì hiện màn trống, không nạp mẫu mặc định', async ({ page }) => {
     await sidebarNav(page, NAV.studio).click();
-    // Studio mounts a Three.js <canvas> inside the stage container.
-    const canvas = page.locator('canvas');
-    await expect(canvas.first()).toBeVisible({ timeout: 15000 });
+    // No default model is rendered before the user picks / sketches / uploads one.
+    await expect(page.getByRole('heading', { name: 'Chưa có phôi gốm nào' })).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('canvas')).toHaveCount(0);
+    await expect(page.getByRole('button', { name: /Tải ảnh & phác thảo mẫu/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /Chọn từ Thư viện mẫu/ })).toBeVisible();
   });
 
   test('Chuyển sang Giỏ hàng và thấy tiêu đề giỏ phôi', async ({ page }) => {

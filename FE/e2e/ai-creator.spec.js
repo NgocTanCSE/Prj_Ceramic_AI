@@ -118,9 +118,13 @@ test.describe('AI Phác thảo (Co-Creator)', () => {
     ).toBeVisible({ timeout: 30000 });
   });
 
-  test('Nút "Tạo mẫu mới" đưa về màn hình nhập ý tưởng', async ({ page }) => {
+  test('Nút "Tạo mẫu mới" hỏi xác nhận rồi đưa về màn hình nhập ý tưởng', async ({ page }) => {
     await generateConcept(page, 'bình cổ nhỏ gốm mộc');
     await page.getByRole('button', { name: /Tạo mẫu mới/ }).click();
+
+    // Destructive action must ask for confirmation before clearing the sketch.
+    await expect(page.getByRole('alertdialog')).toBeVisible();
+    await page.getByRole('button', { name: 'Xóa & tạo mẫu mới' }).click();
 
     // Back to the initial input state (concept view dismissed).
     await expect(page.getByRole('button', { name: /Chuyển vào Studio/ })).toHaveCount(0);

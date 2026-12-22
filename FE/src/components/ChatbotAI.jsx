@@ -13,6 +13,7 @@
 // limitations under the License.
 
 import React, { useState, useRef, useEffect } from 'react';
+import Icon from '../ui/Icon';
 
 const CERAMIC_KNOWLEDGE = [
   'Trong nghệ thuật gốm Biên Hòa, dòng men xanh đồng trổ Vert de Biên Hòa là đỉnh cao danh tiếng thế giới từ triển lãm Paris 1925.',
@@ -50,14 +51,33 @@ export default function ChatbotAI({
   const [input, setInput] = useState('');
   const [isLoading, setIsLoading] = useState(false);
   const messagesEndRef = useRef(null);
+  const messagesContainerRef = useRef(null);
+  const inputRef = useRef(null);
 
+  // Scroll only the message list. `scrollIntoView` also scrolls ancestor
+  // scrollers (the page) and made the whole app jump when the chat opened.
   const scrollToBottom = () => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
+    const el = messagesContainerRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
   };
 
   useEffect(() => {
-    if (isOpen) scrollToBottom();
+    if (!isOpen) return undefined;
+    const frame = requestAnimationFrame(() => {
+      scrollToBottom();
+      inputRef.current?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [messages, isOpen, isFullscreen]);
+
+  useEffect(() => {
+    if (!isOpen) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key === 'Escape') setIsOpen(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isOpen, setIsOpen]);
 
   // ── Message send handler ──
   const handleSend = async (textToSend) => {
@@ -123,22 +143,25 @@ export default function ChatbotAI({
     }
   };
 
-  // Nếu không mở thì không render giao diện
-  if (!isOpen) {
-    return null;
-  }
-
+  // The dialog stays mounted so both opening and closing animate smoothly;
+  // `invisible` keeps it out of the tab order and accessibility tree while closed.
   return (
     <div
+      aria-hidden={!isOpen}
       className={`
-        z-50 select-none flex flex-col bg-ceramic-paper shadow-card transition-all duration-300
+        z-50 select-none flex flex-col bg-ceramic-paper shadow-card origin-bottom-right
+        transition-all duration-300 ease-[cubic-bezier(0.16,1,0.3,1)]
         ${isFullscreen
           ? 'fixed inset-0 w-screen h-[100dvh] max-h-none rounded-none border-none'
-          : 'fixed left-4 lg:left-[17.5rem] bottom-4 w-[calc(100vw-2rem)] sm:w-[430px] h-[85vh] max-h-[850px] min-h-[580px] rounded-2xl border border-ceramic-border animate-in fade-in slide-in-from-bottom-4'
+          : 'fixed right-4 bottom-4 left-4 sm:left-auto sm:w-[430px] w-auto h-[min(85dvh,820px)] max-h-[calc(100dvh-2rem)] min-h-0 rounded-2xl border border-ceramic-border'
         }
+        ${isOpen
+          ? 'opacity-100 translate-y-0 scale-100 visible'
+          : 'opacity-0 translate-y-4 scale-[0.97] invisible pointer-events-none'}
         overflow-hidden
       `}
       role="dialog"
+      aria-modal="true"
       aria-label="Cửa sổ tư vấn nghệ nhân gốm Biên Hòa"
     >
       {/* ── Header ── */}
@@ -148,7 +171,7 @@ export default function ChatbotAI({
             <div className="w-9 h-9 rounded-xl bg-ceramic-paper/20 text-ceramic-paper flex items-center justify-center font-editorial text-base font-bold shadow-paper border border-ceramic-paper/30">
               T
             </div>
-            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-ceramic-paper ring-2 ring-ceramic-terracotta" />
+            <span className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-ceramic-paper ring-2 ring-ceramic-terracotta animate-pulse" />
           </div>
           <div className="overflow-hidden">
             <div className="text-[10px] text-ceramic-cream/75 truncate">
@@ -162,64 +185,33 @@ export default function ChatbotAI({
           <button
             type="button"
             onClick={() => setIsFullscreen((prev) => !prev)}
-            className="w-8 h-8 rounded-lg hover:bg-ceramic-paper/10 hover:text-ceramic-paper flex items-center justify-center transition-colors focus:outline-none"
+            className="w-8 h-8 rounded-lg hover:bg-ceramic-paper/10 hover:text-ceramic-paper flex items-center justify-center transition-all duration-200 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-paper/80"
             aria-label={isFullscreen ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình'}
             title={isFullscreen ? 'Thu nhỏ cửa sổ' : 'Toàn màn hình'}
           >
-            {isFullscreen ? (
-              <svg
-                className="w-4 h-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M8 3v3a2 2 0 0 1-2 2H3m18 0h-3a2 2 0 0 1-2-2V3m0 18v-3a2 2 0 0 1 2-2h3M3 16h3a2 2 0 0 1 2 2v3" />
-              </svg>
-            ) : (
-              <svg
-                className="w-4 h-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7" />
-              </svg>
-            )}
+            <Icon name={isFullscreen ? 'collapse' : 'expand'} size={16} />
           </button>
 
           {/* Nút Đóng */}
           <button
             type="button"
             onClick={() => setIsOpen(false)}
-            className="w-8 h-8 rounded-lg hover:bg-ceramic-paper/10 hover:text-ceramic-paper flex items-center justify-center transition-colors focus:outline-none"
+            className="w-8 h-8 rounded-lg hover:bg-ceramic-paper/10 hover:text-ceramic-paper flex items-center justify-center transition-all duration-200 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-paper/80"
             aria-label="Đóng tư vấn"
             title="Đóng tư vấn"
           >
-            <svg
-              className="w-4 h-4"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <line x1="18" y1="6" x2="6" y2="18" />
-              <line x1="6" y1="6" x2="18" y2="18" />
-            </svg>
+            <Icon name="close" size={16} />
           </button>
         </div>
       </div>
 
       {/* ── Messages Body ── */}
-      <div className="flex-1 p-4 overflow-y-auto space-y-3.5 bg-ceramic-cream/30 text-xs">
-        <div className={`space-y-3.5 ${isFullscreen ? 'max-w-4xl mx-auto w-full' : ''}`}>
+      <div
+        ref={messagesContainerRef}
+        data-lenis-prevent
+        className="flex-1 min-h-0 p-4 overflow-y-auto overscroll-contain space-y-3.5 bg-ceramic-cream/30 text-xs"
+      >
+        <div key={isOpen ? 'open' : 'closed'} className={`space-y-3.5 ${isFullscreen ? 'max-w-4xl mx-auto w-full' : ''}`}>
           {messages.map((m) => (
             <MessageBubble key={m.id} message={m} onSelectPrompt={handleSend} />
           ))}
@@ -235,6 +227,7 @@ export default function ChatbotAI({
         <div className={`${isFullscreen ? 'max-w-4xl mx-auto' : ''}`}>
           <div className="flex items-center gap-2">
             <input
+              ref={inputRef}
               type="text"
               placeholder="Hỏi về men Vert de Biên Hòa, tạo hình, nung lò..."
               value={input}
@@ -243,8 +236,8 @@ export default function ChatbotAI({
               disabled={isLoading}
               className="
                 flex-1 text-xs px-3.5 py-2.5 bg-ceramic-cream rounded-xl
-                border border-ceramic-border focus:outline-none focus:border-ceramic-terracotta focus:ring-1 focus:ring-ceramic-terracotta
-                text-ceramic-charcoal placeholder-ceramic-slate/70 font-body transition-all
+                border border-ceramic-border focus:outline-none focus:border-ceramic-terracotta focus:ring-2 focus:ring-ceramic-terracotta/25
+                text-ceramic-charcoal placeholder-ceramic-slate/70 font-body transition-all duration-200
               "
               aria-label="Nhắn tin tư vấn"
             />
@@ -253,24 +246,14 @@ export default function ChatbotAI({
               onClick={() => handleSend()}
               disabled={isLoading || !input.trim()}
               className="
-                w-9 h-9 rounded-xl bg-ceramic-terracotta hover:bg-ceramic-terracotta/90 disabled:opacity-40
-                text-ceramic-paper flex items-center justify-center transition-colors shadow-paper flex-shrink-0
+                w-9 h-9 rounded-xl bg-ceramic-terracotta hover:bg-ceramic-terracotta/90 disabled:opacity-40 disabled:cursor-not-allowed
+                text-ceramic-paper flex items-center justify-center transition-all duration-200 active:scale-90 shadow-paper flex-shrink-0
+                focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
               "
               aria-label="Gửi tin nhắn"
               title="Gửi"
             >
-              <svg
-                className="w-4 h-4"
-                viewBox="0 0 24 24"
-                fill="none"
-                stroke="currentColor"
-                strokeWidth="2.2"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              >
-                <line x1="5" y1="12" x2="19" y2="12" />
-                <polyline points="12 5 19 12 12 19" />
-              </svg>
+              <Icon name="send" size={16} />
             </button>
           </div>
         </div>
@@ -287,7 +270,7 @@ function MessageBubble({ message, onSelectPrompt }) {
 
   return (
     <div
-      className={`flex gap-2.5 ${isBot ? 'justify-start' : 'justify-end'}`}
+      className={`animate-message-in flex gap-2.5 ${isBot ? 'justify-start' : 'justify-end'}`}
     >
       {isBot && (
         <div className="w-6 h-6 rounded-lg bg-ceramic-terracotta text-ceramic-paper flex-shrink-0 flex items-center justify-center text-[10px] font-editorial font-bold shadow-paper">
@@ -316,7 +299,7 @@ function MessageBubble({ message, onSelectPrompt }) {
                 key={idx}
                 type="button"
                 onClick={() => onSelectPrompt && onSelectPrompt(s)}
-                className="text-[10.5px] font-mono px-2.5 py-1 rounded-md bg-ceramic-cream hover:bg-ceramic-border/40 text-ceramic-slate border border-ceramic-border transition-colors text-left"
+                className="text-[10.5px] font-mono px-2.5 py-1 rounded-md bg-ceramic-cream hover:border-ceramic-terracotta hover:text-ceramic-charcoal text-ceramic-slate border border-ceramic-border transition-all duration-200 active:scale-95 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-1"
               >
                 {s}
               </button>
@@ -330,14 +313,14 @@ function MessageBubble({ message, onSelectPrompt }) {
 
 function LoadingDots() {
   return (
-    <div className="flex gap-2.5 items-center text-ceramic-slate text-xs">
+    <div className="animate-message-in flex gap-2.5 items-center text-ceramic-slate text-xs">
       <div className="w-6 h-6 rounded-lg bg-ceramic-terracotta text-ceramic-paper flex-shrink-0 flex items-center justify-center text-[10px] font-editorial font-bold shadow-paper">
         T
       </div>
-      <div className="bg-ceramic-paper px-3 py-2 rounded-xl border border-ceramic-border flex items-center gap-1.5 shadow-paper">
-        <span className="w-1.5 h-1.5 bg-ceramic-slate animate-pulse rounded-full" />
-        <span className="w-1.5 h-1.5 bg-ceramic-slate animate-pulse [animation-delay:0.2s] rounded-full" />
-        <span className="w-1.5 h-1.5 bg-ceramic-slate animate-pulse [animation-delay:0.4s] rounded-full" />
+      <div className="bg-ceramic-paper px-3 py-2.5 rounded-xl border border-ceramic-border flex items-center gap-1.5 shadow-paper">
+        <span className="typing-dot h-1.5 w-1.5 bg-ceramic-slate rounded-full" />
+        <span className="typing-dot h-1.5 w-1.5 bg-ceramic-slate rounded-full" style={{ animationDelay: '0.18s' }} />
+        <span className="typing-dot h-1.5 w-1.5 bg-ceramic-slate rounded-full" style={{ animationDelay: '0.36s' }} />
       </div>
     </div>
   );

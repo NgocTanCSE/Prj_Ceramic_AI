@@ -17,7 +17,9 @@ import { useDesign } from '../contexts/DesignContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
 import Button from '../ui/Button';
+import Icon from '../ui/Icon';
 import CeramicCanvas3D from '../components/CeramicCanvas3D';
+import ConfirmDialog from '../components/ConfirmDialog';
 import { generateOrthographicViews, generateOrthographicViewsFromObject } from '../utils/orthographicRenderer';
 import { preloadImage } from '../utils/ceramicTextureGenerator';
 import { parsePromptToConcept, paramsToLathePoints } from '../utils/aiPromptParser';
@@ -38,6 +40,7 @@ export default function AICoCreatorScreen({
   const [stage2D, setStage2D] = useState(null); // { imageUrl, prompt }
   const [conceptResult, setConceptResult] = useState(null);
   const [error, setError] = useState(null);
+  const [confirmDialog, setConfirmDialog] = useState(null);
   const fileInputRef = useRef(null);
   // Ảnh người dùng tải lên, kèm khung đánh dấu một vật để cắt trước khi dựng 3D.
   // aspect = tỉ lệ ảnh gốc để khung khoanh khớp đúng toạ độ khi ảnh không vuông.
@@ -65,6 +68,7 @@ export default function AICoCreatorScreen({
     setCustomLathePoints,
     setCustomGlbUrl,
     setAiAnalysisResult,
+    activateStudioDesign,
     selectedProduct,
     setSelectedProduct,
     currentPrice,
@@ -246,7 +250,10 @@ try {
     try {
       const reader = new FileReader();
       reader.onload = async () => {
+        setConceptResult(null);
         setStage2D(null);
+        setUploadCrop(null);
+        setDetectedObjects(null);
         const dataUrl = reader.result;
         const promptText = prompt.trim() || file.name.replace(/\.[^/.]+$/, '');
         // Hỏi vision CÓ MẤY vật trước khi mở khung khoanh. Trước đây mọi ảnh đều
@@ -686,6 +693,7 @@ try {
       setPatternImage(null);
     }
     if (conceptResult.prompt) setCustomText(conceptResult.prompt.slice(0, 18));
+    if (activateStudioDesign) activateStudioDesign();
     setActiveTab('studio-3d');
     showToast('Đang đưa tác phẩm vào Xưởng Gốm 3D...');
   };
@@ -719,24 +727,98 @@ try {
 
   const currentViewObj = (conceptResult?.views || []).find((v) => v.id === activeView) || conceptResult?.views?.[0];
 
-  return (
-    <div className="w-full h-full overflow-hidden bg-ceramic-paper flex flex-col">
-      {/* Trạng thái 1: màn hình khởi đầu */}
-      {!conceptResult && (
-        <div className="flex-1 flex flex-col items-center justify-center p-6 md:p-12 max-w-4xl mx-auto w-full space-y-8 animate-fade-in">
-          {/* Logo & Headline */}
-          <div className="text-center space-y-3">
-            <br></br>
-            <br></br>
-            <br></br>
-            <h1 className="font-editorial text-4xl md:text-5xl lg:text-6xl font-bold text-ceramic-charcoal tracking-tight">
-              Phác thảo ý tưởng của bạn
-            </h1>
-            <br></br>
-            <br></br>
-            <br></br>
+  const resetHiddenFileInput = () => {
+    if (fileInputRef.current) fileInputRef.current.value = '';
+  };
 
-          </div>
+  const handlePickAnotherImage = () => {
+    resetHiddenFileInput();
+    fileInputRef.current?.click();
+  };
+
+  const clearUploadedImage = () => {
+    setUploadCrop(null);
+    setDetectedObjects(null);
+    setShapeType(null);
+    setStage2D(null);
+    setError(null);
+    resetHiddenFileInput();
+    setConfirmDialog(null);
+    showToast('Đã xóa ảnh đã tải lên.');
+  };
+
+  const clearConceptResult = () => {
+    setConceptResult(null);
+    setPrompt('');
+    setStage2D(null);
+    setUploadCrop(null);
+    setDetectedObjects(null);
+    setShapeType(null);
+    setError(null);
+    setActiveView('front');
+    setViewportMode('3d');
+    resetHiddenFileInput();
+    setConfirmDialog(null);
+    showToast('Đã xóa bản phác thảo hiện tại.');
+  };
+
+  const askClearUploadedImage = () => setConfirmDialog({
+    title: 'Xóa ảnh đã tải lên?',
+    description: 'Ảnh và vùng đang chọn sẽ bị gỡ khỏi bước phác thảo. Bạn có thể tải ảnh khác sau.',
+    confirmLabel: 'Xóa ảnh',
+    onConfirm: clearUploadedImage,
+  });
+
+  const askClearConceptResult = () => setConfirmDialog({
+    title: 'Xóa bản phác thảo hiện tại?',
+    description: 'Mô hình 3D và 6 góc chiếu đang xem sẽ bị gỡ để bạn bắt đầu mẫu mới.',
+    confirmLabel: 'Xóa & tạo mẫu mới',
+    onConfirm: clearConceptResult,
+  });
+
+  const askReplaceWithAnotherImage = () => setConfirmDialog({
+    title: 'Thay bằng ảnh khác?',
+    description: 'Bản phác thảo hiện tại sẽ bị thay thế khi bạn chọn ảnh mới.',
+    confirmLabel: 'Chọn ảnh khác',
+    onConfirm: () => {
+      setConfirmDialog(null);
+      handlePickAnotherImage();
+    },
+  });
+
+  return (
+    <div className="w-full h-full min-h-0 overflow-hidden bg-ceramic-paper flex flex-col">
+      {/* Một ô chọn ảnh duy nhất, luôn mount để mọi nút "Chọn ảnh khác" đều
+          mở được hộp thoại chọn tệp, kể cả khi đang ở bước khoanh ảnh. */}
+      <input
+        type="file"
+        ref={fileInputRef}
+        accept="image/*"
+        className="hidden"
+        aria-label="Tải ảnh mẫu lên"
+        onChange={(e) => {
+          const file = e.target.files?.[0];
+          e.target.value = '';
+          if (file) handleUploadSketch(file);
+        }}
+      />
+      {/* Trạng thái 1: màn hình khởi đầu — vùng này tự cuộn khi màn hình thấp
+          hoặc khi bảng chọn ảnh/vùng cắt cao hơn viewport. */}
+      {!conceptResult && (
+        <div
+          data-lenis-prevent
+          className="flex-1 min-h-0 overflow-y-auto overscroll-contain"
+        >
+          <div className="min-h-full w-full max-w-4xl mx-auto flex flex-col items-center justify-center gap-7 px-4 py-8 sm:px-6 md:p-12 animate-fade-in">
+            {/* Logo & Headline */}
+            <div className="text-center space-y-3">
+              <h1 className="animate-rise font-editorial text-3xl sm:text-4xl md:text-5xl lg:text-6xl font-bold text-ceramic-charcoal tracking-tight">
+                Phác thảo ý tưởng của bạn
+              </h1>
+              <p className="animate-rise mx-auto max-w-lg text-xs sm:text-sm text-ceramic-slate font-body" style={{ animationDelay: '90ms' }}>
+                Mô tả dáng gốm hoặc tải ảnh mẫu — hệ thống dựng phôi 3D và 6 góc chiếu trực giao.
+              </p>
+            </div>
 
           {/* ẢNH TẢI LÊN: ĐẾM VẬT → người dùng chọn đúng chiếc cần dựng.
               Chỉ hiện khi vision đếm được >1 vật. Mỗi ô bấm được thể hiện đúng
@@ -747,20 +829,26 @@ try {
                 <span className="font-mono text-xs font-semibold text-ceramic-terracotta bg-ceramic-cream px-3 py-1 rounded-full border border-ceramic-border">
                   BƯỚC 1: CHỌN MỘT VẬT ({detectedObjects.count} vật)
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setDetectedObjects(null);
-                    setShapeType(null);
-                  }}
-                  className="text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono"
-                >
-                  ✕ Đổi ảnh
-                </button>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handlePickAnotherImage}
+                    className="rounded text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+                  >
+                    Chọn ảnh khác
+                  </button>
+                  <button
+                    type="button"
+                    onClick={askClearUploadedImage}
+                    className="rounded text-xs text-state-error hover:underline font-mono cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+                  >
+                    Xóa ảnh
+                  </button>
+                </div>
               </div>
 
               <div className="grid grid-cols-3 gap-2">
-                {detectedObjects.objects.map((object) => {
+                {detectedObjects.objects.map((object, objIndex) => {
                   const crop = boxToCrop(object.box, 0.01);
                   const [x0 = 0, y0 = 0, x1 = 1, y1 = 1] = crop || [];
                   const w = Math.max(0.01, x1 - x0);
@@ -792,7 +880,8 @@ try {
                       aria-label={selectable
                         ? `Dựng chiếc ${object.index + 1} (${typeLabel})`
                         : `Vùng ${object.index + 1} chưa tách được (trong chồng vật)`}
-                      className={`group relative rounded-xl overflow-hidden border bg-ceramic-paper shadow-paper transition-all cursor-pointer ${
+                      style={{ animationDelay: `${objIndex * 55}ms` }}
+                      className={`animate-scale-in group relative rounded-xl overflow-hidden border bg-ceramic-paper shadow-paper transition-all duration-200 cursor-pointer hover:-translate-y-0.5 active:scale-[0.97] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 ${
                         selectable
                           ? 'border-ceramic-border hover:border-ceramic-terracotta'
                           : 'border-ceramic-border/60 opacity-45 hover:opacity-70'
@@ -803,7 +892,7 @@ try {
                           src={detectedObjects.dataUrl}
                           alt={`Vật ${object.index + 1}`}
                           draggable={false}
-                          className="absolute max-w-none"
+                          className="absolute max-w-none transition-transform duration-500 ease-out group-hover:scale-[1.04]"
                           style={{
                             width: `${100 / w}%`,
                             height: `${100 / h}%`,
@@ -841,7 +930,7 @@ try {
                         key={t}
                         type="button"
                         onClick={() => handleBuildPileReference(t)}
-                        className="py-1.5 rounded-lg border border-ceramic-border bg-ceramic-paper text-[11px] font-mono text-ceramic-slate hover:border-ceramic-terracotta hover:text-ceramic-terracotta transition-all cursor-pointer"
+                        className="py-1.5 rounded-lg border border-ceramic-border bg-ceramic-paper text-[11px] font-mono text-ceramic-slate transition-all duration-200 hover:-translate-y-0.5 hover:border-ceramic-terracotta hover:text-ceramic-terracotta active:scale-95 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                       >
                         {{ bowl: 'Bát', mug: 'Cốc', vase: 'Bình', plate: 'Đĩa' }[t]}
                       </button>
@@ -862,16 +951,22 @@ try {
                 <span className="font-mono text-xs font-semibold text-ceramic-terracotta bg-ceramic-cream px-3 py-1 rounded-full border border-ceramic-border">
                   BƯỚC 1: KHOANH MỘT VẬT
                 </span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setUploadCrop(null);
-                    setShapeType(null);
-                  }}
-                  className="text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono"
-                >
-                  ✕ Đổi ảnh
-                </button>
+                <div className="flex items-center gap-2.5">
+                  <button
+                    type="button"
+                    onClick={handlePickAnotherImage}
+                    className="rounded text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+                  >
+                    Chọn ảnh khác
+                  </button>
+                  <button
+                    type="button"
+                    onClick={askClearUploadedImage}
+                    className="rounded text-xs text-state-error hover:underline font-mono cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+                  >
+                    Xóa ảnh
+                  </button>
+                </div>
               </div>
 
               <div
@@ -933,7 +1028,7 @@ try {
                       type="button"
                       onClick={() => setShapeType(t.id)}
                       aria-pressed={shapeType === t.id}
-                      className={`py-1.5 rounded-lg border text-[11px] font-mono transition-all cursor-pointer ${
+                      className={`py-1.5 rounded-lg border text-[11px] font-mono transition-all duration-200 cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 ${
                         shapeType === t.id
                           ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-semibold shadow-paper'
                           : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-terracotta hover:text-ceramic-terracotta'
@@ -958,11 +1053,12 @@ try {
                   size="md"
                   onClick={handleBuildFromCrop}
                   disabled={!shapeType}
-                  className={shapeType
+                  className={`gap-1.5 ${shapeType
                     ? 'bg-ceramic-terracotta text-ceramic-paper font-semibold'
-                    : 'bg-ceramic-cream text-ceramic-slate/60 cursor-not-allowed'}
+                    : 'bg-ceramic-cream text-ceramic-slate/60 cursor-not-allowed'}`}
                 >
-                  Cắt &amp; dựng 3D →
+                  <span>Cắt &amp; dựng 3D</span>
+                  <Icon name="arrowRight" size={14} />
                 </Button>
               </div>
             </div>
@@ -978,9 +1074,9 @@ try {
                 <button
                   type="button"
                   onClick={() => setStage2D(null)}
-                  className="text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono"
+                  className="rounded text-xs text-ceramic-slate hover:text-ceramic-charcoal font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                 >
-                  ✕ Đổi mô tả
+                  Đổi mô tả
                 </button>
               </div>
 
@@ -1008,9 +1104,10 @@ try {
                   variant="primary"
                   size="md"
                   onClick={() => handleBuild3DFrom2D(stage2D.imageUrl, stage2D.prompt)}
-                  className="bg-ceramic-terracotta text-ceramic-paper font-semibold"
+                  className="gap-1.5 bg-ceramic-terracotta text-ceramic-paper font-semibold"
                 >
-                  Dựng thành 3D →
+                  <span>Dựng thành 3D</span>
+                  <Icon name="arrowRight" size={14} />
                 </Button>
               </div>
             </div>
@@ -1018,27 +1115,18 @@ try {
 
           {/* Ô Chat Trung Tâm khi chưa có stage2D/ảnh cắt và không loading */}
           {!stage2D && !uploadCrop && !detectedObjects && !isLoading && !isDetecting && (
-            <div className="w-full max-w-2xl bg-ceramic-paper rounded-3xl border border-ceramic-border shadow-card hover:shadow-card focus-within:shadow-card focus-within:border-ceramic-terracotta transition-all p-3 md:p-4">
-              <div className="flex items-center gap-3">
+            <div className="animate-scale-in w-full max-w-2xl bg-ceramic-paper rounded-3xl border border-ceramic-border shadow-card hover:shadow-card focus-within:shadow-card focus-within:border-ceramic-terracotta transition-all duration-300 p-3 md:p-4">
+              <div className="flex items-center gap-2 sm:gap-3">
                 {/* Nút Upload file ảnh mẫu */}
-                <input
-                  type="file"
-                  ref={fileInputRef}
-                  accept="image/*"
-                  className="hidden"
-                  onChange={(e) => {
-                    const file = e.target.files?.[0];
-                    if (file) handleUploadSketch(file);
-                  }}
-                />
                 <button
                   type="button"
-                  onClick={() => fileInputRef.current?.click()}
+                  onClick={handlePickAnotherImage}
                   disabled={isLoading}
                   title="Tải ảnh phác thảo hoặc mẫu chụp lên"
-                  className="w-10 h-10 rounded-full bg-ceramic-cream hover:bg-ceramic-border/60 text-ceramic-charcoal flex items-center justify-center transition-all flex-shrink-0 text-lg font-bold"
+                  aria-label="Tải ảnh mẫu lên"
+                  className="w-10 h-10 rounded-full bg-ceramic-cream hover:bg-ceramic-border/60 text-ceramic-charcoal flex items-center justify-center transition-all duration-200 hover:-translate-y-0.5 active:scale-90 flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
                 >
-                  +
+                  <Icon name="upload" size={18} />
                 </button>
 
                 {/* Input Chat */}
@@ -1049,7 +1137,7 @@ try {
                   onKeyDown={(e) => e.key === 'Enter' && handleGenerateFromPrompt()}
                   placeholder="Nhập mô tả dáng gốm (VD: một chiếc cốc gốm hình chú ếch xanh dễ thương)..."
                   maxLength={200}
-                  className="flex-1 text-sm md:text-base bg-transparent border-none outline-none text-ceramic-charcoal placeholder-ceramic-slate/70 font-body px-1"
+                  className="min-w-0 flex-1 text-sm md:text-base bg-transparent border-none outline-none text-ceramic-charcoal placeholder-ceramic-slate/70 font-body px-1"
                   aria-label="Nhập mô tả ý tưởng gốm sứ"
                 />
 
@@ -1059,14 +1147,15 @@ try {
                   disabled={isLoading || !prompt.trim()}
                   onClick={() => handleGenerateFromPrompt()}
                   className={`
-                    h-10 px-5 rounded-2xl text-xs md:text-sm font-semibold transition-all flex items-center gap-1.5 flex-shrink-0
+                    group h-10 px-3.5 sm:px-5 rounded-2xl text-xs md:text-sm font-semibold transition-all duration-200 flex items-center gap-1.5 flex-shrink-0 whitespace-nowrap focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                     ${prompt.trim()
-                      ? 'bg-ceramic-terracotta text-ceramic-paper hover:bg-ceramic-terracotta/90 shadow-paper cursor-pointer'
+                      ? 'bg-ceramic-terracotta text-ceramic-paper hover:-translate-y-0.5 hover:bg-ceramic-terracotta/90 shadow-paper cursor-pointer active:scale-95'
                       : 'bg-ceramic-cream text-ceramic-slate/60 cursor-not-allowed'
                     }
                   `}
                 >
                   <span>Phác thảo 2D</span>
+                  <Icon name="arrowRight" size={14} className="transition-transform duration-200 group-hover:translate-x-0.5" />
                 </button>
               </div>
             </div>
@@ -1075,7 +1164,7 @@ try {
           {/* Đang ĐẾM vật trong ảnh (bước trước khi dựng) */}
           {isDetecting && (
             <div className="py-8 px-6 bg-ceramic-paper rounded-3xl border border-ceramic-border max-w-md w-full text-center space-y-3 shadow-paper animate-fade-in">
-              <div className="w-10 h-10 text-ceramic-terracotta mx-auto animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+              <div className="w-10 h-10 text-ceramic-terracotta mx-auto animate-spin border-[3px] border-ceramic-terracotta border-t-transparent rounded-full" />
               <div className="font-mono text-xs text-ceramic-slate">Đang đếm vật trong ảnh...</div>
             </div>
           )}
@@ -1083,7 +1172,7 @@ try {
           {/* Loading Indicator Kể Chuyện Làng Nghề */}
           {isLoading && (
             <div className="py-8 px-6 bg-ceramic-paper rounded-3xl border border-ceramic-border max-w-md w-full text-center space-y-4 shadow-paper animate-fade-in">
-              <div className="w-12 h-12 text-ceramic-terracotta mx-auto animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+              <div className="w-12 h-12 text-ceramic-terracotta mx-auto animate-spin border-[3px] border-ceramic-terracotta border-t-transparent rounded-full" />
               <div className="space-y-1.5">
                 <div className="font-editorial text-lg font-bold text-ceramic-charcoal">
                   {loadingMessage}
@@ -1094,7 +1183,7 @@ try {
               </div>
               <div className="w-full bg-ceramic-paper h-2 rounded-full overflow-hidden border border-ceramic-border">
                 <div
-                  className="bg-ceramic-terracotta h-full transition-all duration-300 rounded-full"
+                  className="bg-ceramic-terracotta h-full transition-all duration-500 ease-out rounded-full"
                   style={{ width: `${Math.min(95, elapsedSeconds * 2.5 + 10)}%` }}
                 />
               </div>
@@ -1103,19 +1192,23 @@ try {
 
           {/* Error */}
           {error && (
-            <div className="p-4 bg-ceramic-cream/30 border border-ceramic-border text-xs font-mono text-ceramic-charcoal rounded-lg max-w-md">
+            <div className="animate-slide-down p-4 bg-ceramic-cream/30 border border-ceramic-border text-xs font-mono text-ceramic-charcoal rounded-lg max-w-md" role="alert">
               <span className="font-bold">Lỗi: </span> {error}
             </div>
           )}
+          </div>
         </div>
       )}
 
       {/* Trạng thái 2: bản vẽ & không gian 3D kết quả */}
       {conceptResult && (
-        <div className="px-6 md:px-8 py-3 space-y-2 animate-fade-in flex-1 flex flex-col overflow-hidden relative">
+        <div
+          data-lenis-prevent
+          className="px-4 sm:px-6 md:px-8 py-3 space-y-2 animate-fade-in flex-1 min-h-0 flex flex-col overflow-y-auto overscroll-contain relative"
+        >
           {(isLoading || (conceptResult.glbFileUrl && !glbReady)) && (
-            <div className="absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-ceramic-paper/88 backdrop-blur-sm">
-              <div className="w-12 h-12 text-ceramic-terracotta animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+            <div className="animate-fade-in absolute inset-0 z-40 flex flex-col items-center justify-center gap-3 bg-ceramic-paper/88 backdrop-blur-sm">
+              <div className="w-12 h-12 text-ceramic-terracotta animate-spin border-[3px] border-ceramic-terracotta border-t-transparent rounded-full" />
               <div className="font-editorial text-lg font-bold text-ceramic-charcoal">
                 {isLoading ? 'Đang phân tích ảnh mới' : 'Đang nạp mô hình 3D đã đúc'}
               </div>
@@ -1130,10 +1223,11 @@ try {
           <div className="flex flex-col md:flex-row gap-3 items-center pb-2">
             <button
               type="button"
-              onClick={() => setConceptResult(null)}
-              className="text-xs font-mono text-ceramic-slate hover:text-ceramic-terracotta transition-colors flex items-center gap-1 self-start md:self-auto py-2"
+              onClick={askClearConceptResult}
+              className="group rounded-lg text-xs font-mono text-ceramic-slate hover:text-ceramic-terracotta transition-colors flex items-center gap-1 self-start md:self-auto py-2 cursor-pointer focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
-              ← Tạo mẫu mới
+              <Icon name="arrowLeft" size={14} className="transition-transform duration-200 group-hover:-translate-x-0.5" />
+              <span>Tạo mẫu mới</span>
             </button>
             <div className="flex-1 relative w-full">
               <input
@@ -1142,25 +1236,15 @@ try {
                 onChange={(e) => setPrompt(e.target.value)}
                 onKeyDown={(e) => e.key === 'Enter' && handleGenerateFromPrompt()}
                 placeholder="Nhập mô tả ý tưởng khác..."
-                className="w-full text-sm px-4 py-3 bg-ceramic-paper border border-ceramic-border rounded-xl focus:outline-none focus:border-ceramic-terracotta text-ceramic-charcoal placeholder-ceramic-slate font-body"
+                className="w-full text-sm px-4 py-3 bg-ceramic-paper border border-ceramic-border rounded-xl transition-all duration-200 focus:outline-none focus:border-ceramic-terracotta focus:ring-2 focus:ring-ceramic-terracotta/20 text-ceramic-charcoal placeholder-ceramic-slate font-body"
               />
             </div>
             <div className="flex items-center gap-2 w-full md:w-auto">
-              <input
-                type="file"
-                ref={fileInputRef}
-                accept="image/*"
-                className="hidden"
-                onChange={(e) => {
-                  const file = e.target.files?.[0];
-                  if (file) handleUploadSketch(file);
-                }}
-              />
               <Button
                 variant="secondary"
                 size="md"
                 disabled={isLoading}
-                onClick={() => fileInputRef.current?.click()}
+                onClick={askReplaceWithAnotherImage}
                 className="py-2.5 px-4 text-xs"
               >
                 Tải ảnh khác
@@ -1174,6 +1258,16 @@ try {
               >
                 {isLoading ? 'Đang tạo...' : 'Phân tích lại'}
               </Button>
+              <button
+                type="button"
+                disabled={isLoading}
+                onClick={askClearConceptResult}
+                title="Xóa bản phác thảo hiện tại"
+                className="px-3 py-2.5 rounded-xl text-xs font-mono border border-state-error/40 text-state-error hover:bg-state-error/10 transition-all duration-200 active:scale-95 disabled:opacity-50 cursor-pointer flex items-center gap-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+              >
+                <Icon name="trash" size={14} />
+                <span>Xóa</span>
+              </button>
             </div>
           </div>
 
@@ -1198,7 +1292,8 @@ try {
                       type="button"
                       onClick={() => setViewportMode('3d')}
                       className={`
-                        px-3 py-1 rounded-xl text-xs transition-all font-mono flex items-center gap-1.5 border
+                        px-3 py-1 rounded-xl text-xs transition-all duration-200 font-mono flex items-center gap-1.5 border active:scale-95
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                         ${viewportMode === '3d'
                           ? 'bg-ceramic-cream border border-ceramic-terracotta text-ceramic-terracotta font-semibold'
                           : 'bg-ceramic-paper text-ceramic-charcoal border-ceramic-border hover:border-ceramic-terracotta'
@@ -1211,7 +1306,8 @@ try {
                       type="button"
                       onClick={() => setViewportMode('2d')}
                       className={`
-                        px-3 py-1 rounded-xl text-xs font-mono flex items-center gap-1.5 transition-all border
+                        px-3 py-1 rounded-xl text-xs font-mono flex items-center gap-1.5 transition-all duration-200 border active:scale-95
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                         ${viewportMode === '2d'
                           ? 'bg-ceramic-cream border border-ceramic-terracotta text-ceramic-terracotta font-semibold'
                           : 'bg-ceramic-paper text-ceramic-charcoal border-ceramic-border hover:border-ceramic-charcoal'
@@ -1255,34 +1351,41 @@ try {
                 onClick={handleDownloadPackage}
                 disabled={isExporting}
                 className={`
-                  w-full sm:w-auto px-3.5 py-1.5 rounded-xl text-xs font-mono flex items-center justify-center gap-1.5 transition-all border
+                  w-full sm:w-auto px-3.5 py-1.5 rounded-xl text-xs font-mono flex items-center justify-center gap-1.5 transition-all duration-200 border active:scale-95
+                  focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                   bg-ceramic-paper text-ceramic-charcoal border-ceramic-border hover:border-ceramic-charcoal disabled:opacity-50
                 `}
               >
+                {isExporting ? (
+                  <span className="h-3 w-3 rounded-full border-2 border-ceramic-charcoal border-t-transparent animate-spin" aria-hidden="true" />
+                ) : (
+                  <Icon name="download" size={14} />
+                )}
                 <span>{isExporting ? 'Đang Đóng Gói...' : 'Tải File 3D & 6 Ảnh'}</span>
               </button>
               <button
                 type="button"
                 onClick={handleProceed}
                 className={`
-                  w-full sm:w-auto px-3.5 py-1.5 rounded-xl text-xs font-mono flex items-center justify-center gap-1.5 transition-all border
+                  w-full sm:w-auto px-3.5 py-1.5 rounded-xl text-xs font-mono flex items-center justify-center gap-1.5 transition-all duration-200 border active:scale-95
+                  focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                   bg-ceramic-cream border-ceramic-terracotta text-ceramic-terracotta font-semibold hover:bg-ceramic-terracotta hover:text-ceramic-paper
                 `}
               >
-                <span>Chuyển vào Studio→</span>
+                <span>Chuyển vào Studio</span>
+                <Icon name="arrowRight" size={14} />
               </button>
               <button
                 type="button"
                 onClick={handleScheduleVisit}
                 title="Đặt lịch ngắm mẫu gốm trực tiếp tại xưởng — hệ thống sẽ chuyển đến trang đặt lịch"
                 className={`
-                  w-full sm:w-auto px-3.5 py-1.5 rounded-xl text-xs font-mono flex items-center justify-center gap-1.5 transition-all border active:scale-95
+                  w-full sm:w-auto px-3.5 py-1.5 rounded-xl text-xs font-mono flex items-center justify-center gap-1.5 transition-all duration-200 border active:scale-95
+                  focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                   bg-ceramic-paper border-ceramic-terracotta text-ceramic-terracotta hover:bg-ceramic-terracotta hover:text-ceramic-paper
                 `}
               >
-                <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 9h12m-6 6h.01M9 18a3 3 0 100-6 3 3 0 000 6zm6 0a3 3 0 100-6 3 3 0 000 6z" />
-                </svg>
+                <Icon name="calendar" size={14} className="flex-shrink-0" />
                 <span>Đặt lịch ngắm mẫu</span>
               </button>
             </div>
@@ -1295,7 +1398,7 @@ try {
 
 
               {viewportMode === '3d' ? (
-                <div className="w-full h-full min-h-[300px] relative">
+                <div key="view-3d" className="animate-fade-in w-full h-full min-h-[300px] relative">
                   <CeramicCanvas3D
                     glbUrl={conceptResult.glbFileUrl || null}
                     onModelLoaded={handleModelLoaded}
@@ -1312,12 +1415,13 @@ try {
                   />
                 </div>
               ) : (
-                <div className="w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center relative">
+                <div key="view-2d" className="w-64 h-64 sm:w-72 sm:h-72 flex items-center justify-center relative">
                   {currentViewObj?.previewImg ? (
                     <img
+                      key={currentViewObj.id || currentViewObj.name}
                       src={currentViewObj.previewImg}
                       alt={currentViewObj.name}
-                      className="max-w-full max-h-full object-contain filter drop-shadow-card transition-transform duration-300"
+                      className="animate-scale-in max-w-full max-h-full object-contain filter drop-shadow-card transition-transform duration-300"
                     />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center font-mono text-xs text-ceramic-slate">
@@ -1344,15 +1448,27 @@ try {
                   return (
                     <div
                       key={v.id}
+                      role="button"
+                      tabIndex={0}
+                      aria-pressed={isSel}
+                      aria-label={`Xem góc ${v.shortName || v.name}`}
                       onClick={() => {
                         setActiveView(v.id);
                         setViewportMode('2d');
                       }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          setActiveView(v.id);
+                          setViewportMode('2d');
+                        }
+                      }}
                       className={`
-                        border p-2 cursor-pointer transition-all rounded-xl text-center space-y-1.5
+                        group border p-2 cursor-pointer transition-all duration-200 rounded-xl text-center space-y-1.5 active:scale-[0.97]
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                         ${isSel
                           ? 'border-ceramic-terracotta ring-2 ring-ceramic-terracotta bg-ceramic-cream shadow-paper'
-                          : 'border-ceramic-border bg-ceramic-paper hover:border-ceramic-charcoal'
+                          : 'border-ceramic-border bg-ceramic-paper hover:-translate-y-0.5 hover:border-ceramic-charcoal'
                         }
                       `}
                     >
@@ -1361,7 +1477,7 @@ try {
                           <img
                             src={v.previewImg}
                             alt={v.name}
-                            className="w-full h-full object-contain"
+                            className="w-full h-full object-contain transition-transform duration-300 group-hover:scale-105"
                           />
                         ) : (
                           <span className="font-mono text-[9px] text-ceramic-slate">VIEW</span>
@@ -1383,6 +1499,17 @@ try {
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={!!confirmDialog}
+        title={confirmDialog?.title || ''}
+        description={confirmDialog?.description}
+        confirmLabel={confirmDialog?.confirmLabel || 'Xóa'}
+        cancelLabel="Hủy"
+        tone="danger"
+        onConfirm={() => confirmDialog?.onConfirm?.()}
+        onCancel={() => setConfirmDialog(null)}
+      />
     </div>
   );
 }

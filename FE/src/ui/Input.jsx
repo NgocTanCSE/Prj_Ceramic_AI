@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import React from 'react';
+import React, { useId } from 'react';
 import { cn } from '../lib/utils';
 
 export default function Input({
@@ -31,16 +31,23 @@ export default function Input({
   ...rest
 }) {
   const inputClasses = cn(
-    'w-full rounded-sm border bg-ceramic-cream px-4 py-3 text-ceramic-charcoal transition-colors duration-200 placeholder-ceramic-slate',
-    'focus:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta/40',
+    'w-full rounded-sm border bg-ceramic-cream px-4 py-3 text-ceramic-charcoal transition-all duration-200 placeholder-ceramic-slate',
+    'focus:outline-none focus:border-ceramic-terracotta focus-visible:ring-2 focus-visible:ring-ceramic-terracotta/40',
     'disabled:cursor-not-allowed disabled:bg-ceramic-cream/50',
     error ? 'border-state-error' : 'border-ceramic-border focus:border-ceramic-terracotta'
   );
 
+  const autoId = useId();
+  const inputId = rest.id || autoId;
+  const describedBy = error || helperText ? `${inputId}-hint` : undefined;
+
   return (
     <div className={cn('space-y-1', className)}>
       {label && (
-        <label className="flex items-center justify-between text-xs font-semibold text-ceramic-slate">
+        <label
+          htmlFor={inputId}
+          className="flex items-center justify-between text-xs font-semibold text-ceramic-slate"
+        >
           <span>
             {label}
             {required && <span className="ml-1 text-state-error">*</span>}
@@ -49,12 +56,15 @@ export default function Input({
       )}
       <div className="relative">
         <input
+          id={inputId}
           type={type}
           value={value}
           onChange={onChange}
           placeholder={placeholder}
           disabled={disabled}
           maxLength={maxLength}
+          aria-invalid={error ? 'true' : undefined}
+          aria-describedby={describedBy}
           className={inputClasses}
           {...rest}
         />
@@ -64,8 +74,8 @@ export default function Input({
           </span>
         )}
       </div>
-      {error && <p className="text-[10px] text-state-error">{error}</p>}
-      {!error && helperText && <p className="text-[10px] text-ceramic-slate">{helperText}</p>}
+      {error && <p id={`${inputId}-hint`} className="animate-slide-down text-[10px] text-state-error" role="alert">{error}</p>}
+      {!error && helperText && <p id={`${inputId}-hint`} className="text-[10px] text-ceramic-slate">{helperText}</p>}
     </div>
   );
 }

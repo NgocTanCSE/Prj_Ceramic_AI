@@ -17,6 +17,7 @@ import { useDesign } from '../contexts/DesignContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import PageShell, { PageHeader } from '../components/PageShell';
 import { useReveal, useParallax, useMagnetic } from '../motion';
+import Icon from '../ui/Icon';
 
 const PROCESS_STEPS = [
   {
@@ -32,7 +33,7 @@ const PROCESS_STEPS = [
     cta: 'Vào xưởng phối men 3D',
   },
   {
-    tab: 'checkout',
+    tab: 'schedule',
     title: 'Ủ lửa trong lò rồng 36 giờ',
     body: 'Lò bầu Tân Vạn xây dốc theo triền đất ven sông, đốt củi cao su liên tục suốt 36 giờ. Người thợ nhìn qua lỗ giòi quan sát ngọn lửa trắng để biết khi nào men trổ bông tự nhiên rồi mới ngưng củi ủ lò.',
     cta: 'Xem lịch hẹn & Đặt chế tác',
@@ -76,12 +77,15 @@ export default function HomeScreen() {
   const revealRef = useReveal({ stagger: 90 });
   const heroImageRef = useParallax(null, { strength: 34 });
   const ctaRef = useMagnetic({ max: 6, scale: 1.015 });
-  const { setModelType } = useDesign();
+  const { setModelType, activateStudioDesign } = useDesign();
   const { setActiveTab } = useNavigation();
 
   const handleSelectFeaturedModel = (modelType) => {
     if (setModelType) {
       setModelType(modelType);
+    }
+    if (activateStudioDesign) {
+      activateStudioDesign();
     }
     setActiveTab('studio-3d');
   };
@@ -109,16 +113,16 @@ export default function HomeScreen() {
                 ref={ctaRef}
                 type="button"
                 onClick={() => setActiveTab('ai-creator')}
-                className="sheen flex items-center gap-2 rounded-xl bg-ceramic-terracotta px-5 py-3 text-xs font-medium tracking-wide text-ceramic-paper shadow-paper transition-colors hover:bg-ceramic-terracotta/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-[0.98]"
+                className="sheen group flex items-center gap-2 rounded-xl bg-ceramic-terracotta px-5 py-3 text-xs font-medium tracking-wide text-ceramic-paper shadow-paper transition-all duration-200 hover:-translate-y-0.5 hover:bg-ceramic-terracotta/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-[0.98]"
               >
                 <span>Phác thảo bản vẽ dáng gốm</span>
-                <span aria-hidden="true">→</span>
+                <Icon name="arrowRight" size={14} className="transition-transform duration-200 group-hover:translate-x-0.5" />
               </button>
 
               <button
                 type="button"
                 onClick={() => handleSelectFeaturedModel('vase')}
-                className="rounded-xl border border-ceramic-border bg-ceramic-paper px-5 py-3 text-xs font-medium tracking-wide text-ceramic-charcoal shadow-paper transition-colors hover:border-ceramic-terracotta hover:bg-ceramic-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-[0.98]"
+                className="rounded-xl border border-ceramic-border bg-ceramic-paper px-5 py-3 text-xs font-medium tracking-wide text-ceramic-charcoal shadow-paper transition-all duration-200 hover:-translate-y-0.5 hover:border-ceramic-terracotta hover:bg-ceramic-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-[0.98]"
               >
                 <span>Thử men trên bàn xoay 3D</span>
               </button>
@@ -126,29 +130,30 @@ export default function HomeScreen() {
               <button
                 type="button"
                 onClick={() => setActiveTab('gallery')}
-                className="link-sweep px-3.5 py-3 text-xs font-medium text-ceramic-slate transition-colors hover:text-ceramic-charcoal"
+                className="link-sweep inline-flex items-center gap-1.5 px-3.5 py-3 text-xs font-medium text-ceramic-slate transition-colors hover:text-ceramic-charcoal focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 rounded"
               >
-                Xem thư viện phôi gốm →
+                <span>Xem thư viện phôi gốm</span>
+                <Icon name="arrowRight" size={14} />
               </button>
             </div>
 
             <div data-reveal-step="4" className="reveal grid grid-cols-1 gap-3 border-t border-ceramic-border/60 pt-4 text-xs sm:grid-cols-3">
-              <div className="rounded-lg border border-ceramic-border/50 bg-ceramic-cream/40 p-3">
+              <div className="rounded-lg border border-ceramic-border/50 bg-ceramic-cream/40 p-3 transition-colors duration-200 hover:border-ceramic-terracotta/50">
                 <div className="font-semibold text-ceramic-charcoal">Đất sét xám Tân Vạn</div>
                 <div className="mt-0.5 text-[11px] text-ceramic-slate">Dẻo dai, lọc 3 tầng bể, co ngót 9–11%</div>
               </div>
-              <div className="rounded-lg border border-ceramic-border/50 bg-ceramic-cream/40 p-3">
+              <div className="rounded-lg border border-ceramic-border/50 bg-ceramic-cream/40 p-3 transition-colors duration-200 hover:border-ceramic-terracotta/50">
                 <div className="font-semibold text-ceramic-charcoal">Rãnh khắc champlevé</div>
                 <div className="mt-0.5 text-[11px] text-ceramic-slate">Vạch khi đất ẩm se, ngăn các mảng men loang</div>
               </div>
-              <div className="rounded-lg border border-ceramic-border/50 bg-ceramic-cream/40 p-3">
+              <div className="rounded-lg border border-ceramic-border/50 bg-ceramic-cream/40 p-3 transition-colors duration-200 hover:border-ceramic-terracotta/50">
                 <div className="font-semibold text-ceramic-charcoal">Men Vert de Biên Hòa</div>
                 <div className="mt-0.5 text-[11px] text-ceramic-slate">Oxit đồng & tro rơm nếp, nung củi 1.220°C</div>
               </div>
             </div>
           </div>
 
-          <div className="lg:col-span-5">
+          <div className="reveal stagger-2 lg:col-span-5">
             <div className="relative">
               <span
                 aria-hidden="true"
@@ -186,10 +191,15 @@ export default function HomeScreen() {
                 className="hover-lift group flex h-full cursor-pointer flex-col justify-between rounded-2xl border border-ceramic-border bg-ceramic-paper p-6 shadow-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
                 role="button"
                 tabIndex={0}
-                onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveTab(step.tab)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setActiveTab(step.tab);
+                  }
+                }}
               >
                 <div className="space-y-4">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-ceramic-border bg-ceramic-cream font-editorial text-lg font-bold text-ceramic-terracotta transition-colors group-hover:bg-ceramic-terracotta group-hover:text-ceramic-paper">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-ceramic-border bg-ceramic-cream font-editorial text-lg font-bold text-ceramic-terracotta transition-all duration-300 group-hover:-translate-y-0.5 group-hover:bg-ceramic-terracotta group-hover:text-ceramic-paper">
                     {index + 1}
                   </div>
                   <div>
@@ -203,7 +213,7 @@ export default function HomeScreen() {
                 </div>
                 <div className="mt-6 flex items-center border-t border-ceramic-border/60 pt-6 text-xs font-medium text-ceramic-terracotta">
                   <span>{step.cta}</span>
-                  <span className="ml-1 transition-transform group-hover:translate-x-1">→</span>
+                  <Icon name="arrowRight" size={14} className="ml-1.5 transition-transform duration-200 group-hover:translate-x-1" />
                 </div>
               </div>
             </div>
@@ -221,9 +231,10 @@ export default function HomeScreen() {
             <button
               type="button"
               onClick={() => setActiveTab('gallery')}
-              className="link-sweep text-xs font-semibold text-ceramic-terracotta transition-colors hover:text-ceramic-terracotta/80"
+              className="link-sweep inline-flex items-center gap-1.5 text-xs font-semibold text-ceramic-terracotta transition-colors hover:text-ceramic-terracotta/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 rounded"
             >
-              Xem tất cả phôi mẫu trong kho →
+              <span>Xem tất cả phôi mẫu trong kho</span>
+              <Icon name="arrowRight" size={14} />
             </button>
           }
         />
@@ -265,7 +276,7 @@ export default function HomeScreen() {
                           ? setActiveTab(item.action.tab)
                           : handleSelectFeaturedModel(item.action.model)
                       }
-                      className="link-sweep font-medium text-ceramic-terracotta hover:text-ceramic-terracotta/80"
+                      className="link-sweep font-medium text-ceramic-terracotta hover:text-ceramic-terracotta/80 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 rounded"
                     >
                       {item.action.label}
                     </button>
@@ -344,10 +355,11 @@ export default function HomeScreen() {
 
                 <button
                   type="button"
-                  onClick={() => setActiveTab('checkout')}
-                  className="sheen w-full rounded-xl bg-ceramic-terracotta py-3.5 text-center text-xs font-medium tracking-wide text-ceramic-paper shadow-paper transition-colors hover:bg-ceramic-terracotta/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-[0.98]"
+                  onClick={() => setActiveTab('schedule')}
+                  className="sheen group inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-ceramic-terracotta py-3.5 text-center text-xs font-medium tracking-wide text-ceramic-paper shadow-paper transition-all duration-200 hover:-translate-y-0.5 hover:bg-ceramic-terracotta/90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-[0.98]"
                 >
-                  Đặt lịch hẹn trải nghiệm tại xưởng Tân Vạn →
+                  <span>Đặt lịch hẹn trải nghiệm tại xưởng Tân Vạn</span>
+                  <Icon name="arrowRight" size={14} className="transition-transform duration-200 group-hover:translate-x-0.5" />
                 </button>
               </div>
             </div>

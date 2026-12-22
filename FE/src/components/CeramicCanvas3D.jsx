@@ -26,6 +26,7 @@ import { renderFidelityScore } from '../utils/renderFidelity';
 import { createRadialShadowCanvas, createContactShadowCanvas } from '../utils/shadowCanvas';
 import { attachCeramicDecals } from '../utils/ceramicDecals';
 import { useDesign } from '../contexts/DesignContext';
+import Icon from '../ui/Icon';
 
 const STUDIO_BG = { r: 0xf4, g: 0xf1, b: 0xea };
 const DECAL_NUDGE = 0.006;
@@ -62,6 +63,13 @@ const TEXTURE_KEYS = [
 const TYPING_TAGS = new Set(['INPUT', 'TEXTAREA', 'SELECT']);
 
 const clamp = (value, lo, hi) => Math.min(hi, Math.max(lo, value));
+
+/** Chuẩn hoá góc về khoảng (-180, 180] để xoay vòng quanh thân liền mạch. */
+const wrapDeg = (deg) => {
+  let angle = ((Number(deg) || 0) + 180) % 360;
+  if (angle <= 0) angle += 360;
+  return angle - 180;
+};
 
 const isTypingTarget = (el) =>
   !!el && (TYPING_TAGS.has(el.tagName) || el.isContentEditable === true);
@@ -416,6 +424,7 @@ export function createStudioOrbitControls({
   camera,
   getGroup,
   getHitMesh,
+  getDecalMeshes,
   intersectRecursive = false,
   getMode,
   getActiveElement,
@@ -455,13 +464,11 @@ export function createStudioOrbitControls({
   // shrinks a tall vase and a wide plate alike, and box corners over-estimate
   // a rounded body by sqrt(2).
   let framePoints = null;
-  let autoFit = true; // false after manual wheel/pinch zoom
   let autoRotate = true;
   let altPressed = false;
   let dragging = false;
   let dragKind = null;
-  let dragYawed = false;
-  let pendingRefitOnSettle = false;
+  let decalDrag = null;
   let prevPointer = { x: 0, y: 0 };
   let velocity = { x: 0, y: 0 };
   let pinchSpan = 0;
@@ -471,6 +478,10 @@ export function createStudioOrbitControls({
   const ndc = new THREE.Vector2();
   let pendingDecal = null;
   let decalRaf = 0;
+  let hoverRaf = 0;
+  let lastHoverEvent = null;
+  let lastCursor = '';
+  let lastMode = '';
   let disposed = false;
   const targetWorld = new THREE.Vector3();
   const fitTargetWorld = new THREE.Vector3();
@@ -595,28 +606,21 @@ export function createStudioOrbitControls({
     return needed;
   };
 
-  const refitNow = (sweep = false) => {
-    if (!framePoints || !framePoints.length) return;
-    autoFit = true;
-    setDistance(computeFitDistance({ sweep }), true);
-  };
-
   const setAutoRotate = (value, notify = true) => {
     autoRotate = !!value;
     if (value) {
       velocity = { x: 0, y: 0 };
-      pendingRefitOnSettle = false;
     }
     if (notify && onAutoRotateChange) onAutoRotateChange(autoRotate);
   };
 
   const resolveDragKind = (event) => {
     const mode = getMode ? getMode() : 'orbit';
-    if (mode === 'drag-text') return 'text';
-    if (mode === 'drag-pattern') return 'pattern';
+    const hasText = !!(getHasText && getHasText());
+    const hasPattern = !!(getHasPattern && getHasPattern());
+    if (mode === 'drag-text') return hasText ? 'text' : null;
+    if (mode === 'drag-pattern') return hasPattern ? 'pattern' : null;
     if (event.altKey || altPressed) {
-      const hasText = !!(getHasText && getHasText());
-      const hasPattern = !!(getHasPattern && getHasPattern());
       if (hasText && hasPattern) {
         return (getActiveElement && getActiveElement()) === 'text' ? 'text' : 'pattern';
       }
@@ -639,49 +643,138 @@ export function createStudioOrbitControls({
     if (onDecalTransform) onDecalTransform(queued.kind, queued.next);
   };
 
-  const applyDecalFromPointer = (event, kind, snap) => {
-    const mesh = getHitMesh ? getHitMesh() : null;
-    const group = getGroup ? getGroup() : null;
-    if (!mesh) return;
+  const pointerNdc = (event) => {
     const rect = domElement.getBoundingClientRect();
-    if (!rect.width || !rect.height) return;
-
+    if (!rect || !rect.width || !rect.height) return null;
     ndc.set(
       ((event.clientX - rect.left) / rect.width) * 2 - 1,
       -((event.clientY - rect.top) / rect.height) * 2 + 1
     );
+    return rect;
+  };
+
+  /** Toạ độ (yPercent, rotationAngle) của điểm dưới con trỏ trên bề mặt thân gốm. */
+  const raycastBodySurface = (event) => {
+    const mesh = getHitMesh ? getHitMesh() : null;
+    const group = getGroup ? getGroup() : null;
+    if (!mesh || !mesh.geometry) return null;
+    if (!pointerNdc(event)) return null;
     if (group) group.updateMatrixWorld(true);
+    else mesh.updateMatrixWorld(true);
     raycaster.setFromCamera(ndc, camera);
     const hits = raycaster.intersectObject(mesh, intersectRecursive);
+    if (!hits.length) return null;
 
-    const current = (getTransform && getTransform(kind)) || {};
-    let next = null;
+    // Suy vị trí từ CHÍNH ĐIỂM CHẠM (toạ độ local của mesh + góc quanh trục
+    // trong không gian group), không dùng uv: phôi tham số và GLB từ ảnh có
+    // hướng trục v khác nhau (GLB bị ngược dọc) nên uv làm kéo bị đảo chiều.
+    const geometry = mesh.geometry;
+    if (!geometry.boundingBox) geometry.computeBoundingBox();
+    const box = geometry.boundingBox;
+    if (!box) return null;
 
-    if (hits.length > 0 && hits[0].uv) {
-      const uv = hits[0].uv;
-      const yPercent = clamp(Math.round((1 - uv.y) * 100), 0, 100);
-      let rotationAngle = Math.round((uv.x - 0.5) * 360);
-      if (rotationAngle > 180) rotationAngle -= 360;
-      if (rotationAngle < -180) rotationAngle += 360;
-      next = { ...current, yPercent, rotationAngle };
-    } else if (!snap) {
+    const worldPoint = hits[0].point;
+    const localPoint = mesh.worldToLocal(worldPoint.clone());
+    const spanY = Math.max(1e-6, box.max.y - box.min.y);
+    const yPercent = clamp((1 - (localPoint.y - box.min.y) / spanY) * 100, 0, 100);
+
+    const groupPoint = group ? group.worldToLocal(worldPoint.clone()) : worldPoint.clone();
+    const rotationAngle = wrapDeg((Math.atan2(groupPoint.x, groupPoint.z) * 180) / Math.PI);
+    return { yPercent, rotationAngle };
+  };
+
+  /** Kiểm tra con trỏ có đang chạm vào decal họa văn/chữ hay không. */
+  const raycastDecalMesh = (event, expectedKind) => {
+    const meshes = getDecalMeshes ? getDecalMeshes() : null;
+    if (!meshes || !meshes.length) return null;
+    const candidates = meshes.filter((m) => (
+      expectedKind === 'text' ? m.name === 'decal-text' : m.name !== 'decal-text'
+    ));
+    if (!candidates.length) return null;
+    const group = getGroup ? getGroup() : null;
+    if (!pointerNdc(event)) return null;
+    if (group) group.updateMatrixWorld(true);
+    raycaster.setFromCamera(ndc, camera);
+    const hits = raycaster.intersectObjects(candidates, false);
+    if (!hits.length) return null;
+    const name = hits[0].object && hits[0].object.name;
+    return name === 'decal-text' ? 'text' : 'pattern';
+  };
+
+  const queueDecalTransform = (kind, next) => {
+    pendingDecal = { kind, next };
+    if (!decalRaf) decalRaf = requestAnimationFrame(flushDecal);
+  };
+
+  /**
+   * Kéo tương đối theo bề mặt: cộng phần dịch chuyển của con trỏ vào vị trí
+   * hiện tại thay vì đặt tâm decal trùng toạ độ con trỏ. Bản cũ nhảy họa văn/
+   * chữ về ngay dưới con trỏ khi vừa nhấn chuột nên gần như không thể căn chỉnh.
+   */
+  const applyDecalDelta = (event, kind, hit) => {
+    if (!decalDrag) return;
+    const rect = domElement.getBoundingClientRect();
+    if (!rect.width || !rect.height) return;
+
+    let deltaAngle = 0;
+    let deltaY = 0;
+    if (hit && decalDrag.lastHit) {
+      deltaAngle = wrapDeg(hit.rotationAngle - decalDrag.lastHit.rotationAngle);
+      deltaY = hit.yPercent - decalDrag.lastHit.yPercent;
+    } else {
       const dx = event.clientX - prevPointer.x;
       const dy = event.clientY - prevPointer.y;
       if (!dx && !dy) return;
-      let rotationAngle = (current.rotationAngle ?? 0) + Math.round((dx / rect.width) * 360 * 1.1);
-      while (rotationAngle > 180) rotationAngle -= 360;
-      while (rotationAngle < -180) rotationAngle += 360;
-      const yPercent = clamp(
-        Math.round((current.yPercent ?? 68) + (dy / rect.height) * 100 * 0.9),
-        0,
-        100
-      );
-      next = { ...current, yPercent, rotationAngle };
+      deltaAngle = (dx / rect.width) * 360 * 1.1;
+      deltaY = (dy / rect.height) * 100 * 0.9;
     }
+    decalDrag.lastHit = hit || null;
 
-    if (!next) return;
-    pendingDecal = { kind, next };
-    if (!decalRaf) decalRaf = requestAnimationFrame(flushDecal);
+    decalDrag.rotationAngle = wrapDeg(decalDrag.rotationAngle + deltaAngle);
+    decalDrag.yPercent = clamp(decalDrag.yPercent + deltaY, 0, 100);
+
+    const current = (getTransform && getTransform(kind)) || {};
+    const next = {
+      ...current,
+      yPercent: Math.round(decalDrag.yPercent),
+      rotationAngle: Math.round(decalDrag.rotationAngle),
+    };
+    queueDecalTransform(kind, next);
+  };
+
+  const setCursor = (value) => {
+    if (value === lastCursor) return;
+    lastCursor = value;
+    domElement.style.cursor = value;
+  };
+
+  const refreshCursor = (event) => {
+    if (disposed) return;
+    if (dragging) {
+      setCursor('grabbing');
+      return;
+    }
+    const mode = getMode ? getMode() : 'orbit';
+    if (event && (mode === 'drag-pattern' || mode === 'drag-text')) {
+      const expected = mode === 'drag-text' ? 'text' : 'pattern';
+      const hitKind = raycastDecalMesh(event, expected);
+      setCursor(hitKind === expected ? 'move' : 'grab');
+      return;
+    }
+    if (altPressed || (event && event.altKey)) {
+      setCursor('move');
+      return;
+    }
+    setCursor('grab');
+  };
+
+  const scheduleCursorRefresh = (event) => {
+    lastHoverEvent = event;
+    if (hoverRaf) return;
+    hoverRaf = requestAnimationFrame(() => {
+      hoverRaf = 0;
+      refreshCursor(lastHoverEvent);
+    });
   };
 
   const firstTwoPointers = () => {
@@ -694,7 +787,6 @@ export function createStudioOrbitControls({
   const beginPinch = () => {
     const [a, b] = firstTwoPointers();
     if (!a || !b) return;
-    autoFit = false;
     pinchSpan = Math.hypot(a.x - b.x, a.y - b.y);
     pinchBaseDistance = distance;
   };
@@ -712,28 +804,60 @@ export function createStudioOrbitControls({
     try { domElement.setPointerCapture(event.pointerId); } catch (_) { /* not supported */ }
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
     prevPointer = { x: event.clientX, y: event.clientY };
+    lastHoverEvent = event;
 
     if (pointers.size === 2) {
       dragging = false;
       dragKind = null;
+      decalDrag = null;
       beginPinch();
       return;
     }
     if (pointers.size > 2) return;
 
-    dragKind = resolveDragKind(event);
+    const mode = getMode ? getMode() : 'orbit';
+    const explicitMode = mode === 'drag-pattern' || mode === 'drag-text';
+    const candidateKind = event.shiftKey ? null : resolveDragKind(event);
+    const surfaceHit = candidateKind ? raycastBodySurface(event) : null;
+
+    // Ở chế độ kéo: bắt đúng vào decal mới kéo, còn lại vẫn xoay gốm như bình
+    // thường. Nhờ vậy không phải bật/tắt chế độ mỗi lần muốn xoay sang mặt khác.
+    // Với Alt + kéo (chế độ xoay): vẫn kéo được từ bất kỳ đâu trên thân gốm.
+    let startKind = null;
+    if (candidateKind) {
+      if (explicitMode) {
+        if (raycastDecalMesh(event, candidateKind) === candidateKind) startKind = candidateKind;
+      } else if (surfaceHit) {
+        startKind = candidateKind;
+      }
+    }
+
     dragging = true;
-    dragYawed = false;
-    pendingRefitOnSettle = false;
     velocity = { x: 0, y: 0 };
     setAutoRotate(false);
-    if (dragKind) {
+    setCursor('grabbing');
+
+    if (startKind) {
       event.preventDefault();
-      applyDecalFromPointer(event, dragKind, true);
+      dragKind = startKind;
+      const current = (getTransform && getTransform(startKind)) || {};
+      const defaults = startKind === 'text'
+        ? { yPercent: 82, rotationAngle: 0 }
+        : { yPercent: 68, rotationAngle: 0 };
+      decalDrag = {
+        yPercent: Number.isFinite(current.yPercent) ? current.yPercent : defaults.yPercent,
+        rotationAngle: Number.isFinite(current.rotationAngle) ? current.rotationAngle : defaults.rotationAngle,
+        lastHit: surfaceHit,
+      };
+    } else {
+      dragKind = null;
+      decalDrag = null;
     }
   };
 
   const onPointerMove = (event) => {
+    lastHoverEvent = event;
+    if (!dragging) scheduleCursorRefresh(event);
     if (!pointers.has(event.pointerId)) return;
     pointers.set(event.pointerId, { x: event.clientX, y: event.clientY });
 
@@ -744,7 +868,8 @@ export function createStudioOrbitControls({
     if (!dragging) return;
 
     if (dragKind) {
-      applyDecalFromPointer(event, dragKind, false);
+      const hit = raycastBodySurface(event);
+      applyDecalDelta(event, dragKind, hit);
       prevPointer = { x: event.clientX, y: event.clientY };
       return;
     }
@@ -758,8 +883,9 @@ export function createStudioOrbitControls({
     const yawChanged = dx !== 0;
     const elevationChanged = dy !== 0;
     if (yawChanged) {
+      // Manual rotation only changes orientation. Zoom distance stays exactly
+      // where the user left it (wheel/pinch); it must not auto-refit on orbit.
       group.rotation.y += dx * rotationSpeed;
-      dragYawed = true;
     }
     // Kéo dọc = orbit camera (đổi elevation), KHÔNG nghiêng object: bình luôn
     // đứng, đồng nhất với các nút Chính diện/Xem miệng/Xem đáy. dy dương
@@ -776,14 +902,9 @@ export function createStudioOrbitControls({
     if (pointers.size === 0) {
       dragging = false;
       dragKind = null;
+      decalDrag = null;
       pinchSpan = 0;
-      // Refit ONCE when a manual yaw rotation (and its inertia) has stopped.
-      // Never during the motion itself, and never during auto-rotate.
-      if (dragYawed && !autoRotate) {
-        if (velocity.y === 0 && velocity.x === 0) refitNow(false);
-        else pendingRefitOnSettle = true;
-      }
-      dragYawed = false;
+      refreshCursor(lastHoverEvent);
       return;
     }
     if (pointers.size === 1) {
@@ -792,12 +913,14 @@ export function createStudioOrbitControls({
       pinchSpan = 0;
       dragging = false;
       dragKind = null;
+      decalDrag = null;
+      refreshCursor(lastHoverEvent);
     }
   };
 
   const onWheel = (event) => {
     event.preventDefault();
-    autoFit = false;
+    // Manual zoom only: wheel/pinch change distance, nothing re-fits behind it.
     setDistance(distance * Math.exp(event.deltaY * 0.0012));
   };
 
@@ -805,13 +928,24 @@ export function createStudioOrbitControls({
     if (onSnapshot) onSnapshot();
   };
 
+  const onPointerLeave = () => {
+    lastHoverEvent = null;
+    if (!dragging) setCursor('grab');
+  };
+
   const onKeyDown = (event) => {
     if (event.key === 'Alt') {
       altPressed = true;
+      refreshCursor(lastHoverEvent);
       if (onAltChange) onAltChange(true);
       return;
     }
-    if (isTypingTarget(event.target) || event.metaKey || event.ctrlKey) return;
+    // Never steal Space/Enter/R from focused controls (sidebar buttons, inputs,
+    // selects). Only the bare 3D canvas/background should handle shortcuts.
+    const interactive = !!event.target?.closest?.(
+      'button, a, select, textarea, input, [role="button"], [contenteditable="true"]'
+    );
+    if (interactive || isTypingTarget(event.target) || event.metaKey || event.ctrlKey || event.defaultPrevented) return;
     if (event.code === 'Space') {
       event.preventDefault();
       api.toggleAutoRotate();
@@ -825,6 +959,7 @@ export function createStudioOrbitControls({
   const onKeyUp = (event) => {
     if (event.key === 'Alt') {
       altPressed = false;
+      refreshCursor(lastHoverEvent);
       if (onAltChange) onAltChange(false);
     }
   };
@@ -833,8 +968,10 @@ export function createStudioOrbitControls({
     altPressed = false;
     dragging = false;
     dragKind = null;
+    decalDrag = null;
     pointers.clear();
     pinchSpan = 0;
+    setCursor('grab');
     if (onAltChange) onAltChange(false);
   };
 
@@ -843,6 +980,11 @@ export function createStudioOrbitControls({
       if (disposed) return;
       const group = getGroup ? getGroup() : null;
       if (!group) return;
+      const mode = getMode ? getMode() : 'orbit';
+      if (mode !== lastMode) {
+        lastMode = mode;
+        refreshCursor(lastHoverEvent);
+      }
       const step = clamp(Number.isFinite(dt) ? dt : 0.016, 0.0005, 0.05);
       const frames = step * 60;
 
@@ -862,22 +1004,17 @@ export function createStudioOrbitControls({
         velocity.x *= decay;
         if (Math.abs(velocity.y) < 0.0002) velocity.y = 0;
         if (Math.abs(velocity.x) < 0.0002) velocity.x = 0;
-        if (pendingRefitOnSettle && velocity.y === 0 && velocity.x === 0) {
-          pendingRefitOnSettle = false;
-          refitNow(false);
-        }
       }
     },
+    /** Explicit user action ("Vừa khung"): fit the current model once. */
     fit() {
-      autoFit = true;
       setDistance(computeFitDistance({ sweep: autoRotate }), true);
     },
-    /** Orbit the camera to a given elevation (radians) and re-frame. */
+    /** Orbit the camera to a given elevation without changing zoom. */
     setElevation(next) {
       if (!Number.isFinite(next)) return;
       elevation = clamp(next, minPolar, maxPolar);
-      autoFit = true;
-      setDistance(computeFitDistance({ sweep: autoRotate }), true);
+      applyCameraDistance();
     },
     getElevation: () => elevation,
     reset() {
@@ -887,25 +1024,14 @@ export function createStudioOrbitControls({
       dragKind = null;
       velocity = { x: 0, y: 0 };
       elevation = defaultElevation;
-      autoFit = true;
-      pendingRefitOnSettle = false;
-      // Re-frame instead of a fixed distance, so resetting a plate does not
-      // leave it as small as a reset flag on a fixed mug-sized camera.
-      // While auto-rotating, frame once for every yaw; when paused, frame the
-      // current orientation tightly.
-      setDistance(computeFitDistance({ sweep: autoRotate }), true);
+      // Reset the view angle only; zoom distance remains manual.
+      applyCameraDistance();
     },
     setAutoRotate,
     getAutoRotate: () => autoRotate,
     toggleAutoRotate() {
-      const next = !autoRotate;
-      setAutoRotate(next);
-      pendingRefitOnSettle = false;
-      // Enabling auto-rotate: fit once for the full turn, then leave the
-      // camera untouched while the object spins.
-      if (next && autoFit && framePoints && framePoints.length) {
-        setDistance(computeFitDistance({ sweep: true }), true);
-      }
+      // Spin state only; do not touch camera distance.
+      setAutoRotate(!autoRotate);
     },
     /**
      * Update the framing. `value` is the bounding-sphere radius (orbit limits
@@ -933,8 +1059,6 @@ export function createStudioOrbitControls({
       // Callers pass `fit` when the body changed. Resizing the same body must
       // NOT re-fit, otherwise the size slider would look like it does nothing.
       if (fit) {
-        autoFit = true;
-        pendingRefitOnSettle = false;
         setDistance(computeFitDistance({ sweep: autoRotate }), true);
       } else {
         applyCameraDistance();
@@ -1005,8 +1129,8 @@ export function createStudioOrbitControls({
       if (!Number.isFinite(deg)) return;
       defaultElevation = clamp((deg * Math.PI) / 180, minPolar, maxPolar);
       elevation = defaultElevation;
-      autoFit = true;
-      pendingRefitOnSettle = false;
+      // Called while loading a new model/photo (before the user interacts):
+      // frame that new model once at its measured elevation.
       setDistance(computeFitDistance({ sweep: autoRotate }), true);
     },
     stopInertia() {
@@ -1016,10 +1140,13 @@ export function createStudioOrbitControls({
     dispose() {
       disposed = true;
       cancelAnimationFrame(decalRaf);
+      cancelAnimationFrame(hoverRaf);
       decalRaf = 0;
+      hoverRaf = 0;
       pendingDecal = null;
       domElement.removeEventListener('pointerdown', onPointerDown);
       domElement.removeEventListener('pointermove', onPointerMove);
+      domElement.removeEventListener('pointerleave', onPointerLeave);
       domElement.removeEventListener('pointerup', endPointer);
       domElement.removeEventListener('pointercancel', endPointer);
       domElement.removeEventListener('wheel', onWheel);
@@ -1032,6 +1159,7 @@ export function createStudioOrbitControls({
 
   domElement.addEventListener('pointerdown', onPointerDown);
   domElement.addEventListener('pointermove', onPointerMove);
+  domElement.addEventListener('pointerleave', onPointerLeave);
   domElement.addEventListener('pointerup', endPointer);
   domElement.addEventListener('pointercancel', endPointer);
   domElement.addEventListener('wheel', onWheel, { passive: false });
@@ -1039,6 +1167,7 @@ export function createStudioOrbitControls({
   window.addEventListener('keydown', onKeyDown);
   window.addEventListener('keyup', onKeyUp);
   window.addEventListener('blur', onWindowBlur);
+  setCursor('grab');
 
   applyCameraDistance();
 
@@ -1629,6 +1758,7 @@ export default function CeramicCanvas3D({
       camera,
       getGroup: () => rotationGroupRef.current,
       getHitMesh: () => ceramicMeshRef.current,
+      getDecalMeshes: () => decalMeshesRef.current,
       intersectRecursive: false,
       getMode: () => interactionModeRef.current,
       getActiveElement: () => activeElementRef.current,
@@ -2098,37 +2228,41 @@ export default function CeramicCanvas3D({
     <div ref={mountRef} className="relative w-full h-full">
       {showControls && (
         <div className="absolute bottom-3 right-3 z-10 flex flex-col items-end gap-1.5">
-          <div className="flex items-center gap-1.5 bg-ceramic-paper/92 backdrop-blur-md px-2.5 py-1 rounded-xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal">
+          <div className="flex items-center gap-1.5 bg-ceramic-paper/95 backdrop-blur-md px-2.5 py-1 rounded-xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal">
             <span className="px-1.5 text-[10px] font-bold tabular-nums text-ceramic-slate" title="Mức phóng hiện tại">
               {zoomLevel}%
             </span>
             <button
               type="button"
               onClick={fitCamera}
-              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition"
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta inline-flex items-center gap-1.5"
             >
-              ⤢ Vừa khung
+              <Icon name="frame" size={13} />
+              <span>Vừa khung</span>
             </button>
             <button
               type="button"
               onClick={toggleAutoRotate}
-              className="px-2.5 py-1 rounded-lg border border-ceramic-border text-ceramic-terracotta font-semibold hover:bg-ceramic-cream transition"
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border text-ceramic-terracotta font-semibold hover:bg-ceramic-cream transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta inline-flex items-center gap-1.5"
             >
-              {isRotating ? '⏸ Dừng' : '▶ Quay'}
+              <Icon name={isRotating ? 'pause' : 'play'} size={13} />
+              <span>{isRotating ? 'Dừng' : 'Quay'}</span>
             </button>
             <button
               type="button"
               onClick={captureSnapshot}
-              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition"
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta inline-flex items-center gap-1.5"
             >
-              ◉ Chụp ảnh
+              <Icon name="camera" size={13} />
+              <span>Chụp ảnh</span>
             </button>
             <button
               type="button"
               onClick={resetCamera}
-              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition"
+              className="px-2.5 py-1 rounded-lg border border-ceramic-border hover:bg-ceramic-cream transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta inline-flex items-center gap-1.5"
             >
-              ⟲ Đặt lại
+              <Icon name="rotateCcw" size={13} />
+              <span>Đặt lại</span>
             </button>
           </div>
           <div className="text-[10px] font-mono text-ceramic-slate/80 bg-ceramic-paper/80 backdrop-blur-md px-2 py-0.5 rounded-lg border border-ceramic-border/60">
@@ -2137,10 +2271,20 @@ export default function CeramicCanvas3D({
         </div>
       )}
       {showInteractionPill && (isAltPressed || effectiveInteractionMode === 'drag-pattern' || effectiveInteractionMode === 'drag-text') && (
-        <div className="absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-ceramic-charcoal/90 text-ceramic-paper text-xs font-mono border border-ceramic-paper/10">
-          <span className="w-2 h-2 rounded-full bg-bg-state-success animate-pulse" />
-          <span className="font-semibold">
-            {effectiveInteractionMode === 'drag-text' ? '✍️ Di chuyển Chữ khắc' : '🎨 Di chuyển Hoa văn'}
+        <div className="animate-fade-in absolute top-4 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2 px-3.5 py-1.5 rounded-xl bg-ceramic-charcoal/90 text-ceramic-paper text-xs font-mono border border-ceramic-paper/10">
+          <span className="w-2 h-2 rounded-full bg-state-success animate-pulse" />
+          <span className="font-semibold inline-flex items-center gap-1.5">
+            {effectiveInteractionMode === 'drag-text' ? (
+              <>
+                <Icon name="pen" size={13} />
+                <span>Di chuyển Chữ khắc</span>
+              </>
+            ) : (
+              <>
+                <Icon name="pattern" size={13} />
+                <span>Di chuyển Hoa văn</span>
+              </>
+            )}
           </span>
         </div>
       )}

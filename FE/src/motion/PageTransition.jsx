@@ -24,12 +24,14 @@ export default function PageTransition({
   transitionKey,
   id,
   className = '',
+  variant = 'rise',
   as: Tag = 'div',
 }) {
   const key = transitionKey ?? id ?? 'default';
+  const enterClass = variant === 'fade' ? 'page-fade-enter' : 'page-enter';
 
   return (
-    <Tag key={key} className={cn('page-enter', className)}>
+    <Tag key={key} className={cn(enterClass, className)}>
       {children}
     </Tag>
   );

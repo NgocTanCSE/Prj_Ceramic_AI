@@ -220,6 +220,50 @@ test.describe('Xưởng tạo hình 3D (Studio render & tương tác)', () => {
     await expect(page.getByText('Di Chuyển Chữ Khắc (Chuột)').first()).toBeVisible();
   });
 
+  test('Căn chỉnh họa văn & chữ khắc: thanh trượt, nút mũi tên, chế độ kéo', async ({ page }) => {
+    await enterStudioWithProduct(page);
+
+    // Chọn họa tiết có sẵn → bảng căn chỉnh họa văn xuất hiện.
+    const motif = page.locator('button').filter({ hasText: /Hoa Sen Khắc Chìm/ }).first();
+    await motif.scrollIntoViewIfNeeded();
+    await motif.evaluate((el) => el.click());
+
+    const patternY = page.getByLabel('Vị trí dọc của họa văn');
+    await patternY.scrollIntoViewIfNeeded();
+    await expect(patternY).toHaveValue('68');
+    // Nút mũi tên lên dịch họa văn lên 2% (68 → 66).
+    await page.getByRole('button', { name: 'Dịch lên' }).evaluate((el) => el.click());
+    await expect(patternY).toHaveValue('66');
+
+    // Bật chế độ kéo trực tiếp trên 3D → banner + nút đổi nhãn trạng thái.
+    const dragPattern = page.getByRole('button', { name: /Kéo hoa văn trên 3D/ });
+    await dragPattern.scrollIntoViewIfNeeded();
+    await dragPattern.evaluate((el) => el.click());
+    await expect(page.getByText('Di chuyển Hoa văn').first()).toBeVisible();
+    await expect(page.getByRole('button', { name: /Dừng kéo hoa văn/ })).toBeVisible();
+
+    // Nhập chữ → "Đáy Chân Mộc" phải thực sự đổi vị trí dọc (trước đây là no-op).
+    const textInput = page.getByLabel('Chữ khắc');
+    await textInput.scrollIntoViewIfNeeded();
+    await textInput.evaluate((el) => {
+      const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+      setter.call(el, 'An Nhiên');
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const textY = page.getByLabel('Vị trí dọc của dòng chữ');
+    await textY.scrollIntoViewIfNeeded();
+    await expect(textY).toHaveValue('82');
+    await page.getByRole('button', { name: 'Đáy Chân Mộc' }).evaluate((el) => el.click());
+    await expect(textY).toHaveValue('92');
+    await page.getByRole('button', { name: 'Thân Trước' }).evaluate((el) => el.click());
+    await expect(textY).toHaveValue('82');
+
+    const dragText = page.getByRole('button', { name: /Kéo chữ trên 3D/ });
+    await dragText.scrollIntoViewIfNeeded();
+    await dragText.evaluate((el) => el.click());
+    await expect(page.getByRole('button', { name: /Dừng kéo chữ/ })).toBeVisible();
+  });
+
   test('Các nút góc nhìn (Chính diện / Xem miệng / Xem đáy) hoạt động', async ({ page }) => {
     await enterStudioWithProduct(page);
 

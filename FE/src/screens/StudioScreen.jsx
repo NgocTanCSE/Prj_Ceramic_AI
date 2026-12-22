@@ -15,11 +15,13 @@
 import React, { useState, useRef, useCallback } from 'react';
 import RightSidebar from '../components/RightSidebar';
 import CeramicCanvas3D from '../components/CeramicCanvas3D';
-import { useDesign } from '../contexts/DesignContext';
-import { useToast } from '../contexts/ToastContext';
-import { useNavigation } from '../contexts/NavigationContext';
-import { useScrollReveal } from '../hooks/useScrollReveal';
+import ConfirmDialog from '../components/ConfirmDialog';
 import Button from '../ui/Button';
+import Icon from '../ui/Icon';
+import { useDesign } from '../contexts/DesignContext';
+import { useNavigation } from '../contexts/NavigationContext';
+import { useToast } from '../contexts/ToastContext';
+import { useScrollReveal } from '../hooks/useScrollReveal';
 
 /**
  * StudioScreen — Xưởng tạo hình 3D.
@@ -33,12 +35,21 @@ import Button from '../ui/Button';
  * Giờ chỉ còn MỘT đường dựng hình. Camera và thao tác đi qua `apiRef` (S3).
  */
 export default function StudioScreen() {
-  const [showRightSidebar, setShowRightSidebar] = useState(true);
+  // Desktop: the tool panel is open beside the canvas. Mobile: it is an
+  // overlay drawer, so start closed to keep the 3D stage usable.
+  const [showRightSidebar, setShowRightSidebar] = useState(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return true;
+    return window.matchMedia('(min-width: 768px)').matches;
+  });
   const [isRotating, setIsRotating] = useState(true);
+  const [isAltPressed, setIsAltPressed] = useState(false);
   const [zoomLevel, setZoomLevel] = useState(100);
   const [modelScale, setModelScale] = useState(1);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   const {
+    hasActiveDesign,
+    clearStudioDesign,
     modelType,
     glazeColor,
     glazeRoughness,
@@ -55,22 +66,24 @@ export default function StudioScreen() {
     customLathePoints,
     customGlbUrl,
     photoViewElevationDeg,
-    selectedProduct,
     isAiDeconstructing,
     aiAnalysisResult,
     glazeOverride,
   } = useDesign();
-  const { showToast } = useToast();
   const { setActiveTab } = useNavigation();
+  const { showToast } = useToast();
 
-  const hasSelectedProduct = !!selectedProduct;
-  const hasAnyDesign = hasSelectedProduct || !!customLathePoints || !!customGlbUrl || !!patternImage;
   const containerRef = useRef(null);
   const canvasApiRef = useRef(null);
   useScrollReveal(containerRef);
 
   const isDragMode = interactionMode === 'drag-pattern' || interactionMode === 'drag-text';
-  const isAltPressed = false;
+
+  const handleConfirmClearDesign = () => {
+    setShowClearConfirm(false);
+    clearStudioDesign();
+    showToast('Đã xóa thiết kế hiện tại.');
+  };
 
   /** S3: ảnh chụp cho giỏ hàng / trang đặt lịch — đi qua API của canvas. */
   const getSnapshot = useCallback(() => {
@@ -96,74 +109,80 @@ export default function StudioScreen() {
 
   return (
     <div ref={containerRef} className="relative w-full h-[100dvh] md:h-full flex-1 flex overflow-hidden bg-ceramic-cream select-none">
-      <div className="absolute bottom-5 left-5 pointer-events-none hidden sm:flex flex-col gap-1.5 z-10">
-        <div className="bg-ceramic-paper/80 backdrop-blur-md px-3 py-2 rounded-full border border-ceramic-border text-[11px] font-mono text-ceramic-warmGray shadow-paper flex items-center gap-2">
-          <span className="w-2 h-2 rounded-full bg-state-success animate-pulse" />
-          <span>Kéo xoay 360° • Cuộn phóng to ({zoomLevel}%)</span>
+      {hasActiveDesign && (
+        <div className="absolute bottom-5 left-5 pointer-events-none hidden sm:flex flex-col gap-1.5 z-10">
+          <div className="bg-ceramic-paper/80 backdrop-blur-md px-3 py-2 rounded-full border border-ceramic-border text-[11px] font-mono text-ceramic-warmGray shadow-paper flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-state-success animate-pulse" />
+            <span>Kéo để xoay 360° • Cuộn phóng to ({zoomLevel}%)</span>
+          </div>
+          <div className="bg-ceramic-paper/70 backdrop-blur-md px-3 py-1.5 rounded-full border border-ceramic-border/60 text-[10px] font-mono text-ceramic-slate shadow-paper hidden lg:flex items-center gap-2.5">
+            <span><kbd className="px-1 py-0.5 bg-ceramic-paper border border-ceramic-border rounded text-[9px] font-bold">Alt</kbd> + kéo: dời họa văn/chữ</span>
+            <span className="w-px h-3 bg-ceramic-border" />
+            <span><kbd className="px-1 py-0.5 bg-ceramic-paper border border-ceramic-border rounded text-[9px] font-bold">R</kbd> đặt lại</span>
+            <span className="w-px h-3 bg-ceramic-border" />
+            <span><kbd className="px-1 py-0.5 bg-ceramic-paper border border-ceramic-border rounded text-[9px] font-bold">Space</kbd> xoay</span>
+          </div>
         </div>
-        <div className="bg-ceramic-paper/70 backdrop-blur-md px-3 py-1.5 rounded-full border border-ceramic-border/60 text-[10px] font-mono text-ceramic-slate shadow-paper hidden lg:flex items-center gap-2.5">
-          <span><kbd className="px-1 py-0.5 bg-ceramic-paper border border-ceramic-border rounded text-[9px] font-bold">Alt</kbd> + kéo: di chuyển họa tiết</span>
-          <span className="w-px h-3 bg-ceramic-border" />
-          <span><kbd className="px-1 py-0.5 bg-ceramic-paper border border-ceramic-border rounded text-[9px] font-bold">R</kbd> đặt lại</span>
-          <span className="w-px h-3 bg-ceramic-border" />
-          <span><kbd className="px-1 py-0.5 bg-ceramic-paper border border-ceramic-border rounded text-[9px] font-bold">Space</kbd> xoay</span>
-        </div>
-      </div>
+      )}
 
       <div className="relative flex-1 h-full min-w-0 flex flex-col">
-        {showRightSidebar && (
+        {hasActiveDesign && showRightSidebar && (
           <button
             type="button"
             onClick={() => setShowRightSidebar(false)}
             className="
               absolute top-5 right-6 z-20
               bg-ceramic-paper/95 backdrop-blur-md hover:bg-ceramic-terracotta hover:text-ceramic-paper text-ceramic-charcoal
-              p-2.5 border border-ceramic-border hover:border-ceramic-terracotta transition-all rounded-xl shadow-paper cursor-pointer
-              flex items-center justify-center group focus-visible:ring-2 focus-visible:ring-ceramic-terracotta
+              p-2.5 border border-ceramic-border hover:border-ceramic-terracotta transition-all duration-200 rounded-xl shadow-paper cursor-pointer active:scale-90
+              flex items-center justify-center group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
             "
             title="Ẩn bảng tạo tác"
             aria-label="Ẩn bảng tạo tác"
           >
-            <svg className="w-4 h-4 transition-transform group-hover:translate-x-0.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-              <polyline points="9 18 15 12 9 6" />
-            </svg>
+            <Icon
+              name="panelRightClose"
+              size={16}
+              className="transition-transform group-hover:translate-x-0.5"
+            />
           </button>
         )}
 
-        {!showRightSidebar && (
+        {hasActiveDesign && !showRightSidebar && (
           <button
             type="button"
             onClick={() => setShowRightSidebar(true)}
             className="
-              absolute top-5 right-6 z-30
+              absolute top-5 right-5 md:right-6 z-30
               px-3.5 py-2.5 bg-ceramic-paper/95 backdrop-blur-md border border-ceramic-border rounded-xl shadow-card
               text-ceramic-charcoal hover:bg-ceramic-cream hover:border-ceramic-terracotta flex items-center gap-2 text-xs font-medium
-              transition-all group cursor-pointer focus-visible:ring-2 focus-visible:ring-ceramic-terracotta animate-in fade-in duration-200
+              transition-all duration-200 group cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 animate-fade-in
             "
             title="Mở bảng điều khiển tạo tác"
             aria-label="Mở bảng điều khiển tạo tác"
           >
-            <svg className="w-4 h-4 text-ceramic-slate group-hover:text-ceramic-terracotta transition-colors" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-              <rect width="18" height="18" x="3" y="3" rx="2" />
-              <path d="M15 3v18" />
-              <path d="m11 9-3 3 3 3" />
-            </svg>
+            <Icon
+              name="panelRightOpen"
+              size={16}
+              className="text-ceramic-slate group-hover:text-ceramic-terracotta transition-colors"
+            />
             <span className="font-mono text-[11px] uppercase tracking-wider font-semibold">Bảng tạo tác</span>
           </button>
         )}
 
         <div className="w-full flex-1 min-h-0 relative">
+          {hasActiveDesign ? (
+            <>
           {isAiDeconstructing && (
-            <div className="absolute top-5 left-5 z-20 flex items-center gap-2.5 bg-ceramic-paper/95 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-ceramic-terracotta/40 shadow-card text-xs font-mono text-ceramic-charcoal animate-in fade-in">
+            <div className="absolute top-5 left-5 z-20 flex items-center gap-2.5 bg-ceramic-paper/95 backdrop-blur-md px-3.5 py-2 rounded-2xl border border-ceramic-terracotta/40 shadow-card text-xs font-mono text-ceramic-charcoal animate-fade-in">
               <span className="w-2.5 h-2.5 rounded-full bg-ceramic-terracotta animate-ping flex-shrink-0" />
-              <span className="font-semibold text-ceramic-terracotta">✦ AI Nghệ Nhân:</span>
+              <span className="font-semibold text-ceramic-terracotta">AI Nghệ Nhân:</span>
               <span className="text-ceramic-slate">Đang bóc tách phôi 3D & hoa văn từ ảnh thật...</span>
             </div>
           )}
           {!isAiDeconstructing && (customLathePoints || patternImage) && (
-            <div className="absolute top-5 left-5 z-20 hidden md:flex items-center gap-2.5 bg-ceramic-paper/90 backdrop-blur-md px-3 py-1.5 rounded-2xl border border-ceramic-border shadow-paper text-xs font-mono text-ceramic-charcoal animate-in fade-in">
+            <div className="absolute top-5 left-5 z-20 hidden md:flex items-center gap-2.5 bg-ceramic-paper/90 backdrop-blur-md px-3 py-1.5 rounded-2xl border border-ceramic-border shadow-paper text-xs font-mono text-ceramic-charcoal animate-fade-in">
               <span className="w-2 h-2 rounded-full bg-state-success flex-shrink-0" />
-              <span className="font-semibold text-ceramic-charcoal">✦ AI Phôi Thực Tế:</span>
+              <span className="font-semibold text-ceramic-charcoal">AI Phôi Thực Tế:</span>
               <span className="text-ceramic-slate text-[11px]">
                 {customLathePoints ? 'Biên dạng tiện độc bản' : 'Dáng gốm chuẩn'} • {patternImage ? 'Hoa văn bóc tách độc bản' : 'Men độc bản'}
                 {aiAnalysisResult?.family ? ` • ${aiAnalysisResult.family}` : ''}
@@ -172,29 +191,52 @@ export default function StudioScreen() {
           )}
 
           {(isAltPressed || isDragMode) && (
-            <div className="absolute top-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 bg-ceramic-charcoal/92 text-ceramic-paper px-4 py-2 rounded-2xl shadow-card backdrop-blur-md text-xs font-mono border border-ceramic-paper/10 animate-in fade-in duration-200">
+            <div className="absolute top-5 left-1/2 -translate-x-1/2 z-20 flex items-center gap-2.5 bg-ceramic-charcoal/95 text-ceramic-paper px-4 py-2 rounded-2xl shadow-card backdrop-blur-md text-xs font-mono border border-ceramic-paper/10 animate-fade-in max-w-[calc(100%-1rem)] whitespace-nowrap">
               <span className="w-2.5 h-2.5 rounded-full bg-state-success animate-pulse flex-shrink-0" />
-              <span className="font-semibold text-ceramic-paper">
-                {activeElement === 'text' || interactionMode === 'drag-text' ? '✍️ Di chuyển Chữ khắc' : '🎨 Di chuyển Hoa văn'}
+              <span className="font-semibold text-ceramic-paper flex items-center gap-1.5 flex-shrink-0">
+                {activeElement === 'text' || interactionMode === 'drag-text' ? (
+                  <>
+                    <Icon name="pen" size={14} />
+                    <span>Di chuyển Chữ khắc</span>
+                  </>
+                ) : (
+                  <>
+                    <Icon name="pattern" size={14} />
+                    <span>Di chuyển Hoa văn</span>
+                  </>
+                )}
               </span>
-              <span className="hidden sm:inline text-[11px] text-ceramic-paper/80 border-l border-ceramic-paper/20 pl-2.5">
-                Kéo chuột trên gốm để đặt vị trí (đáy mộc, lòng trong, miệng, thân)
+              <span className="hidden xl:inline text-[11px] text-ceramic-paper/80 border-l border-ceramic-paper/20 pl-2.5">
+                Kéo phần tử để dời • vùng khác để xoay
               </span>
               {pattern !== 'none' && customText?.trim() && (
                 <button
                   type="button"
                   onClick={() => {
-                    const next = (activeElement === 'pattern' && interactionMode !== 'drag-text') ? 'text' : 'pattern';
+                    const useText = activeElement === 'text' || interactionMode === 'drag-text';
+                    const next = useText ? 'pattern' : 'text';
                     setActiveElement(next);
                     if (interactionMode !== 'orbit') {
                       setInteractionMode(next === 'pattern' ? 'drag-pattern' : 'drag-text');
                     }
                   }}
-                  className="ml-1 px-2.5 py-1 bg-ceramic-paper/20 hover:bg-ceramic-paper/30 rounded-lg text-[10px] text-ceramic-paper transition-colors cursor-pointer font-semibold flex items-center gap-1"
+                  className="ml-1 px-2.5 py-1 bg-ceramic-paper/20 hover:bg-ceramic-paper/30 rounded-lg text-[10px] text-ceramic-paper transition-colors cursor-pointer font-semibold flex items-center gap-1 flex-shrink-0 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-paper/70"
                   title="Chuyển đổi đối tượng di chuyển trên gốm"
                 >
                   <span>Đổi sang:</span>
-                  <span className="text-ceramic-terracotta font-bold">{activeElement === 'pattern' ? '✍️ Chữ' : '🎨 Hoa văn'}</span>
+                  <span className="text-ceramic-terracotta font-bold inline-flex items-center gap-1">
+                    {activeElement === 'text' || interactionMode === 'drag-text' ? (
+                      <>
+                        <Icon name="pattern" size={12} />
+                        <span>Hoa văn</span>
+                      </>
+                    ) : (
+                      <>
+                        <Icon name="pen" size={12} />
+                        <span>Chữ</span>
+                      </>
+                    )}
+                  </span>
                 </button>
               )}
             </div>
@@ -222,37 +264,13 @@ export default function StudioScreen() {
             defaultElevationDeg={photoViewElevationDeg}
             onRotateChange={setIsRotating}
             onZoomChange={setZoomLevel}
+            onAltChange={setIsAltPressed}
           />
 
-          {!hasAnyDesign && (
-            <div className="absolute inset-0 bg-ceramic-paper/70 backdrop-blur-sm flex items-center justify-center z-30">
-              <div className="text-center space-y-5 max-w-sm px-6">
-                <div className="text-3xl text-ceramic-terracotta font-editorial">●</div>
-                <div className="space-y-2">
-                  <h4 className="font-editorial text-xl font-bold text-ceramic-charcoal">
-                    Chưa chọn sản phẩm gốm
-                  </h4>
-                  <p className="text-xs text-ceramic-slate font-body">
-                    Hãy chọn một mẫu gốm từ Thư viện, tạo mới qua AI Creator,
-                    hoặc nhấn nút bên dưới để chuyển đến Thư viện mẫu.
-                  </p>
-                </div>
-                <div className="flex gap-2 justify-center">
-                  <Button variant="primary" size="sm" onClick={() => setActiveTab('gallery')}>
-                    Chọn từ Thư viện
-                  </Button>
-                  <Button variant="secondary" size="sm" onClick={() => setActiveTab('ai-co-creator')}>
-                    Tạo bởi AI
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
-
           {isAiDeconstructing && (
-            <div className="absolute inset-0 bg-ceramic-paper/80 backdrop-blur-sm flex items-center justify-center z-30">
+            <div className="animate-fade-in absolute inset-0 bg-ceramic-paper/80 backdrop-blur-sm flex items-center justify-center z-30">
               <div className="text-center space-y-4 max-w-sm px-6">
-                <div className="w-12 h-12 mx-auto text-ceramic-terracotta animate-spin border-3 border-ceramic-terracotta border-t-transparent rounded-full" />
+                <div className="w-12 h-12 mx-auto text-ceramic-terracotta animate-spin border-[3px] border-ceramic-terracotta border-t-transparent rounded-full" />
                 <div className="space-y-1.5">
                   <h4 className="font-editorial text-lg font-bold text-ceramic-charcoal">
                     Đang đúc phôi 3D từ ảnh
@@ -266,7 +284,7 @@ export default function StudioScreen() {
           )}
 
           {/* Thanh công cụ khung nhìn 3D */}
-          <div className="absolute bottom-5 right-5 flex flex-wrap items-center gap-1.5 bg-ceramic-paper/92 backdrop-blur-md px-3 py-1.5 rounded-2xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal z-10 max-w-[calc(100%-2.5rem)]">
+          <div className="animate-rise absolute bottom-4 right-4 left-4 sm:left-auto sm:bottom-5 sm:right-5 flex flex-wrap items-center justify-center sm:justify-start gap-1.5 bg-ceramic-paper/95 backdrop-blur-md px-3 py-1.5 rounded-2xl border border-ceramic-border shadow-card text-xs font-mono text-ceramic-charcoal z-10 sm:max-w-[calc(100%-2.5rem)]" style={{ animationDelay: '120ms' }}>
             <span
               className="px-2 py-1 text-[10px] font-bold tabular-nums text-ceramic-slate border-r border-ceramic-border/60"
               title="Mức phóng hiện tại"
@@ -278,28 +296,31 @@ export default function StudioScreen() {
               type="button"
               onClick={() => canvasApiRef.current?.toggleAutoRotate?.()}
               title="Bật/Tắt xoay tự động 360 độ (Space)"
-              className={`px-3 py-1.5 rounded-xl transition-all cursor-pointer font-semibold ${isRotating
+              aria-pressed={isRotating}
+              className={`px-3 py-1.5 rounded-xl transition-all duration-200 cursor-pointer font-semibold active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 inline-flex items-center gap-1.5 ${isRotating
                 ? 'bg-ceramic-terracotta text-ceramic-paper shadow-paper'
                 : 'hover:bg-ceramic-beige text-ceramic-slate'
                 }`}
             >
-              {isRotating ? 'Đang xoay 360°' : 'Tạm dừng xoay'}
+              <Icon name={isRotating ? 'pause' : 'play'} size={13} />
+              <span>{isRotating ? 'Đang xoay 360°' : 'Tạm dừng xoay'}</span>
             </button>
 
             <button
               type="button"
               onClick={() => canvasApiRef.current?.fitCamera?.()}
               title="Thu phóng vừa khung nhìn"
-              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all text-ceramic-slate cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all duration-200 text-ceramic-slate cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 inline-flex items-center gap-1.5"
             >
-              Vừa khung
+              <Icon name="frame" size={13} />
+              <span>Vừa khung</span>
             </button>
 
             <button
               type="button"
               onClick={() => canvasApiRef.current?.resetCamera?.()}
               title="Đặt lại góc nhìn chính diện (R)"
-              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all text-ceramic-slate cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all duration-200 text-ceramic-slate cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
               Chính diện
             </button>
@@ -308,7 +329,7 @@ export default function StudioScreen() {
               type="button"
               onClick={() => canvasApiRef.current?.viewTop?.()}
               title="Soi thẳng miệng gốm & lòng bên trong"
-              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all text-ceramic-slate cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all duration-200 text-ceramic-slate cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
               Xem miệng
             </button>
@@ -317,7 +338,7 @@ export default function StudioScreen() {
               type="button"
               onClick={() => canvasApiRef.current?.viewBottom?.()}
               title="Soi thẳng đáy gốm & dấu khắc chân mộc"
-              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all text-ceramic-slate cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all duration-200 text-ceramic-slate cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
               Xem đáy
             </button>
@@ -326,18 +347,101 @@ export default function StudioScreen() {
               type="button"
               onClick={handleSnapshot}
               title="Chụp ảnh render độ nét cao về máy"
-              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all text-ceramic-slate flex items-center gap-1 cursor-pointer"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all duration-200 text-ceramic-slate flex items-center gap-1.5 cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
+              <Icon name="camera" size={13} />
               <span>Chụp ảnh</span>
             </button>
+
+            <span className="hidden sm:block w-px h-4 bg-ceramic-border/70 mx-0.5" aria-hidden="true" />
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('gallery')}
+              title="Chọn một mẫu phôi khác trong Thư viện mẫu"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-ceramic-beige transition-all duration-200 text-ceramic-slate cursor-pointer active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 inline-flex items-center gap-1.5"
+            >
+              <Icon name="grid" size={13} />
+              <span>Chọn mẫu khác</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setShowClearConfirm(true)}
+              title="Xóa thiết kế hiện tại và trở về màn trống"
+              className="px-2.5 py-1.5 rounded-xl hover:bg-state-error/10 transition-all duration-200 text-state-error cursor-pointer font-semibold flex items-center gap-1 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+            >
+              <Icon name="trash" size={14} />
+              <span>Xóa thiết kế</span>
+            </button>
           </div>
+            </>
+          ) : (
+            <div
+              data-lenis-prevent
+              className="absolute inset-0 flex items-center justify-center overflow-y-auto overscroll-contain bg-ceramic-paper p-4 sm:p-8"
+            >
+              <div className="w-full max-w-md text-center space-y-6 animate-fade-in py-6">
+                <div className="float-soft mx-auto w-16 h-16 rounded-2xl border border-ceramic-border bg-ceramic-cream flex items-center justify-center text-ceramic-terracotta shadow-paper">
+                  <Icon name="vase" size={32} />
+                </div>
+                <div className="animate-rise space-y-2" style={{ animationDelay: '60ms' }}>
+                  <h2 className="font-editorial text-2xl sm:text-3xl font-bold text-ceramic-charcoal">
+                    Chưa có phôi gốm nào
+                  </h2>
+                  <p className="text-sm font-body text-ceramic-slate max-w-sm mx-auto">
+                    Chọn một mẫu từ Thư viện hoặc tải ảnh mẫu lên ở Phác thảo mẫu để bắt đầu tạo hình 3D. Xưởng không tự nạp phôi mặc định khi chưa có gì.
+                  </p>
+                </div>
+                <div className="animate-rise flex flex-col sm:flex-row items-stretch sm:items-center justify-center gap-2.5" style={{ animationDelay: '130ms' }}>
+                  <Button
+                    variant="primary"
+                    size="md"
+                    onClick={() => setActiveTab('ai-creator')}
+                    className="rounded-xl gap-1.5"
+                  >
+                    <Icon name="upload" size={14} />
+                    <span>Tải ảnh &amp; phác thảo mẫu</span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    size="md"
+                    onClick={() => setActiveTab('gallery')}
+                    className="rounded-xl gap-1.5"
+                  >
+                    <Icon name="grid" size={14} />
+                    <span>Chọn từ Thư viện mẫu</span>
+                  </Button>
+                </div>
+                <p className="text-[11px] font-mono text-ceramic-slate/80">
+                  Thêm ảnh thủ công: vào <span className="text-ceramic-terracotta font-semibold">Phác thảo mẫu</span> rồi bấm nút tải ảnh.
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
+      {/* Mobile backdrop for the tool drawer */}
+      {hasActiveDesign && showRightSidebar && (
+        <div
+          className="md:hidden fixed inset-0 z-30 bg-ceramic-charcoal/40 animate-fade-in"
+          onClick={() => setShowRightSidebar(false)}
+          aria-hidden="true"
+        />
+      )}
+
+      {/* Tool panel: beside the canvas on desktop, overlay drawer on mobile. */}
+      {hasActiveDesign && (
       <div
+        aria-hidden={!showRightSidebar}
         className={`
-          h-full flex-shrink-0 z-20 transition-all duration-300 ease-in-out
-          ${showRightSidebar ? 'w-84 md:w-96 translate-x-0 opacity-100' : 'w-0 translate-x-full opacity-0 pointer-events-none overflow-hidden'}
+          h-full flex-shrink-0 bg-ceramic-cream overflow-hidden
+          absolute inset-y-0 right-0 z-40 md:relative md:inset-auto md:z-20
+          transition-all duration-300 ease-out will-change-transform
+          ${showRightSidebar
+            ? 'w-[min(22rem,88vw)] md:w-96 translate-x-0 opacity-100 visible'
+            : 'w-0 translate-x-full opacity-0 pointer-events-none invisible'}
         `}
       >
         <RightSidebar
@@ -347,6 +451,17 @@ export default function StudioScreen() {
           onGetSnapshot={getSnapshot}
         />
       </div>
+      )}
+
+      <ConfirmDialog
+        open={showClearConfirm}
+        title="Xóa thiết kế hiện tại?"
+        description="Toàn bộ phôi, màu men, họa tiết và chữ khắc đang tạo sẽ bị gỡ. Xưởng sẽ trở về màn trống."
+        confirmLabel="Xóa thiết kế"
+        cancelLabel="Hủy"
+        onConfirm={handleConfirmClearDesign}
+        onCancel={() => setShowClearConfirm(false)}
+      />
     </div>
   );
 }

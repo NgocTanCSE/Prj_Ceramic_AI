@@ -33,7 +33,11 @@ export function useMagnetic(options = {}) {
   const reset = useCallback(() => {
     const el = ref.current;
     if (!el) return;
+    el.style.transition = 'transform 220ms cubic-bezier(0.16, 1, 0.3, 1)';
     el.style.transform = '';
+    window.setTimeout(() => {
+      if (ref.current === el) el.style.transition = '';
+    }, 240);
   }, []);
 
   useEffect(() => {
@@ -46,6 +50,7 @@ export function useMagnetic(options = {}) {
 
     const apply = () => {
       frame = 0;
+      el.style.transition = '';
       el.style.transform = tx === 0 && ty === 0
         ? ''
         : `translate3d(${tx.toFixed(2)}px, ${ty.toFixed(2)}px, 0) scale(${scale})`;
@@ -70,15 +75,18 @@ export function useMagnetic(options = {}) {
       reset();
     };
 
+    el.addEventListener('pointerenter', onMove);
     el.addEventListener('pointermove', onMove);
     el.addEventListener('pointerleave', onLeave);
     el.addEventListener('blur', onLeave);
 
     return () => {
       if (frame) cancelAnimationFrame(frame);
+      el.removeEventListener('pointerenter', onMove);
       el.removeEventListener('pointermove', onMove);
       el.removeEventListener('pointerleave', onLeave);
       el.removeEventListener('blur', onLeave);
+      el.style.transition = '';
       el.style.transform = '';
     };
   }, [strength, max, scale, reset]);

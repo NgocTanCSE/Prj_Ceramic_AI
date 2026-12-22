@@ -12,10 +12,11 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useRef } from 'react';
 import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import Badge from '../ui/Badge';
+import Icon from '../ui/Icon';
 
 const USER = {
   name: 'Visionary Team',
@@ -31,6 +32,14 @@ const menuItems = [
   { id: 'newsroom', label: 'Bảng tin', desc: null, badge: null },
 ];
 
+const MENU_ICONS = {
+  home: 'home',
+  gallery: 'grid',
+  'ai-creator': 'cube',
+  'studio-3d': 'vase',
+  newsroom: 'news',
+};
+
 export default function LeftSidebar({
   mobileOpen,
   setMobileOpen,
@@ -43,6 +52,8 @@ export default function LeftSidebar({
   const { activeTab, setActiveTab } = useNavigation();
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [newsroomSeen, setNewsroomSeen] = useState(true);
+  const settingsCloseRef = useRef(null);
+  const drawerCloseRef = useRef(null);
 
   useEffect(() => {
     try {
@@ -51,6 +62,29 @@ export default function LeftSidebar({
       setNewsroomSeen(true);
     }
   }, []);
+
+  // Escape closes overlays; focus moves to the close button when settings opens.
+  useEffect(() => {
+    if (!showSettingsModal && !mobileOpen) return undefined;
+    const onKeyDown = (event) => {
+      if (event.key !== 'Escape') return;
+      if (showSettingsModal) setShowSettingsModal(false);
+      else if (mobileOpen) setMobileOpen?.(false);
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [showSettingsModal, mobileOpen, setMobileOpen]);
+
+  useEffect(() => {
+    if (!showSettingsModal) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const focusTimer = window.setTimeout(() => settingsCloseRef.current?.focus(), 0);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.clearTimeout(focusTimer);
+    };
+  }, [showSettingsModal]);
 
   const items = menuItems;
 
@@ -64,21 +98,30 @@ export default function LeftSidebar({
           <button
             type="button"
             onClick={() => setMobileOpen(false)}
-            className="w-8 h-8 rounded-lg bg-ceramic-stone/20 hover:bg-ceramic-stone/30 text-ceramic-charcoal flex items-center justify-center transition-colors focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
+            className="w-8 h-8 rounded-lg bg-ceramic-stone/20 hover:bg-ceramic-stone/30 text-ceramic-charcoal flex items-center justify-center transition-all duration-200 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             aria-label="Đóng menu"
           >
-            <span className="text-lg leading-none">×</span>
+            <Icon name="close" size={16} />
           </button>
         </div>
       )}
 
       <div className="flex flex-col h-full">
         <div
-          className="mb-8 cursor-pointer group"
-          onClick={() => setActiveTab('home')}
+          className="mb-8 cursor-pointer group rounded-lg transition-transform duration-300 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
+          onClick={() => {
+            setActiveTab('home');
+            setMobileOpen?.(false);
+          }}
           role="button"
           tabIndex={0}
-          onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && setActiveTab('home')}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              setActiveTab('home');
+              setMobileOpen?.(false);
+            }
+          }}
           aria-label="Trang chủ Gốm Việt"
         >
           <p
@@ -121,58 +164,29 @@ export default function LeftSidebar({
                   }}
                   aria-current={isActive ? 'page' : undefined}
                   className={`
-                    w-full flex items-center justify-between px-3.5 py-3 rounded-2xl
-                    transition-all duration-200 text-left group outline-none
+                    relative w-full flex items-center justify-between px-3.5 py-3 rounded-2xl
+                    transition-all duration-200 text-left group outline-none active:scale-[0.985]
+                    focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-inset
                     ${isActive
                       ? 'bg-ceramic-paper text-ceramic-charcoal shadow-card ring-1 ring-ceramic-charcoal/5 font-semibold'
                       : 'text-ceramic-slate hover:bg-ceramic-cream/60 hover:text-ceramic-charcoal'
                     }
                   `}
                 >
+                  <span
+                    aria-hidden="true"
+                    className={`absolute left-0 top-1/2 -translate-y-1/2 h-6 w-[3px] rounded-r-full bg-ceramic-terracotta transition-all duration-300 ${
+                      isActive ? 'opacity-100 scale-y-100' : 'opacity-0 scale-y-50'
+                    }`}
+                  />
                   <div className="flex items-center gap-3 min-w-0 flex-1">
                     <span
-                      className={`flex-shrink-0 transition-colors ${isActive
-                        ? 'text-ceramic-terracotta'
-                        : 'text-ceramic-slate group-hover:text-ceramic-terracotta'
+                      className={`flex-shrink-0 transition-all duration-300 ${isActive
+                        ? 'text-ceramic-terracotta scale-105'
+                        : 'text-ceramic-slate group-hover:text-ceramic-terracotta group-hover:scale-105'
                         }`}
                     >
-                      {item.id === 'home' && (
-                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
-                          <polyline points="9 22 9 12 15 12 15 22" />
-                        </svg>
-                      )}
-                      {item.id === 'gallery' && (
-                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <rect width="7" height="7" x="3" y="3" rx="1.5" />
-                          <rect width="7" height="7" x="14" y="3" rx="1.5" />
-                          <rect width="7" height="7" x="14" y="14" rx="1.5" />
-                          <rect width="7" height="7" x="3" y="14" rx="1.5" />
-                        </svg>
-                      )}
-                      {item.id === 'ai-creator' && (
-                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
-                          <polyline points="3.29 7 12 12 20.71 7" />
-                          <line x1="12" y1="22" x2="12" y2="12" />
-                        </svg>
-                      )}
-                      {item.id === 'studio-3d' && (
-                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M8 2h8" />
-                          <path d="M9 2v3c0 1.5-2 3-2 6 0 4 2.5 7 5 7s5-3 5-7c0-3-2-4.5-2-6V2" />
-                          <path d="M7 21h10" />
-                        </svg>
-                      )}
-                      {item.id === 'newsroom' && (
-                        <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round">
-                          <path d="M4 4h13a2 2 0 0 1 2 2v13a2 2 0 0 0 2-2V7" />
-                          <path d="M4 4a2 2 0 0 0-2 2v11a3 3 0 0 0 3 3h11a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2H4z" />
-                          <line x1="6" y1="9" x2="13" y2="9" />
-                          <line x1="6" y1="13" x2="13" y2="13" />
-                          <line x1="6" y1="17" x2="10" y2="17" />
-                        </svg>
-                      )}
+                      <Icon name={MENU_ICONS[item.id]} size={20} />
                     </span>
                     <div className="flex-1 min-w-0">
                       <div className="text-[15px] font-medium leading-snug">{item.label}</div>
@@ -205,28 +219,22 @@ export default function LeftSidebar({
         <div className="pt-4 border-t border-ceramic-border space-y-2.5">
           <button
             type="button"
-            onClick={() => setIsChatOpen && setIsChatOpen((prev) => !prev)}
-            className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm transition-all shadow-paper focus-visible:ring-2 focus-visible:ring-ceramic-terracotta ${isChatOpen
+            onClick={() => {
+              setIsChatOpen && setIsChatOpen((prev) => !prev);
+              setMobileOpen?.(false);
+            }}
+            className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm transition-all duration-200 active:scale-[0.98] shadow-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 ${isChatOpen
               ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-semibold shadow-paper'
               : 'bg-ceramic-paper hover:bg-ceramic-cream text-ceramic-charcoal border-ceramic-border'
               }`}
             title="Tư vấn nghệ nhân gốm Biên Hòa"
             aria-label="Tư vấn nghệ nhân"
           >
-            <svg
-              className={`w-4 h-4 transition-colors ${isChatOpen ? 'text-ceramic-paper' : 'text-ceramic-charcoal'
-                }`}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z" />
-              <line x1="8" y1="9" x2="16" y2="9" />
-              <line x1="8" y1="13" x2="13" y2="13" />
-            </svg>
+            <Icon
+              name="chat"
+              size={16}
+              className={`transition-colors ${isChatOpen ? 'text-ceramic-paper' : 'text-ceramic-charcoal'}`}
+            />
             <span className="font-medium text-center">Tư vấn</span>
           </button>
 
@@ -237,7 +245,7 @@ export default function LeftSidebar({
               setActiveTab('schedule');
               setMobileOpen?.(false);
             }}
-            className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm transition-all shadow-paper focus-visible:ring-2 focus-visible:ring-ceramic-terracotta ${
+            className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm transition-all duration-200 active:scale-[0.98] shadow-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 ${
               activeTab === 'schedule'
                 ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-semibold shadow-paper'
                 : 'bg-ceramic-paper hover:bg-ceramic-cream text-ceramic-charcoal border-ceramic-border'
@@ -245,51 +253,34 @@ export default function LeftSidebar({
             title="Đặt lịch đến ngắm mẫu tại xưởng gốm"
             aria-label="Đặt lịch ngắm mẫu"
           >
-            {/* Calendar icon */}
-            <svg
-              className={`w-4 h-4 transition-colors ${activeTab === 'schedule' ? 'text-ceramic-paper' : 'text-ceramic-charcoal'}`}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <rect width="18" height="18" x="3" y="5" ry="2" />
-              <line x1="3" y1="9" x2="21" y2="9" />
-              <path d="M8 2v4" />
-              <path d="M16 2v4" />
-              <circle cx="9" cy="14" r="1" />
-              <path d="M12 14h7a2 2 0 0 1 0 4h-7" />
-            </svg>
+            <Icon
+              name="calendar"
+              size={16}
+              className={`transition-colors ${activeTab === 'schedule' ? 'text-ceramic-paper' : 'text-ceramic-charcoal'}`}
+            />
             <span className="font-medium text-center">Đặt lịch ngắm mẫu</span>
           </button>
 
           {/* Quick Cart Button */}
           <button
             type="button"
-            onClick={() => setActiveTab('cart')}
-            className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm transition-all shadow-paper focus-visible:ring-2 focus-visible:ring-ceramic-terracotta ${activeTab === 'cart'
+            onClick={() => {
+              setActiveTab('cart');
+              setMobileOpen?.(false);
+            }}
+            className={`w-full flex items-center justify-center gap-2 px-3.5 py-2.5 rounded-xl border text-sm transition-all duration-200 active:scale-[0.98] shadow-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 ${activeTab === 'cart'
               ? 'bg-ceramic-paper text-ceramic-charcoal border-ceramic-border shadow-card ring-1 ring-ceramic-charcoal/5 font-semibold'
               : 'bg-ceramic-paper hover:bg-ceramic-cream text-ceramic-charcoal border-ceramic-border'
               }`}
           >
-            <svg
-              className={`w-4 h-4 transition-colors ${activeTab === 'cart' ? 'text-ceramic-terracotta' : 'text-ceramic-charcoal'}`}
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              strokeWidth="1.8"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            >
-              <path d="M6 2 3 6v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6l-3-4Z" />
-              <path d="M3 6h18" />
-              <path d="M16 10a4 4 0 0 1-8 0" />
-            </svg>
+            <Icon
+              name="bag"
+              size={16}
+              className={`transition-colors ${activeTab === 'cart' ? 'text-ceramic-terracotta' : 'text-ceramic-charcoal'}`}
+            />
             <span className="font-medium text-center">Giỏ hàng</span>
             {totalItems > 0 && (
-              <Badge variant="primary" size="xs">
+              <Badge key={totalItems} variant="primary" size="xs" className="animate-pop">
                 {totalItems}
               </Badge>
             )}
@@ -322,14 +313,11 @@ export default function LeftSidebar({
               <button
                 type="button"
                 onClick={() => setShowSettingsModal(true)}
-                className="w-7 h-7 rounded-lg hover:bg-ceramic-paper text-ceramic-slate hover:text-ceramic-charcoal border border-transparent hover:border-ceramic-border flex items-center justify-center transition-all focus:outline-none"
+                className="w-7 h-7 rounded-lg hover:bg-ceramic-paper text-ceramic-slate hover:text-ceramic-charcoal border border-transparent hover:border-ceramic-border flex items-center justify-center transition-all duration-200 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                 title="Cài đặt xưởng"
                 aria-label="Cài đặt xưởng"
               >
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z" />
-                  <circle cx="12" cy="12" r="3" />
-                </svg>
+                <Icon name="settings" size={14} />
               </button>
 
               {/* Nút Ẩn Sidebar */}
@@ -339,15 +327,11 @@ export default function LeftSidebar({
                   if (setDesktopOpen) setDesktopOpen(false);
                   if (setMobileOpen) setMobileOpen(false);
                 }}
-                className="w-7 h-7 rounded-lg hover:bg-ceramic-paper text-ceramic-slate hover:text-ceramic-charcoal border border-transparent hover:border-ceramic-border flex items-center justify-center transition-all focus:outline-none"
+                className="w-7 h-7 rounded-lg hover:bg-ceramic-paper text-ceramic-slate hover:text-ceramic-charcoal border border-transparent hover:border-ceramic-border flex items-center justify-center transition-all duration-200 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                 title="Ẩn thanh điều hướng"
                 aria-label="Ẩn thanh điều hướng"
               >
-                <svg className="w-3.5 h-3.5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-                  <rect width="18" height="18" x="3" y="3" rx="2" />
-                  <path d="M9 3v18" />
-                  <path d="m14 9-3 3 3 3" />
-                </svg>
+                <Icon name="panelLeftClose" size={14} />
               </button>
             </div>
           </div>
@@ -362,32 +346,32 @@ export default function LeftSidebar({
     <>
       {/* Desktop fixed sidebar */}
       {desktopOpen && (
-        <aside className="hidden lg:flex lg:w-72 lg:h-[100dvh] lg:flex-shrink-0 lg:bg-ceramic-cream lg:border-r lg:border-ceramic-border lg:flex-col lg:overflow-y-auto lg:select-none lg:z-30 lg:transition-all">
+        <aside
+          data-lenis-prevent
+          className="animate-sidebar-in hidden lg:flex lg:w-72 lg:h-[100dvh] lg:flex-shrink-0 lg:bg-ceramic-cream lg:border-r lg:border-ceramic-border lg:flex-col lg:overflow-y-auto lg:overscroll-contain lg:select-none lg:z-30 lg:transition-all"
+        >
           <div className="p-6 h-full">{sidebarContent}</div>
         </aside>
       )}
 
-      {/* Floating button mở lại sidebar trên desktop khi đã ẩn */}
+      {/* Collapsed sidebar rail: takes layout space instead of floating over
+          the page heading and blocking clicks when the sidebar is hidden. */}
       {!desktopOpen && (
-        <button
-          type="button"
-          onClick={() => setDesktopOpen && setDesktopOpen(true)}
-          className="
-            hidden lg:flex fixed top-5 left-5 z-40
-            px-3.5 py-2.5 bg-ceramic-paper border border-ceramic-border rounded-xl shadow-card
-            text-ceramic-charcoal hover:bg-ceramic-cream items-center gap-2 text-xs font-medium
-            transition-all group focus-visible:ring-2 focus-visible:ring-ceramic-terracotta
-          "
-          title="Mở thanh điều hướng"
-          aria-label="Mở thanh điều hướng"
-        >
-          <svg className="w-4 h-4 text-ceramic-slate group-hover:text-ceramic-terracotta transition-colors" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
-            <rect width="18" height="18" x="3" y="3" rx="2" />
-            <path d="M9 3v18" />
-            <path d="m12 9 3 3-3 3" />
-          </svg>
-          <span className="font-mono text-[11px] uppercase tracking-wider">Mở menu</span>
-        </button>
+        <aside className="animate-fade-in hidden lg:flex lg:w-14 lg:h-[100dvh] lg:flex-shrink-0 lg:flex-col lg:items-center lg:py-4 lg:bg-ceramic-cream lg:border-r lg:border-ceramic-border lg:z-30">
+          <button
+            type="button"
+            onClick={() => setDesktopOpen && setDesktopOpen(true)}
+            className="w-9 h-9 rounded-xl bg-ceramic-paper border border-ceramic-border shadow-paper text-ceramic-charcoal hover:bg-ceramic-cream hover:border-ceramic-terracotta flex items-center justify-center transition-all group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
+            title="Mở thanh điều hướng"
+            aria-label="Mở thanh điều hướng"
+          >
+            <Icon
+              name="panelLeftOpen"
+              size={16}
+              className="text-ceramic-slate group-hover:text-ceramic-terracotta transition-colors"
+            />
+          </button>
+        </aside>
       )}
 
       {/* Mobile drawer */}
@@ -396,24 +380,29 @@ export default function LeftSidebar({
           {/* Overlay - only on mobile */}
           {mobileOpen && (
             <div
-              className="lg:hidden fixed inset-0 bg-ceramic-charcoal/40 z-40"
+              className="animate-fade-in lg:hidden fixed inset-0 bg-ceramic-charcoal/40 z-40"
               onClick={() => setMobileOpen(false)}
               aria-hidden="true"
             />
           )}
 
-          {/* Drawer */}
+          {/* Drawer. `invisible` while closed keeps its buttons out of the tab
+              order and screen readers; `data-lenis-prevent` lets the drawer
+              scroll natively instead of scrolling the page behind it. */}
           <aside
             className={`
               lg:hidden fixed top-0 left-0 h-[100dvh] w-72 z-50
               bg-ceramic-cream border-r border-ceramic-border flex flex-col
-              transform transition-transform duration-300 ease-in-out
+              transform transition-all duration-300 ease-out will-change-transform
               select-none
-              ${mobileOpen ? 'translate-x-0' : '-translate-x-full'}
+              ${mobileOpen
+                ? 'translate-x-0 visible opacity-100'
+                : '-translate-x-full invisible opacity-0 pointer-events-none'}
             `}
             aria-label="Điều hướng di động"
+            aria-hidden={!mobileOpen}
           >
-            <div className="p-6 pt-14 h-full overflow-y-auto">
+            <div data-lenis-prevent className="p-6 pt-14 h-full overflow-y-auto overscroll-contain">
               {sidebarContent}
             </div>
           </aside>
@@ -427,32 +416,43 @@ export default function LeftSidebar({
               w-11 h-11 rounded-2xl bg-ceramic-paper shadow-card
               flex items-center justify-center
               text-ceramic-charcoal
-              hover:bg-ceramic-cream focus-visible:ring-2 focus-visible:ring-ceramic-terracotta
-              transition-colors
+              hover:bg-ceramic-cream hover:border-ceramic-terracotta active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
+              transition-all duration-200
             "
             aria-label="Mở menu"
           >
-            <span className="text-xl leading-none">≡</span>
+            <Icon name="menu" size={20} />
           </button>
         </>
       )}
 
       {/* Settings Modal (Cài đặt) */}
       {showSettingsModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ceramic-charcoal/40 p-4">
-          <div className="bg-ceramic-paper border border-ceramic-border w-full max-w-sm rounded-2xl shadow-card p-6 space-y-5 animate-in fade-in duration-200">
+        <div
+          className="fixed inset-0 z-[90] flex items-center justify-center bg-ceramic-charcoal/40 p-4 animate-fade-in"
+          onClick={() => setShowSettingsModal(false)}
+          role="presentation"
+        >
+          <div
+            className="bg-ceramic-paper border border-ceramic-border w-full max-w-sm rounded-2xl shadow-card p-6 space-y-5 animate-scale-in"
+            role="dialog"
+            aria-modal="true"
+            aria-label="Cài đặt xưởng gốm"
+            onClick={(e) => e.stopPropagation()}
+          >
             <div className="flex items-center justify-between border-b border-ceramic-border pb-3">
               <div className="flex items-center gap-2">
-                <span className="text-ceramic-terracotta">⚙</span>
+                <Icon name="settings" size={16} className="text-ceramic-terracotta" />
                 <h3 className="font-editorial text-lg font-bold text-ceramic-charcoal">Cài đặt xưởng gốm</h3>
               </div>
               <button
+                ref={settingsCloseRef}
                 type="button"
                 onClick={() => setShowSettingsModal(false)}
-                className="w-7 h-7 rounded-lg hover:bg-ceramic-cream text-ceramic-slate hover:text-ceramic-charcoal flex items-center justify-center transition-colors text-lg"
-                aria-label="Đóng"
+                className="w-8 h-8 rounded-lg hover:bg-ceramic-cream text-ceramic-slate hover:text-ceramic-charcoal flex items-center justify-center transition-all duration-200 active:scale-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
+                aria-label="Đóng cài đặt"
               >
-                ×
+                <Icon name="close" size={16} />
               </button>
             </div>
 
@@ -478,7 +478,7 @@ export default function LeftSidebar({
             <button
               type="button"
               onClick={() => setShowSettingsModal(false)}
-              className="w-full py-2.5 bg-ceramic-terracotta hover:bg-ceramic-terracotta/90 text-ceramic-paper text-xs font-mono uppercase tracking-wider rounded-xl transition-colors"
+              className="w-full py-2.5 bg-ceramic-terracotta hover:bg-ceramic-terracotta/90 text-ceramic-paper text-xs font-mono uppercase tracking-wider rounded-xl transition-all duration-200 active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
               Đóng cài đặt
             </button>

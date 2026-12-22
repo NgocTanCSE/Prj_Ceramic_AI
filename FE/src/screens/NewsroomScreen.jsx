@@ -15,6 +15,9 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigation } from '../contexts/NavigationContext';
 import { NEWSROOM_FALLBACK, NEWSROOM_TYPES } from '../data/newsroom';
+import { scrollToTop } from '../motion/scrollToTop';
+import { useReveal } from '../motion';
+import Icon from '../ui/Icon';
 
 const API_BASE = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000';
 const READ_KEY = 'gomviet_newsroom_read';
@@ -59,6 +62,9 @@ export default function NewsroomScreen() {
   const [detailError, setDetailError] = useState(null);
 
   const [readSlugs, setReadSlugs] = useState(() => loadReadSlugs());
+
+  const listRevealRef = useReveal({ stagger: 80 }, [typeFilter, isLoading, articles.length]);
+  const detailRevealRef = useReveal({ stagger: 70 }, [selectedSlug, detailLoading]);
 
   const markRead = useCallback((slug) => {
     setReadSlugs((prev) => {
@@ -118,6 +124,7 @@ export default function NewsroomScreen() {
     setDetail(article.body ? article : null);
     setDetailError(null);
     markRead(article.slug);
+    scrollToTop();
 
     if (article.body) return;
 
@@ -145,6 +152,7 @@ export default function NewsroomScreen() {
     setDetail(null);
     setDetailError(null);
     setDetailLoading(false);
+    scrollToTop();
   };
 
   const sorted = useMemo(
@@ -171,35 +179,35 @@ export default function NewsroomScreen() {
     const current = detail || articles.find((a) => a.slug === selectedSlug);
 
     return (
-      <div className="w-full bg-ceramic-paper text-ceramic-charcoal font-body">
+      <div ref={detailRevealRef} className="swap-enter w-full bg-ceramic-paper text-ceramic-charcoal font-body">
         <div className="w-full max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-12 py-8 lg:py-12 space-y-10">
           <button
             type="button"
             onClick={closeArticle}
-            className="inline-flex items-center gap-2 text-xs font-mono uppercase tracking-wider text-ceramic-slate hover:text-ceramic-terracotta transition-colors"
+            className="reveal group inline-flex items-center gap-2 rounded-lg text-xs font-mono uppercase tracking-wider text-ceramic-slate hover:text-ceramic-terracotta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
           >
-            <span aria-hidden="true">←</span>
+            <Icon name="arrowLeft" size={14} className="transition-transform duration-200 group-hover:-translate-x-1" />
             <span>Về bảng tin</span>
           </button>
 
           {detailLoading && (
-            <div className="max-w-3xl space-y-4 animate-pulse">
-              <div className="h-4 bg-ceramic-cream w-32" />
-              <div className="h-10 bg-ceramic-cream w-full" />
-              <div className="h-10 bg-ceramic-cream w-2/3" />
-              <div className="h-64 bg-ceramic-cream w-full" />
-              <div className="h-4 bg-ceramic-cream w-full" />
-              <div className="h-4 bg-ceramic-cream w-5/6" />
+            <div className="max-w-3xl space-y-4">
+              <div className="skeleton h-4 w-32 rounded" />
+              <div className="skeleton h-10 w-full rounded" />
+              <div className="skeleton h-10 w-2/3 rounded" />
+              <div className="skeleton h-64 w-full rounded-xl" />
+              <div className="skeleton h-4 w-full rounded" />
+              <div className="skeleton h-4 w-5/6 rounded" />
             </div>
           )}
 
           {!detailLoading && detailError && (
-            <div className="border border-dashed border-ceramic-border p-8 max-w-xl">
+            <div className="animate-slide-down border border-dashed border-ceramic-border p-8 max-w-xl">
               <p className="text-sm text-ceramic-slate">{detailError}</p>
               <button
                 type="button"
                 onClick={() => current && openArticle(current)}
-                className="mt-4 px-4 py-2 rounded-xl bg-ceramic-terracotta text-ceramic-paper text-xs font-mono uppercase tracking-wider"
+                className="mt-4 px-4 py-2 rounded-xl bg-ceramic-terracotta text-ceramic-paper text-xs font-mono uppercase tracking-wider transition-all duration-200 hover:bg-ceramic-terracotta/90 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
               >
                 Thử lại
               </button>
@@ -208,7 +216,7 @@ export default function NewsroomScreen() {
 
           {!detailLoading && !detailError && current && (
             <article className="max-w-3xl space-y-6">
-              <header className="space-y-3 border-b border-ceramic-border pb-6">
+              <header className="reveal space-y-3 border-b border-ceramic-border pb-6">
                 <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono uppercase tracking-wider text-ceramic-slate">
                   <span className="px-2 py-0.5 border border-ceramic-border text-ceramic-terracotta">
                     {typeLabel(current.type)}
@@ -229,19 +237,19 @@ export default function NewsroomScreen() {
               </header>
 
               {current.image && (
-                <div className="aspect-[16/9] overflow-hidden border border-ceramic-border bg-ceramic-cream">
+                <div className="reveal group aspect-[16/9] overflow-hidden border border-ceramic-border bg-ceramic-cream" data-reveal-step="1">
                   <img
                     src={current.image}
                     alt={current.title}
                     loading="lazy"
-                    className="w-full h-full object-cover"
+                    className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.03]"
                   />
                 </div>
               )}
 
               <div className="space-y-8">
                 {(current.body || []).map((section, i) => (
-                  <section key={i} className="space-y-3">
+                  <section key={i} className="reveal space-y-3" data-reveal-step={Math.min(i + 1, 6)}>
                     {section.heading && (
                       <h2 className="font-editorial text-2xl font-bold text-ceramic-charcoal">
                         {section.heading}
@@ -257,11 +265,11 @@ export default function NewsroomScreen() {
               </div>
 
               {current.tags?.length > 0 && (
-                <div className="flex flex-wrap items-center gap-2 pt-4 border-t border-ceramic-border">
+                <div className="reveal flex flex-wrap items-center gap-2 pt-4 border-t border-ceramic-border">
                   {current.tags.map((tag) => (
                     <span
                       key={tag}
-                      className="px-2.5 py-1 border border-ceramic-border text-[10px] font-mono uppercase tracking-wider text-ceramic-slate"
+                      className="px-2.5 py-1 border border-ceramic-border text-[10px] font-mono uppercase tracking-wider text-ceramic-slate transition-colors hover:border-ceramic-terracotta hover:text-ceramic-terracotta"
                     >
                       {tag}
                     </span>
@@ -269,7 +277,7 @@ export default function NewsroomScreen() {
                 </div>
               )}
 
-              <div className="border border-ceramic-border bg-ceramic-paper p-6 sm:p-8 space-y-3">
+              <div className="reveal hover-lift border border-ceramic-border bg-ceramic-paper p-6 sm:p-8 space-y-3">
                 <p className="text-[11px] font-mono uppercase tracking-wider text-ceramic-terracotta">
                   Từ bảng tin đến bàn xoay
                 </p>
@@ -282,10 +290,10 @@ export default function NewsroomScreen() {
                 <button
                   type="button"
                   onClick={() => setActiveTab('schedule')}
-                  className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-ceramic-terracotta hover:bg-ceramic-terracotta/90 text-ceramic-paper text-xs font-medium tracking-wide transition-all shadow-paper"
+                  className="group inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-ceramic-terracotta hover:bg-ceramic-terracotta/90 text-ceramic-paper text-xs font-medium tracking-wide transition-all duration-200 shadow-paper active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                 >
                   <span>Đặt lịch workshop</span>
-                  <span aria-hidden="true">→</span>
+                  <Icon name="arrowRight" size={14} className="transition-transform duration-200 group-hover:translate-x-0.5" />
                 </button>
               </div>
             </article>
@@ -295,13 +303,14 @@ export default function NewsroomScreen() {
             <section className="space-y-4 pt-6 border-t border-ceramic-border">
               <h2 className="font-editorial text-2xl font-bold text-ceramic-charcoal">Đọc tiếp</h2>
               <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
-                {related.map((a) => (
-                  <ArticleCard
-                    key={a.slug}
-                    article={a}
-                    unread={!readSlugs.includes(a.slug)}
-                    onOpen={() => openArticle(a)}
-                  />
+                {related.map((a, index) => (
+                  <div key={a.slug} className="reveal h-full" data-reveal-step={index}>
+                    <ArticleCard
+                      article={a}
+                      unread={!readSlugs.includes(a.slug)}
+                      onOpen={() => openArticle(a)}
+                    />
+                  </div>
                 ))}
               </div>
             </section>
@@ -312,10 +321,10 @@ export default function NewsroomScreen() {
   }
 
   return (
-    <div className="w-full bg-ceramic-paper text-ceramic-charcoal font-body">
+    <div ref={listRevealRef} className="w-full bg-ceramic-paper text-ceramic-charcoal font-body">
       <div className="w-full max-w-[1440px] mx-auto px-5 sm:px-8 lg:px-12 py-8 lg:py-12 space-y-10">
 
-        <header className="border-b-2 border-ceramic-charcoal pb-4 space-y-2">
+        <header className="reveal border-b-2 border-ceramic-charcoal pb-4 space-y-2">
           <div className="flex flex-wrap items-end justify-between gap-3">
             <div>
               <p className="text-[11px] font-mono uppercase tracking-[0.2em] text-ceramic-terracotta">
@@ -334,7 +343,7 @@ export default function NewsroomScreen() {
             Ghi chép từ làng gốm Tân Vạn: chuyện nghề, lịch mở lò và những buổi workshop bên bờ sông Đồng Nai.
           </p>
           {usingFallback && (
-            <p className="text-[11px] font-mono text-ceramic-slate pt-1">
+            <p className="animate-slide-down text-[11px] font-mono text-ceramic-slate pt-1">
               Đang xem bản lưu ngoại tuyến
             </p>
           )}
@@ -342,25 +351,25 @@ export default function NewsroomScreen() {
 
         {isLoading && (
           <div className="space-y-8">
-            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 animate-pulse">
-              <div className="lg:col-span-7 aspect-[16/10] bg-ceramic-cream border border-ceramic-border" />
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-8">
+              <div className="lg:col-span-7 aspect-[16/10] skeleton border border-ceramic-border" />
               <div className="lg:col-span-5 space-y-4">
-                <div className="h-3 bg-ceramic-cream w-24" />
-                <div className="h-8 bg-ceramic-cream w-full" />
-                <div className="h-8 bg-ceramic-cream w-4/5" />
-                <div className="h-4 bg-ceramic-cream w-full" />
-                <div className="h-4 bg-ceramic-cream w-3/4" />
+                <div className="h-3 skeleton w-24 rounded" />
+                <div className="h-8 skeleton w-full rounded" />
+                <div className="h-8 skeleton w-4/5 rounded" />
+                <div className="h-4 skeleton w-full rounded" />
+                <div className="h-4 skeleton w-3/4 rounded" />
               </div>
             </div>
             <div className="grid grid-cols-1 md:grid-cols-3 gap-6">
               {[0, 1, 2].map((i) => (
-                <div key={i} className="border border-ceramic-border animate-pulse">
-                  <div className="aspect-[16/10] bg-ceramic-cream border-b border-ceramic-border" />
+                <div key={i} className="border border-ceramic-border">
+                  <div className="aspect-[16/10] skeleton border-b border-ceramic-border" />
                   <div className="p-5 space-y-3">
-                    <div className="h-3 bg-ceramic-cream w-20" />
-                    <div className="h-5 bg-ceramic-cream w-5/6" />
-                    <div className="h-3 bg-ceramic-cream w-full" />
-                    <div className="h-3 bg-ceramic-cream w-2/3" />
+                    <div className="h-3 skeleton w-20 rounded" />
+                    <div className="h-5 skeleton w-5/6 rounded" />
+                    <div className="h-3 skeleton w-full rounded" />
+                    <div className="h-3 skeleton w-2/3 rounded" />
                   </div>
                 </div>
               ))}
@@ -369,13 +378,13 @@ export default function NewsroomScreen() {
         )}
 
         {!isLoading && error && (
-          <div className="border border-dashed border-ceramic-border p-10 text-center max-w-xl mx-auto">
+          <div className="animate-slide-down border border-dashed border-ceramic-border p-10 text-center max-w-xl mx-auto">
             <h2 className="font-editorial text-xl font-bold text-ceramic-charcoal">Chưa tải được bảng tin</h2>
             <p className="text-xs text-ceramic-slate mt-1.5">{error}</p>
             <button
               type="button"
               onClick={loadList}
-              className="mt-4 px-4 py-2 rounded-xl border border-ceramic-terracotta text-ceramic-terracotta text-xs font-mono uppercase tracking-wider hover:bg-ceramic-terracotta hover:text-ceramic-paper transition-colors"
+              className="mt-4 px-4 py-2 rounded-xl border border-ceramic-terracotta text-ceramic-terracotta text-xs font-mono uppercase tracking-wider hover:bg-ceramic-terracotta hover:text-ceramic-paper transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
             >
               Thử lại
             </button>
@@ -384,7 +393,7 @@ export default function NewsroomScreen() {
 
         {!isLoading && !error && (
           <>
-                {showHero && (
+            {showHero && (
               <section
                 aria-label="Bài mới nhất"
                 className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start"
@@ -392,18 +401,18 @@ export default function NewsroomScreen() {
                 <button
                   type="button"
                   onClick={() => openArticle(hero)}
-                  className="lg:col-span-7 block text-left group"
+                  className="reveal hover-lift lg:col-span-7 block text-left group rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                 >
                   <div className="aspect-[16/10] overflow-hidden border border-ceramic-border bg-ceramic-cream">
                     <img
                       src={hero.image}
                       alt={hero.title}
-                      className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.02]"
+                      className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.035]"
                     />
                   </div>
                 </button>
 
-                <div className="lg:col-span-5 space-y-4">
+                <div className="reveal lg:col-span-5 space-y-4" data-reveal-step="1">
                   <div className="flex flex-wrap items-center gap-3 text-[11px] font-mono uppercase tracking-wider text-ceramic-slate">
                     <span className="px-2 py-0.5 bg-ceramic-terracotta text-ceramic-paper">
                       {typeLabel(hero.type)}
@@ -414,9 +423,9 @@ export default function NewsroomScreen() {
                   <button
                     type="button"
                     onClick={() => openArticle(hero)}
-                    className="block text-left"
+                    className="block text-left rounded-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                   >
-                    <h2 className="font-editorial text-3xl sm:text-4xl lg:text-5xl font-bold leading-[1.1] text-ceramic-charcoal hover:text-ceramic-terracotta transition-colors">
+                    <h2 className="font-editorial text-3xl sm:text-4xl lg:text-5xl font-bold leading-[1.1] text-ceramic-charcoal hover:text-ceramic-terracotta transition-colors duration-200">
                       {hero.title}
                     </h2>
                   </button>
@@ -438,16 +447,16 @@ export default function NewsroomScreen() {
                   <button
                     type="button"
                     onClick={() => openArticle(hero)}
-                    className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-ceramic-border text-xs font-medium text-ceramic-charcoal hover:border-ceramic-terracotta hover:text-ceramic-terracotta transition-colors"
+                    className="group inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-ceramic-border text-xs font-medium text-ceramic-charcoal hover:border-ceramic-terracotta hover:text-ceramic-terracotta transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                   >
                     <span>Đọc bài</span>
-                    <span aria-hidden="true">→</span>
+                    <Icon name="arrowRight" size={14} className="transition-transform duration-200 group-hover:translate-x-0.5" />
                   </button>
                 </div>
               </section>
             )}
 
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-ceramic-border pb-3">
+            <div className="reveal flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-ceramic-border pb-3">
               <div
                 className="flex flex-wrap items-center gap-2"
                 role="tablist"
@@ -464,10 +473,11 @@ export default function NewsroomScreen() {
                       aria-selected={isActive}
                       onClick={() => setTypeFilter(tab.id)}
                       className={`
-                        px-3.5 py-1.5 rounded-xl text-xs transition-all font-mono flex items-center gap-2 border
+                        px-3.5 py-1.5 rounded-xl text-xs transition-all duration-200 font-mono flex items-center gap-2 border active:scale-95
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                         ${isActive
                           ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-medium shadow-paper'
-                          : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-terracotta hover:text-ceramic-charcoal'
+                          : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:-translate-y-0.5 hover:border-ceramic-terracotta hover:text-ceramic-charcoal'
                         }
                       `}
                     >
@@ -483,27 +493,28 @@ export default function NewsroomScreen() {
               <button
                 type="button"
                 onClick={markAllRead}
-                className="self-start sm:self-auto text-[11px] font-mono uppercase tracking-wider text-ceramic-slate hover:text-ceramic-terracotta transition-colors"
+                className="self-start sm:self-auto text-[11px] font-mono uppercase tracking-wider text-ceramic-slate hover:text-ceramic-terracotta transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 rounded"
               >
                 Đánh dấu tất cả đã đọc
               </button>
             </div>
 
             {gridArticles.length > 0 && (
-              <div className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
-                {gridArticles.map((a) => (
-                  <ArticleCard
-                    key={a.slug}
-                    article={a}
-                    unread={!readSlugs.includes(a.slug)}
-                    onOpen={() => openArticle(a)}
-                  />
+              <div key={typeFilter} className="grid grid-cols-1 md:grid-cols-3 gap-6 lg:gap-8">
+                {gridArticles.map((a, index) => (
+                  <div key={a.slug} className="reveal h-full" data-reveal-step={index % 8}>
+                    <ArticleCard
+                      article={a}
+                      unread={!readSlugs.includes(a.slug)}
+                      onOpen={() => openArticle(a)}
+                    />
+                  </div>
                 ))}
               </div>
             )}
 
             {gridArticles.length === 0 && (
-              <div className="text-center py-20 border border-dashed border-ceramic-border p-8">
+              <div className="animate-scale-in text-center py-20 border border-dashed border-ceramic-border p-8">
                 <h3 className="font-editorial text-lg font-bold text-ceramic-charcoal">
                   Chưa có bài trong mục này
                 </h3>
@@ -513,7 +524,7 @@ export default function NewsroomScreen() {
                 <button
                   type="button"
                   onClick={() => setTypeFilter('all')}
-                  className="mt-4 px-4 py-2 rounded-xl border border-ceramic-terracotta text-ceramic-terracotta text-xs font-mono uppercase tracking-wider hover:bg-ceramic-terracotta hover:text-ceramic-paper transition-colors"
+                  className="mt-4 px-4 py-2 rounded-xl border border-ceramic-terracotta text-ceramic-terracotta text-xs font-mono uppercase tracking-wider hover:bg-ceramic-terracotta hover:text-ceramic-paper transition-all duration-200 active:scale-95 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                 >
                   Xem tất cả
                 </button>
@@ -531,7 +542,7 @@ function ArticleCard({ article, unread, onOpen }) {
     <button
       type="button"
       onClick={onOpen}
-      className="group text-left border border-ceramic-border bg-ceramic-paper hover:shadow-card transition-shadow flex flex-col"
+      className="hover-lift group text-left h-full w-full border border-ceramic-border bg-ceramic-paper shadow-paper flex flex-col overflow-hidden focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
     >
       <div className="aspect-[16/10] overflow-hidden bg-ceramic-cream border-b border-ceramic-border">
         {article.image && (
@@ -539,7 +550,7 @@ function ArticleCard({ article, unread, onOpen }) {
             src={article.image}
             alt={article.title}
             loading="lazy"
-            className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+            className="w-full h-full object-cover transition-transform duration-700 ease-out group-hover:scale-[1.04]"
           />
         )}
       </div>
@@ -551,14 +562,14 @@ function ArticleCard({ article, unread, onOpen }) {
           <span>{formatDate(article.publishedAt)}</span>
           {unread && (
             <span
-              className="ml-auto w-1.5 h-1.5 rounded-full bg-ceramic-terracotta"
+              className="ml-auto w-1.5 h-1.5 rounded-full bg-ceramic-terracotta animate-pulse"
               title="Chưa đọc"
               aria-label="Chưa đọc"
             />
           )}
         </div>
 
-        <h3 className={`font-editorial text-lg leading-snug text-ceramic-charcoal ${unread ? 'font-bold' : 'font-semibold'}`}>
+        <h3 className={`font-editorial text-lg leading-snug text-ceramic-charcoal transition-colors duration-200 group-hover:text-ceramic-terracotta ${unread ? 'font-bold' : 'font-semibold'}`}>
           {article.title}
         </h3>
 
@@ -566,7 +577,7 @@ function ArticleCard({ article, unread, onOpen }) {
           {article.excerpt || article.dek}
         </p>
 
-        <div className="mt-auto pt-3 border-t border-ceramic-border text-[10px] font-mono uppercase tracking-wider text-ceramic-slate flex items-center justify-between">
+        <div className="mt-auto pt-3 border-t border-ceramic-border text-[10px] font-mono uppercase tracking-wider text-ceramic-slate flex items-center justify-between transition-colors group-hover:border-ceramic-terracotta/40">
           <span>{article.author}</span>
           <span>{article.readMinutes} phút</span>
         </div>

@@ -24,7 +24,17 @@ import { useCart } from '../contexts/CartContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
 import Button from '../ui/Button';
+import Icon from '../ui/Icon';
 import { PROFILE_META } from '../utils/ceramicProfile';
+import { useCountUp } from '../motion';
+import { AlignSlider, NudgePad, DragOnModelButton } from './DecalAlignControls';
+import {
+  DEFAULT_PATTERN_TRANSFORM,
+  DEFAULT_TEXT_TRANSFORM,
+  defaultPatternYPercent,
+  defaultTextYPercent,
+  wrapAngleDeg,
+} from '../utils/decalDefaults';
 
 // Bảng điều khiển tạo tác: dáng phôi, men, họa tiết và chữ khắc cho khung 3D.
 
@@ -83,7 +93,6 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
   // Chế độ hiển thị men gốm: 'list' (danh sách tiêu đề gọn không mô tả) hoặc 'palette' (bảng màu trực quan)
   const [glazeViewMode, setGlazeViewMode] = useState('list');
   const [customHexInput, setCustomHexInput] = useState(glazeColor);
-  const [showDetailTextSliders, setShowDetailTextSliders] = useState(false);
   const [isUploadingShape, setIsUploadingShape] = useState(false);
 
   // Accordion State
@@ -135,6 +144,50 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
   }, [glazeRoughness]);
 
   const designName = MODEL_LABELS[modelType] || selectedModel?.name || modelType;
+  const animatedPrice = useCountUp(currentPrice, { duration: 450 });
+
+  // ── Căn chỉnh họa văn / chữ khắc trên 3D ──
+  const patternYDefault = defaultPatternYPercent(modelType);
+  const patternDragActive = interactionMode === 'drag-pattern' && activeElement === 'pattern';
+  const textDragActive = interactionMode === 'drag-text' && activeElement === 'text';
+  const isBottomText = textTransform?.placement === 'bottom' || (textTransform?.yPercent ?? 82) >= 88;
+  const clampPercent = (value) => Math.min(100, Math.max(0, value));
+
+  const updatePatternTransform = (updater) => {
+    setPatternTransform((prev) => {
+      const base = { ...DEFAULT_PATTERN_TRANSFORM, ...(prev || {}) };
+      return typeof updater === 'function' ? updater(base) : { ...base, ...updater };
+    });
+  };
+
+  const updateTextTransform = (updater) => {
+    setTextTransform((prev) => {
+      const base = { ...DEFAULT_TEXT_TRANSFORM, ...(prev || {}) };
+      return typeof updater === 'function' ? updater(base) : { ...base, ...updater };
+    });
+  };
+
+  const nudgePattern = (dAngle, dY) => updatePatternTransform((base) => ({
+    ...base,
+    rotationAngle: wrapAngleDeg((base.rotationAngle ?? 0) + dAngle),
+    yPercent: clampPercent((base.yPercent ?? patternYDefault) + dY),
+  }));
+
+  const nudgeText = (dAngle, dY) => updateTextTransform((base) => ({
+    ...base,
+    rotationAngle: wrapAngleDeg((base.rotationAngle ?? 0) + dAngle),
+    yPercent: clampPercent((base.yPercent ?? 82) + dY),
+  }));
+
+  const togglePatternDrag = () => {
+    setActiveElement('pattern');
+    setInteractionMode(patternDragActive ? 'orbit' : 'drag-pattern');
+  };
+
+  const toggleTextDrag = () => {
+    setActiveElement('text');
+    setInteractionMode(textDragActive ? 'orbit' : 'drag-text');
+  };
 
   // Thành gốm dày/mỏng theo từng dáng, lấy từ profile chuẩn thay vì số cứng.
   const thicknessMm = PROFILE_META[modelType]?.thicknessMm ?? 5.8;
@@ -255,6 +308,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
         imageCache.set(dataUrl, processed);
         setPattern('custom_uploaded');
         setPatternImage(finalUrl);
+        setActiveElement('pattern');
         setInteractionMode('drag-pattern');
         showToast('Đã áp dụng ảnh họa tiết riêng lên thân gốm 3D!', 'success');
       };
@@ -329,30 +383,50 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
   // (dáng + men + ảnh snapshot + giá ước tính) thành "mẫu đã chọn" cho ScheduleScreen.
   // KHÔNG gọi selectProductForDesign — không reset hoa văn/chữ đang thiết kế dở.
   const handleScheduleVisit = () => {
-    if (!selectedProduct) {
+    let product = selectedProduct;
+    if (!product) {
       let snapshot = null;
       if (typeof onGetSnapshot === 'function') {
         try { snapshot = onGetSnapshot(); } catch (_) {}
       }
-      setSelectedProduct({
+      product = {
         id: `studio-design-${Date.now()}`,
         name: `${designName} (${glazeName})`,
         type: modelType,
         modelType,
         image: snapshot || undefined,
         price: currentPrice,
-      });
+      };
+      setSelectedProduct(product);
     }
     setActiveTab('schedule');
-    showToast(`Đã đưa "${selectedProduct?.name || `${designName} (${glazeName})`}" vào lịch đặt lịch ngắm mẫu!`);
+    showToast(`Đã đưa "${product.name}" vào lịch đặt lịch ngắm mẫu!`);
   };
 
   return (
     <aside
-      className="w-84 md:w-96 h-full flex-shrink-0 bg-ceramic-cream border-l border-ceramic-border flex flex-col justify-between overflow-y-auto select-none"
+      className="w-full h-full flex-shrink-0 bg-ceramic-cream border-l border-ceramic-border flex flex-col overflow-hidden select-none"
       aria-label="Công cụ thiết kế xưởng"
     >
-      <div className="p-6 space-y-5 flex-1">
+      {/* Mobile drawer header (the side panel overlays the canvas on small screens). */}
+      <div className="md:hidden flex items-center justify-between px-4 py-3 border-b border-ceramic-border bg-ceramic-paper flex-shrink-0">
+        <span className="font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-charcoal">
+          Bảng tạo tác
+        </span>
+        <button
+          type="button"
+          onClick={onClose}
+          className="w-8 h-8 rounded-lg border border-ceramic-border bg-ceramic-paper text-ceramic-charcoal hover:border-ceramic-terracotta hover:text-ceramic-terracotta flex items-center justify-center transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
+          aria-label="Đóng bảng tạo tác"
+        >
+          <Icon name="close" size={16} />
+        </button>
+      </div>
+
+      <div
+        data-lenis-prevent
+        className="p-6 space-y-5 flex-1 min-h-0 overflow-y-auto overscroll-contain"
+      >
         {/* 1. Sắc men truyền thống & bảng màu */}
         <div className="border-b border-ceramic-border/60 pb-5">
           <button
@@ -380,21 +454,19 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   }`}
                 title={openSections.glaze ? 'Thu gọn' : 'Xổ ra'}
               >
-                <svg className="w-3 h-3 text-ceramic-charcoal" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
+                <Icon name="chevronDown" size={12} className="text-ceramic-charcoal" />
               </span>
             </div>
           </button>
 
-          {openSections.glaze && (
-            <div className="space-y-3 mt-2.5">
+          <div className={`accordion-panel ${openSections.glaze ? 'is-open' : ''}`} aria-hidden={!openSections.glaze}>
+            <div className="accordion-inner space-y-3">
               {/* Thanh Chuyển Chế Độ Xem: Bảng Màu Đa Sắc / Danh Sách Gọn */}
               <div className="flex items-center justify-between bg-ceramic-paper p-1 rounded-xl border border-ceramic-border/80 text-[11px] font-mono gap-1">
                 <button
                   type="button"
                   onClick={() => setGlazeViewMode('palette')}
-                  className={`flex-1 py-1.5 px-2 text-center rounded-lg transition-all cursor-pointer font-medium ${glazeViewMode === 'palette'
+                  className={`flex-1 py-1.5 px-2 text-center rounded-lg transition-all duration-200 active:scale-95 cursor-pointer font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta ${glazeViewMode === 'palette'
                     ? 'bg-ceramic-terracotta text-ceramic-paper font-semibold shadow-paper'
                     : 'text-ceramic-slate hover:text-ceramic-charcoal hover:bg-ceramic-cream/50'
                     }`}
@@ -404,7 +476,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                 <button
                   type="button"
                   onClick={() => setGlazeViewMode('list')}
-                  className={`flex-1 py-1.5 px-2 text-center rounded-lg transition-all cursor-pointer font-medium ${glazeViewMode === 'list'
+                  className={`flex-1 py-1.5 px-2 text-center rounded-lg transition-all duration-200 active:scale-95 cursor-pointer font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta ${glazeViewMode === 'list'
                     ? 'bg-ceramic-terracotta text-ceramic-paper font-semibold shadow-paper'
                     : 'text-ceramic-slate hover:text-ceramic-charcoal hover:bg-ceramic-cream/50'
                     }`}
@@ -440,10 +512,11 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                     }
                   }}
                   placeholder="#HEX"
-                  className="w-[100px] font-mono px-2 py-1 rounded-lg border border-ceramic-border bg-ceramic-paper text-ceramic-charcoal uppercase text-center focus:outline-none focus:border-ceramic-terracotta"
+                  className="w-[100px] font-mono px-2 py-1 rounded-lg border border-ceramic-border bg-ceramic-paper text-ceramic-charcoal uppercase text-center transition-all duration-200 focus:outline-none focus:border-ceramic-terracotta focus:ring-2 focus:ring-ceramic-terracotta/20"
                 />
               </div>
 
+              <div key={glazeViewMode} className="swap-enter space-y-1.5">
               {/* View 1: Bảng Màu Đa Sắc (Lưới Swatches) */}
               {glazeViewMode === 'palette' && (
                 <div className="space-y-1.5">
@@ -457,17 +530,18 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                           onClick={() => handleGlazeSelect(g)}
                           title={`${g.name} (${g.origin})`}
                           className={`
-                            aspect-square w-full rounded-lg border transition-transform relative group cursor-pointer
+                            aspect-square w-full rounded-lg border transition-all duration-200 active:scale-95 relative group cursor-pointer
+                            focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                             ${isSelected
                               ? 'ring-2 ring-ceramic-terracotta ring-offset-1 scale-105 z-10'
-                              : 'hover:scale-105 border-ceramic-charcoal/15'
+                              : 'hover:scale-105 hover:-translate-y-0.5 border-ceramic-charcoal/15'
                             }
                           `}
                           style={{ backgroundColor: g.color }}
                         >
                           {isSelected && (
-                            <span className="absolute inset-0 flex items-center justify-center text-[10px] font-bold text-ceramic-paper drop-shadow-[0_1px_1px_rgba(18,18,18,0.3)]">
-                              ✓
+                            <span className="animate-pop absolute inset-0 flex items-center justify-center text-ceramic-paper drop-shadow-[0_1px_1px_rgba(18,18,18,0.3)]">
+                              <Icon name="check" size={13} />
                             </span>
                           )}
                         </button>
@@ -479,17 +553,25 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
 
               {/* View 2: Dạng Danh Sách Gọn Chỉ Có Tiêu Đề (Không Mô Tả) */}
               {glazeViewMode === 'list' && (
-                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-1">
+                <div data-lenis-prevent className="space-y-1.5 max-h-56 overflow-y-auto overscroll-contain pr-1">
                   {GLAZE_LIST.map((g) => {
                     const isSelected = glazeColor.toLowerCase() === g.color.toLowerCase();
                     return (
                       <div
                         key={g.id}
                         onClick={() => handleGlazeSelect(g)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter' || e.key === ' ') {
+                            e.preventDefault();
+                            handleGlazeSelect(g);
+                          }
+                        }}
                         role="button"
                         tabIndex={0}
+                        aria-pressed={isSelected}
                         className={`
-                          p-2.5 rounded-xl border transition-all cursor-pointer flex items-center justify-between
+                          p-2.5 rounded-xl border transition-all duration-200 active:scale-[0.99] cursor-pointer flex items-center justify-between
+                          focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta
                           ${isSelected
                             ? 'bg-ceramic-paper border-ceramic-terracotta shadow-paper font-semibold ring-1 ring-ceramic-terracotta/20'
                             : 'bg-ceramic-paper border-ceramic-border hover:border-ceramic-charcoal hover:bg-ceramic-paper'
@@ -506,8 +588,8 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                           </span>
                         </div>
                         {isSelected && (
-                          <span className="text-[10px] font-mono text-ceramic-terracotta font-bold flex-shrink-0 ml-2">
-                            ✓ ĐANG CHỌN
+                          <span className="animate-pop text-[10px] font-mono text-ceramic-terracotta font-bold flex-shrink-0 ml-2">
+                            ĐANG CHỌN
                           </span>
                         )}
                       </div>
@@ -515,6 +597,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   })}
                 </div>
               )}
+              </div>
 
               {/* Điều Chỉnh Độ Bóng Của Men (Roughness Slider) */}
               <div className="bg-ceramic-paper p-3 rounded-xl border border-ceramic-border space-y-1.5 shadow-paper">
@@ -543,11 +626,9 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                     type="button"
                     onClick={() => setGlazeOverride(false)}
                     title="Trả về đúng màu men của ảnh gốc"
-                    className="w-full mt-1 py-1.5 text-[10px] font-mono rounded-lg border border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta hover:text-ceramic-terracotta text-ceramic-slate transition-all cursor-pointer font-medium flex items-center justify-center gap-1"
+                    className="animate-slide-down w-full mt-1 py-1.5 text-[10px] font-mono rounded-lg border border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta hover:text-ceramic-terracotta text-ceramic-slate transition-all duration-200 active:scale-[0.98] cursor-pointer font-medium flex items-center justify-center gap-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                   >
-                    <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                    </svg>
+                    <Icon name="rotateCcw" size={12} />
                     <span>Men thật từ ảnh gốc</span>
                   </button>
                 )}
@@ -596,14 +677,14 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   <button
                     type="button"
                     onClick={() => onModelScaleChange && onModelScaleChange(1)}
-                    className="text-[10px] text-ceramic-slate hover:text-ceramic-terracotta underline cursor-pointer font-mono"
+                    className="rounded text-[10px] text-ceramic-slate hover:text-ceramic-terracotta underline cursor-pointer font-mono transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
                   >
                     Mặc định (1.00×)
                   </button>
                 </div>
               </div>
             </div>
-          )}
+          </div>
         </div>
 
         {/* 2. Họa tiết vẽ tay */}
@@ -638,9 +719,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                 title="Khôi phục họa tiết ban đầu của phôi"
                 className="px-2 py-0.5 text-[10px] font-mono rounded-lg border border-ceramic-border bg-ceramic-paper hover:bg-ceramic-cream hover:border-ceramic-terracotta text-ceramic-slate hover:text-ceramic-terracotta transition-all flex items-center gap-1 shadow-paper cursor-pointer font-medium"
               >
-                <svg className="w-2.5 h-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                </svg>
+                <Icon name="rotateCcw" size={12} />
                 <span>Mặc định</span>
               </button>
 
@@ -651,15 +730,13 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   }`}
                 title={openSections.pattern ? 'Thu gọn' : 'Xổ ra'}
               >
-                <svg className="w-3 h-3 text-ceramic-charcoal" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
+                <Icon name="chevronDown" size={12} className="text-ceramic-charcoal" />
               </button>
             </div>
           </div>
 
-          {openSections.pattern && (
-            <div className="space-y-3 mt-2.5">
+          <div className={`accordion-panel ${openSections.pattern ? 'is-open' : ''}`} aria-hidden={!openSections.pattern}>
+            <div className="accordion-inner space-y-3">
               {/* Danh sách họa tiết */}
               <div className="grid grid-cols-2 gap-2">
                 {PATTERNS.map((p) => {
@@ -671,13 +748,20 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                       onClick={() => {
                         setPattern(p.id);
                         if (p.id !== 'custom_uploaded') setPatternImage(null);
+                        if (p.id === 'none') {
+                          if (interactionMode === 'drag-pattern') setInteractionMode('orbit');
+                        } else {
+                          setActiveElement('pattern');
+                          if (interactionMode === 'drag-text') setInteractionMode('drag-pattern');
+                        }
                       }}
                       aria-pressed={isSelected}
                       className={`
-                        p-2.5 rounded-xl border text-left transition-all font-mono cursor-pointer relative group
+                        p-2.5 rounded-xl border text-left transition-all duration-200 active:scale-[0.98] font-mono cursor-pointer relative group
+                        focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2
                         ${isSelected
                           ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta shadow-paper font-semibold'
-                          : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-terracotta hover:bg-ceramic-paper hover:text-ceramic-charcoal'
+                          : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:-translate-y-0.5 hover:border-ceramic-terracotta hover:bg-ceramic-paper hover:text-ceramic-charcoal'
                         }
                       `}
                     >
@@ -698,15 +782,15 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
               <button
                 type="button"
                 onClick={() => decalFileInputRef.current?.click()}
-                className="w-full py-2 px-3 border border-dashed border-ceramic-terracotta/70 bg-ceramic-paper hover:bg-ceramic-terracotta hover:text-ceramic-paper text-ceramic-terracotta font-mono text-xs rounded-xl shadow-paper hover:shadow-paper transition-all flex items-center justify-center gap-1.5 cursor-pointer font-medium"
+                className="w-full py-2 px-3 border border-dashed border-ceramic-terracotta/70 bg-ceramic-paper hover:bg-ceramic-terracotta hover:text-ceramic-paper text-ceramic-terracotta font-mono text-xs rounded-xl shadow-paper hover:shadow-paper transition-all duration-200 active:scale-[0.98] flex items-center justify-center gap-1.5 cursor-pointer font-medium focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2"
               >
-                <span className="font-bold">+</span>
+                <Icon name="upload" size={13} />
                 <span>Tải Ảnh Họa Tiết</span>
               </button>
 
               {/* Thẻ Xem Trước & Áp Dụng Họa Tiết Đã Tải Lên */}
               {patternImage && (
-                <div className={`p-2.5 border transition-all flex items-center justify-between rounded-xl ${pattern === 'custom_uploaded'
+                <div className={`animate-scale-in p-2.5 border transition-all duration-200 flex items-center justify-between rounded-xl ${pattern === 'custom_uploaded'
                   ? 'bg-ceramic-paper border-ceramic-terracotta ring-1 ring-ceramic-terracotta/30 shadow-paper'
                   : 'bg-ceramic-paper/70 border-ceramic-border'
                   }`}>
@@ -719,7 +803,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                     <div className="min-w-0">
                       <div className="text-xs font-bold text-ceramic-charcoal truncate">Ảnh Decal Tự Tải</div>
                       <div className={`text-[10px] font-mono ${pattern === 'custom_uploaded' ? 'text-ceramic-terracotta font-semibold' : 'text-ceramic-slate'}`}>
-                        {pattern === 'custom_uploaded' ? '✓ ĐANG ÁP DỤNG TRÊN 3D' : 'Nhấp để áp dụng'}
+                        {pattern === 'custom_uploaded' ? 'ĐANG ÁP DỤNG TRÊN 3D' : 'Nhấp để áp dụng'}
                       </div>
                     </div>
                   </div>
@@ -729,6 +813,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                         type="button"
                         onClick={() => {
                           setPattern('custom_uploaded');
+                          setActiveElement('pattern');
                           setInteractionMode('drag-pattern');
                         }}
                         className="px-2.5 py-1 bg-ceramic-terracotta hover:bg-ceramic-charcoal text-ceramic-paper text-[10px] font-mono rounded-lg cursor-pointer transition-colors shadow-paper font-medium"
@@ -752,35 +837,84 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                 </div>
               )}
 
-              {/* Kích cỡ họa tiết (giữ lại khi bỏ bàn di) */}
+              {/* Căn chỉnh họa tiết trên mô hình 3D (kéo trực tiếp + thanh trượt + nút mũi tên) */}
               {pattern !== 'none' && (
-                <div className="pt-1 border-t border-ceramic-border/60 space-y-1.5">
-                  <div className="flex justify-between text-[10px] text-ceramic-charcoal">
-                    <span>Kích cỡ hoa văn:</span>
-                    <strong className="text-ceramic-terracotta">{patternTransform?.scale ?? 1.0}×</strong>
-                  </div>
-                  <input
-                    type="range"
-                    min="0.4"
-                    max="1.6"
-                    step="0.1"
-                    value={patternTransform?.scale ?? 1.0}
-                    onChange={(e) => setPatternTransform(prev => ({ ...prev, scale: parseFloat(e.target.value) }))}
-                    className="w-full accent-ceramic-terracotta cursor-pointer"
-                  />
-                  <div className="flex justify-center">
+                <div className="animate-slide-down pt-2 border-t border-ceramic-border/60 space-y-2.5 text-[10px] font-mono">
+                  <div className="flex items-center justify-between">
+                    <span className="font-bold uppercase tracking-wider text-ceramic-slate">
+                      Căn Chỉnh Họa Văn Trên 3D
+                    </span>
                     <button
                       type="button"
-                      onClick={() => setPatternTransform(prev => ({ ...prev, scale: 1.0 }))}
-                      className="text-[10px] text-ceramic-slate hover:text-ceramic-terracotta underline cursor-pointer font-mono"
+                      onClick={() => updatePatternTransform({ ...DEFAULT_PATTERN_TRANSFORM, yPercent: patternYDefault })}
+                      title="Trả họa văn về vị trí, kích cỡ và độ nghiêng mặc định"
+                      className="text-ceramic-terracotta hover:underline cursor-pointer font-medium rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-1"
                     >
-                      Mặc định (1.0×)
+                      Về mặc định
                     </button>
                   </div>
+
+                  <DragOnModelButton
+                    active={patternDragActive}
+                    label="Kéo hoa văn trên 3D"
+                    activeLabel="Dừng kéo hoa văn"
+                    onClick={togglePatternDrag}
+                    icon="pattern"
+                  />
+                  <p className="text-[10px] font-body text-ceramic-slate leading-snug">
+                    Kéo trên thân gốm để dời họa văn, kéo vùng trống để xoay gốm. Hoặc căn chỉnh bằng thanh trượt / nút mũi tên.
+                  </p>
+
+                  <AlignSlider
+                    label="Vị trí dọc"
+                    value={patternTransform?.yPercent ?? 68}
+                    display={`${patternTransform?.yPercent ?? 68}%`}
+                    min={0}
+                    max={100}
+                    step={1}
+                    onChange={(v) => updatePatternTransform({ yPercent: v })}
+                    ariaLabel="Vị trí dọc của họa văn"
+                  />
+                  <AlignSlider
+                    label="Xoay quanh thân"
+                    value={patternTransform?.rotationAngle ?? 0}
+                    display={`${patternTransform?.rotationAngle ?? 0}°`}
+                    min={-180}
+                    max={180}
+                    step={5}
+                    onChange={(v) => updatePatternTransform({ rotationAngle: v })}
+                    ariaLabel="Xoay họa văn quanh thân"
+                  />
+                  <AlignSlider
+                    label="Độ nghiêng"
+                    value={patternTransform?.rotation ?? 0}
+                    display={`${patternTransform?.rotation ?? 0}°`}
+                    min={-45}
+                    max={45}
+                    step={1}
+                    onChange={(v) => updatePatternTransform({ rotation: v })}
+                    ariaLabel="Độ nghiêng của họa văn"
+                  />
+                  <AlignSlider
+                    label="Kích cỡ hoa văn"
+                    value={patternTransform?.scale ?? 1}
+                    display={`${Number(patternTransform?.scale ?? 1).toFixed(2)}×`}
+                    min={0.4}
+                    max={1.6}
+                    step={0.05}
+                    onChange={(v) => updatePatternTransform({ scale: v })}
+                    ariaLabel="Kích cỡ hoa văn"
+                  />
+
+                  <NudgePad
+                    onNudge={nudgePattern}
+                    onCenter={() => updatePatternTransform({ rotationAngle: 0, yPercent: patternYDefault })}
+                    centerTitle="Căn họa văn chính giữa mặt trước"
+                  />
                 </div>
               )}
             </div>
-          )}
+          </div>
         </div>
 
         {/* 3. Dấu khắc chữ & vị trí */}
@@ -812,26 +946,28 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   }`}
                 title={openSections.inscription ? 'Thu gọn' : 'Xổ ra'}
               >
-                <svg className="w-3 h-3 text-ceramic-charcoal" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" strokeLinecap="round" strokeLinejoin="round">
-                  <polyline points="6 9 12 15 18 9" />
-                </svg>
+                <Icon name="chevronDown" size={12} className="text-ceramic-charcoal" />
               </span>
             </div>
           </button>
 
-          {openSections.inscription && (
-            <div className="space-y-3 mt-2.5">
+          <div className={`accordion-panel ${openSections.inscription ? 'is-open' : ''}`} aria-hidden={!openSections.inscription}>
+            <div className="accordion-inner space-y-3">
               <div className="relative">
                 <input
                   type="text"
                   placeholder="VD: An Nhiên 2026, Kỷ niệm..."
                   maxLength={48}
                   value={customText}
-                  onChange={(e) => setCustomText(e.target.value)}
+                  onChange={(e) => {
+                    const value = e.target.value;
+                    setCustomText(value);
+                    if (!value.trim() && interactionMode === 'drag-text') setInteractionMode('orbit');
+                  }}
                   className="
                     w-full text-xs px-3.5 py-2.5 bg-ceramic-paper rounded-xl
-                    border border-ceramic-border focus:outline-none focus:border-ceramic-terracotta
-                    text-ceramic-charcoal placeholder-ceramic-slate font-mono transition-colors shadow-paper
+                    border border-ceramic-border focus:outline-none focus:border-ceramic-terracotta focus:ring-2 focus:ring-ceramic-terracotta/20
+                    text-ceramic-charcoal placeholder-ceramic-slate font-mono transition-all duration-200 shadow-paper
                   "
                   aria-label="Chữ khắc"
                 />
@@ -839,13 +975,14 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
 
               {/* BỘ ĐIỀU CHỈNH VỊ TRÍ CHỮ KHẮC BẰNG CHUỘT / TRỰC QUAN */}
               {customText && customText.trim() && (
-                <div className="bg-ceramic-paper p-3 rounded-xl border border-ceramic-border space-y-3 text-xs font-mono shadow-paper">
+                <div className="animate-slide-down bg-ceramic-paper p-3 rounded-xl border border-ceramic-border space-y-3 text-xs font-mono shadow-paper">
                   <div className="flex items-center justify-between pb-1 border-b border-ceramic-border/50 text-[10px] text-ceramic-slate font-bold uppercase tracking-wider">
                     <span>Di Chuyển Chữ Khắc (Chuột)</span>
                     <button
                       type="button"
-                      onClick={() => setTextTransform({ yPercent: 82, rotationAngle: 0, fontSize: 44, placement: 'belly' })}
-                      className="text-ceramic-terracotta hover:underline cursor-pointer"
+                      onClick={() => updateTextTransform({ ...DEFAULT_TEXT_TRANSFORM })}
+                      title="Trả chữ về vị trí, cỡ và độ nghiêng mặc định"
+                      className="text-ceramic-terracotta hover:underline cursor-pointer normal-case rounded focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-1"
                     >
                       Mặc định
                     </button>
@@ -857,8 +994,9 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                     <div className="flex gap-1.5">
                       <button
                         type="button"
-                        onClick={() => setTextTransform(prev => ({ ...prev, placement: 'belly' }))}
-                        className={`px-2.5 py-1 text-[10px] border rounded-lg cursor-pointer transition-all ${textTransform?.placement !== 'bottom'
+                        onClick={() => updateTextTransform({ placement: 'belly', yPercent: defaultTextYPercent('belly') })}
+                        title="Đặt chữ ở thân trước, chính giữa theo chiều ngang"
+                        className={`px-2.5 py-1 text-[10px] border rounded-lg cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-1 ${!isBottomText
                           ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-semibold shadow-paper'
                           : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-charcoal'
                           }`}
@@ -867,8 +1005,9 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                       </button>
                       <button
                         type="button"
-                        onClick={() => setTextTransform(prev => ({ ...prev, placement: 'bottom' }))}
-                        className={`px-2.5 py-1 text-[10px] border rounded-lg cursor-pointer transition-all ${textTransform?.placement === 'bottom'
+                        onClick={() => updateTextTransform({ placement: 'bottom', yPercent: defaultTextYPercent('bottom') })}
+                        title="Đưa chữ xuống sát chân đế gốm"
+                        className={`px-2.5 py-1 text-[10px] border rounded-lg cursor-pointer transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-1 ${isBottomText
                           ? 'bg-ceramic-terracotta text-ceramic-paper border-ceramic-terracotta font-semibold shadow-paper'
                           : 'bg-ceramic-paper text-ceramic-slate border-ceramic-border hover:border-ceramic-charcoal'
                           }`}
@@ -879,100 +1018,83 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
                   </div>
 
                   {/* Nút Bật/Tắt di chuyển chữ trên 3D */}
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setActiveElement('text');
-                        setInteractionMode(interactionMode === 'drag-text' ? 'orbit' : 'drag-text');
-                      }}
-                      className={`w-full py-1.5 px-3 text-[10px] font-mono rounded-lg cursor-pointer transition-all flex items-center justify-center gap-1.5 ${
-                        interactionMode === 'drag-text'
-                          ? 'bg-ceramic-terracotta text-ceramic-paper shadow-paper font-semibold'
-                          : 'bg-ceramic-paper text-ceramic-slate border border-ceramic-border hover:border-ceramic-terracotta hover:text-ceramic-terracotta shadow-paper'
-                      }`}
-                    >
-                      <span>✍️</span>
-                      <span>{interactionMode === 'drag-text' ? 'Dừng di chuyển chữ' : 'Kéo chữ trên 3D'}</span>
-                    </button>
-                  </div>
+                  <DragOnModelButton
+                    active={textDragActive}
+                    label="Kéo chữ trên 3D"
+                    activeLabel="Dừng kéo chữ"
+                    onClick={toggleTextDrag}
+                    icon="pen"
+                  />
+                  <p className="text-[10px] font-body text-ceramic-slate leading-snug">
+                    Kéo trên thân gốm để dời chữ, kéo vùng trống để xoay gốm. Hoặc căn chỉnh bằng thanh trượt / nút mũi tên bên dưới.
+                  </p>
 
-                  {/* Cỡ chữ nhanh */}
-                  <div className="pt-1 border-t border-ceramic-border/60 space-y-1">
-                    <div className="flex justify-between text-[10px] text-ceramic-charcoal">
-                      <span>Cỡ chữ khắc:</span>
-                      <strong className="text-ceramic-terracotta">{textTransform?.fontSize ?? 44}px</strong>
-                    </div>
-                    <input
-                      type="range"
-                      min="24"
-                      max="64"
-                      step="2"
+                  <div className="space-y-2 pt-2 border-t border-ceramic-border/60">
+                    <AlignSlider
+                      label="Cỡ chữ khắc"
                       value={textTransform?.fontSize ?? 44}
-                      onChange={(e) => setTextTransform(prev => ({ ...prev, fontSize: parseInt(e.target.value, 10) }))}
-                      className="w-full accent-ceramic-terracotta cursor-pointer"
+                      display={`${textTransform?.fontSize ?? 44}px`}
+                      min={24}
+                      max={64}
+                      step={2}
+                      onChange={(v) => updateTextTransform({ fontSize: v })}
+                      ariaLabel="Cỡ chữ"
                     />
-                  </div>
-
-                  {/* Nút Xem / Ẩn Thanh Trượt Chi Tiết */}
-                  <div className="pt-1">
-                    <button
-                      type="button"
-                      onClick={() => setShowDetailTextSliders(!showDetailTextSliders)}
-                      className="text-[10px] text-ceramic-slate hover:text-ceramic-charcoal underline cursor-pointer"
-                    >
-                      {showDetailTextSliders ? '▲ Thu gọn thanh trượt số' : '▼ Hiện thanh trượt số chi tiết'}
-                    </button>
-                    {showDetailTextSliders && (
-                      <div className="space-y-2 mt-2 pt-2 border-t border-ceramic-border/50 text-[11px]">
-                        <div>
-                          <div className="flex justify-between">
-                            <span>Vị trí dọc (Y):</span>
-                            <span>{textTransform?.yPercent ?? 82}%</span>
-                          </div>
-                          <input
-                            type="range"
-                            min="0"
-                            max="100"
-                            step="1"
-                            value={textTransform?.yPercent ?? 82}
-                            onChange={(e) => setTextTransform(prev => ({ ...prev, yPercent: parseInt(e.target.value, 10) }))}
-                            className="w-full accent-ceramic-terracotta cursor-pointer"
-                          />
-                        </div>
-                        <div>
-                          <div className="flex justify-between">
-                            <span>Xoay quanh thân (X):</span>
-                            <span>{textTransform?.rotationAngle ?? 0}°</span>
-                          </div>
-                          <input
-                            type="range"
-                            min="-180"
-                            max="180"
-                            step="5"
-                            value={textTransform?.rotationAngle ?? 0}
-                            onChange={(e) => setTextTransform(prev => ({ ...prev, rotationAngle: parseInt(e.target.value, 10) }))}
-                            className="w-full accent-ceramic-terracotta cursor-pointer"
-                          />
-                        </div>
-                      </div>
-                    )}
+                    <AlignSlider
+                      label="Vị trí dọc"
+                      value={textTransform?.yPercent ?? 82}
+                      display={`${textTransform?.yPercent ?? 82}%`}
+                      min={0}
+                      max={100}
+                      step={1}
+                      onChange={(v) => updateTextTransform({ yPercent: v })}
+                      ariaLabel="Vị trí dọc của dòng chữ"
+                    />
+                    <AlignSlider
+                      label="Xoay quanh thân"
+                      value={textTransform?.rotationAngle ?? 0}
+                      display={`${textTransform?.rotationAngle ?? 0}°`}
+                      min={-180}
+                      max={180}
+                      step={5}
+                      onChange={(v) => updateTextTransform({ rotationAngle: v })}
+                      ariaLabel="Xoay dòng chữ quanh thân"
+                    />
+                    <AlignSlider
+                      label="Độ nghiêng chữ"
+                      value={textTransform?.rotation ?? 0}
+                      display={`${textTransform?.rotation ?? 0}°`}
+                      min={-30}
+                      max={30}
+                      step={1}
+                      onChange={(v) => updateTextTransform({ rotation: v })}
+                      ariaLabel="Độ nghiêng của dòng chữ"
+                    />
+                    <NudgePad
+                      onNudge={nudgeText}
+                      onCenter={() => updateTextTransform({
+                        rotationAngle: 0,
+                        yPercent: defaultTextYPercent(isBottomText ? 'bottom' : 'belly'),
+                      })}
+                      centerTitle="Căn chữ chính giữa mặt trước"
+                    />
                   </div>
                 </div>
               )}
             </div>
-          )}
+          </div>
         </div>
       </div>
 
-      {/* Giá ước tính & thao tác */}
-      <div className="p-6 border-t border-ceramic-border bg-ceramic-paper space-y-3">
+      {/* Giá ước tính & thao tác — action bar is pinned at the bottom of the
+          panel while the settings above scroll independently. */}
+      <div className="p-5 border-t border-ceramic-border bg-ceramic-paper space-y-3 flex-shrink-0">
         <div className="flex items-baseline justify-between border-b border-ceramic-border/50 pb-3">
           <span className="text-[11px] font-mono text-ceramic-slate uppercase">
             ƯỚC TÍNH PHÍ CHẾ TÁC:
           </span>
-          <span className="font-editorial text-2xl font-bold text-ceramic-terracotta">
-            {currentPrice.toLocaleString('vi-VN')}₫
+          <span className="font-editorial text-2xl font-bold tabular-nums text-ceramic-terracotta">
+            {animatedPrice.toLocaleString('vi-VN')}₫
           </span>
         </div>
 
@@ -990,9 +1112,10 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
             variant="primary"
             size="md"
             onClick={handleDirectCheckout}
-            className="rounded-xl py-3 font-semibold shadow-paper"
+            className="rounded-xl py-3 font-semibold shadow-paper gap-1.5"
           >
-            Đặt Chế Tác →
+            <span>Đặt Chế Tác</span>
+            <Icon name="arrowRight" size={14} />
           </Button>
         </div>
 
@@ -1009,9 +1132,7 @@ export default function RightSidebar({ onClose, onGetSnapshot, modelScale = 1, o
             flex items-center justify-center gap-1.5
           "
         >
-          <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 9h12m-6 6h.01M9 18a3 3 0 100-6 3 3 0 000 6zm6 0a3 3 0 100-6 3 3 0 000 6z" />
-          </svg>
+          <Icon name="calendar" size={14} className="flex-shrink-0" />
           Đặt lịch ngắm mẫu
         </button>
       </div>

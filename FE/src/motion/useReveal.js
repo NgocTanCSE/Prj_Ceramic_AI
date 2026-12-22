@@ -30,6 +30,15 @@ function revealNow(node) {
   node.classList.add('reveal-in');
 }
 
+function applyDelay(node, index, stagger, baseDelay) {
+  const step = node.dataset.revealStep;
+  if (step !== undefined && step !== '') {
+    node.style.setProperty('--reveal-delay', `${baseDelay + Number(step) * stagger}ms`);
+  } else if (stagger > 0) {
+    node.style.setProperty('--reveal-delay', `${baseDelay + Math.min(index, 8) * stagger}ms`);
+  }
+}
+
 function makeController(root, scroller) {
   const callbacks = new Map();
   const pending = new Set();
@@ -75,15 +84,15 @@ function makeController(root, scroller) {
     callbacks,
     pending,
     track(node, index, stagger, baseDelay) {
-      const step = node.dataset.revealStep;
-      if (step !== undefined && step !== '') {
-        node.style.setProperty('--reveal-delay', `${baseDelay + Number(step) * stagger}ms`);
-      } else if (stagger > 0) {
-        node.style.setProperty('--reveal-delay', `${baseDelay + Math.min(index, 8) * stagger}ms`);
-      }
+      applyDelay(node, index, stagger, baseDelay);
       callbacks.set(node, () => revealNow(node));
       pending.add(node);
       observer.observe(node);
+    },
+    untrack(node) {
+      callbacks.delete(node);
+      pending.delete(node);
+      observer.unobserve(node);
     },
     destroy() {
       if (frame) cancelAnimationFrame(frame);
@@ -133,8 +142,10 @@ export function useReveal(options = {}, deps = []) {
     const viewport = window.innerHeight || 0;
 
     nodes.forEach((node, index) => {
-      // Already in view at mount: skip the wait entirely.
+      // Already in view at mount: reveal immediately, still honouring the
+      // per-node stagger so first-fold content cascades instead of popping.
       if (node.getBoundingClientRect().top < viewport * TRIGGER_RATIO) {
+        applyDelay(node, index, stagger, baseDelay);
         revealNow(node);
         return;
       }
@@ -142,10 +153,7 @@ export function useReveal(options = {}, deps = []) {
     });
 
     return () => {
-      nodes.forEach((node) => {
-        controller.callbacks.delete(node);
-        controller.pending.delete(node);
-      });
+      nodes.forEach((node) => controller.untrack(node));
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [root, selector, stagger, baseDelay, ...deps]);

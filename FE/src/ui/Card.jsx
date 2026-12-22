@@ -18,6 +18,7 @@ import { useToast } from '../contexts/ToastContext';
 import { useDesign } from '../contexts/DesignContext';
 import { useNavigation } from '../contexts/NavigationContext';
 import { cn } from '../lib/utils';
+import Icon from './Icon';
 
 export default function Card({
   children,
@@ -139,7 +140,7 @@ export function ProductCard({ product, index, onSelect }) {
           )}
 
           <div className="flex items-center gap-1.5 pt-0.5 font-mono text-xs text-ceramic-slate">
-            <span className="text-sm leading-none text-ceramic-terracotta">★</span>
+            <Icon name="star" size={13} className="flex-shrink-0 text-ceramic-terracotta" />
             <span className="font-semibold text-ceramic-charcoal">{ratingValue}</span>
             <span className="text-[11px] text-ceramic-slate/70">({reviews} đánh giá)</span>
           </div>
@@ -170,10 +171,8 @@ export function ProductCard({ product, index, onSelect }) {
                 title="Thêm sản phẩm thành phẩm vào giỏ hàng để đặt mua ngay"
                 className="flex items-center justify-center gap-1.5 rounded-full border border-ceramic-terracotta px-2.5 py-1.5 text-xs font-medium text-ceramic-terracotta shadow-paper transition-all duration-200 hover:bg-ceramic-terracotta hover:text-ceramic-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-95"
               >
-                <svg className="h-3.5 w-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M16 11V7a4 4 0 00-8 0v4M5 9h14l1 12H4L5 9z" />
-                </svg>
-                <span className="truncate">+ Giỏ</span>
+                <Icon name="bag" size={14} className="flex-shrink-0" />
+                <span className="truncate">Giỏ</span>
               </button>
 
               <button
@@ -182,9 +181,7 @@ export function ProductCard({ product, index, onSelect }) {
                 title="Đặt lịch ngắm mẫu gốm trực tiếp tại xưởng — hệ thống sẽ chuyển đến trang đặt lịch"
                 className="flex items-center justify-center gap-1.5 rounded-full border border-ceramic-terracotta px-2.5 py-1.5 text-xs font-medium text-ceramic-terracotta shadow-paper transition-all duration-200 hover:bg-ceramic-terracotta hover:text-ceramic-paper focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 active:scale-95"
               >
-                <svg className="h-3.5 w-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M8 7V3m8 4V3m-9 9h12m-6 6h.01M9 18a3 3 0 100-6 3 3 0 000 6z" />
-                </svg>
+                <Icon name="calendar" size={14} className="flex-shrink-0" />
                 <span className="truncate">Đặt lịch</span>
               </button>
             </div>

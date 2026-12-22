@@ -423,3 +423,56 @@ await input.evaluate((el, v) => {
 Gán thẳng `el.value = v` thì React bỏ qua (nó theo dõi setter trên prototype);
 native setter + `input` thì React nhận. Đây là hai chiều của cùng một cạm bẫy —
 `fill` không đi qua React khi animate, `el.value` không đi qua React bao giờ.
+
+---
+
+## S13. Kéo & căn chỉnh họa văn/chữ khắc phải tương đối theo điểm chạm, không chặn xoay gốm
+
+**Triệu chứng (phản hồi người dùng):** thêm họa văn/chữ vào mô hình 3D rất khó
+dùng — kéo bị nhảy, muốn xoay gốm phải thoát chế độ kéo, nút "Đáy Chân Mộc"
+không làm gì, họa văn chỉ có thanh trượt kích cỡ chứ không có căn chỉnh.
+
+**Nguyên nhân gốc (4 lỗi chồng nhau):**
+
+1. `applyDecalFromPointer(..., snap=true)` đặt tâm decal **trùng toạ độ con trỏ**
+   ngay khi vừa nhấn chuột, rồi dùng `uv.x/uv.y` tuyệt đối. Với phôi GLB từ ảnh,
+   trục `v` bị ngược dọc ⇒ kéo lên thì họa văn đi xuống, và mỗi lần nhấn là một
+   lần "teleport".
+2. Ở chế độ `drag-pattern`/`drag-text`, mọi cú kéo trên canvas (kể cả ngoài thân
+   gốm) đều bị chặn để kéo decal ⇒ không thể xoay sang mặt khác mà không bấm tắt
+   chế độ.
+3. `placement: 'bottom'` chỉ đổi `defaultTextCy`, nhưng `yPercent` luôn có giá
+   trị (82) nên `textCy` không bao giờ đọc `defaultTextCy` ⇒ nút Mặt Khắc no-op.
+4. Bảng Họa Tiết không có nút bật kéo trực tiếp/không có thanh trượt vị trí,
+   còn thanh trượt số của chữ bị giấu sau một cú bấm phụ.
+
+**Luật:**
+
+- Kéo decal phải **cộng phần dịch chuyển tương đối** vào vị trí hiện tại
+  (`decalDrag` giữ giá trị float, chỉ làm tròn khi ghi state) — nhấn giữ không
+  làm decal nhảy. Vị trí điểm chạm suy từ **điểm raycast thật**:
+  - `yPercent = (1 − (localY − box.min.y)/(box.max.y − box.min.y)) · 100`
+    (bbox local của chính mesh, đúng cho cả phôi tham số lẫn GLB),
+  - `rotationAngle = atan2(groupLocalX, groupLocalZ)` (đúng quy ước
+    `computeDecalPlacement`: u=0.5 → +Z chính diện, tăng góc → sang phải).
+  Không dùng `uv.x/uv.y` để suy vị trí kéo.
+- Ở chế độ kéo, chỉ **raycast vào mesh decal** (`getDecalMeshes`, lọc theo
+  `decal-text` / còn lại) mới bắt đầu kéo; nhấn-ra-vùng-khác vẫn orbit gốm như
+  thường. `Shift + kéo` luôn orbit. `Alt + kéo` (chế độ thường) vẫn kéo được từ
+  bất kỳ đâu trên thân. Con trỏ đổi `grab` / `move` (trên decal) / `grabbing`.
+- Mọi thao tác căn chỉnh phải có trong bảng, không giấu sau nút phụ:
+  Họa tiết và Chữ đều có nút **Kéo ... trên 3D**, thanh trượt Vị trí dọc / Xoay
+  quanh thân / Kích cỡ (chữ: Cỡ chữ + Độ nghiêng), cụm nút mũi tên tinh chỉnh
+  (±5° ngang, ±2% dọc) và nút **Giữa** + **Về mặc định**.
+- Nút chọn mặt khắc phải ghi thẳng `yPercent` mặc định (thân trước 82, đáy 92)
+  để bấm là thấy đổi; trạng thái active suy từ `placement` **hoặc** ngưỡng
+  `yPercent ≥ 88`.
+- Lớp nền tối của banner dùng opacity hợp lệ của Tailwind (`/95`, không phải
+  `/92` — `/92` không được sinh CSS nên banner trắng chữ trắng, không đọc được).
+
+**Bằng chứng đo được (R13, trên `:3300`):** kéo họa văn lên-phải: y 40 → 40
+(không nhảy khi nhấn) → 36, góc 0° → 15°; kéo chữ: y 82 → 82 → 77, góc 0° → 10°;
+kéo vùng trống trong chế độ kéo vẫn xoay gốm (yaw 0 → 1.78 rad); bấm Đáy Chân
+Mộc → y 92, Thân Trước → y 82. Test canh: `studio.spec.js` → "Căn chỉnh họa văn
+& chữ khắc: thanh trượt, nút mũi tên, chế độ kéo"; các test cũ
+"chọn họa tiết.../nhập chữ khắc..." vẫn xanh.

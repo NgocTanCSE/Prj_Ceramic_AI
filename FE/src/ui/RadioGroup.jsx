@@ -14,6 +14,7 @@
 
 import React from 'react';
 import { cn } from '../lib/utils';
+import Icon from './Icon';
 
 /**
  * Accessible single-choice group.
@@ -46,11 +47,11 @@ export default function RadioGroup({
           <label
             key={opt.value}
             className={cn(
-              'relative flex cursor-pointer items-center gap-3 rounded-xl border-2 p-4 text-left transition-all duration-200',
+              'relative flex cursor-pointer items-center gap-3 rounded-xl border-2 p-4 text-left transition-all duration-200 active:scale-[0.99]',
               'has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-ceramic-terracotta has-[:focus-visible]:ring-offset-2',
               selected
                 ? 'border-ceramic-terracotta bg-ceramic-paper shadow-card ring-1 ring-ceramic-terracotta/20'
-                : 'border-ceramic-border bg-ceramic-cream hover:border-ceramic-terracotta'
+                : 'border-ceramic-border bg-ceramic-cream hover:-translate-y-0.5 hover:border-ceramic-terracotta'
             )}
           >
             <input
@@ -76,10 +77,8 @@ export default function RadioGroup({
               )}
             </div>
             {selected && (
-              <div className="flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-ceramic-terracotta text-ceramic-paper">
-                <svg width="10" height="10" viewBox="0 0 10 10" fill="currentColor">
-                  <path d="M8 2L3.5 6.5L2 5L1 6L3.5 8.5L9 3.5L8 2Z" />
-                </svg>
+              <div className="animate-pop flex h-5 w-5 flex-shrink-0 items-center justify-center rounded-full bg-ceramic-terracotta text-ceramic-paper">
+                <Icon name="check" size={11} />
               </div>
             )}
           </label>

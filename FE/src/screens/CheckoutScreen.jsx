@@ -12,7 +12,7 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useId } from 'react';
 import confetti from 'canvas-confetti';
 import { useCart } from '../contexts/CartContext';
 import { useDesign } from '../contexts/DesignContext';
@@ -21,8 +21,10 @@ import { WORKSHOP_SLOTS, WORKSHOP_PRICE_PER_PERSON } from '../data/workshopSlots
 import { usePersistentForm } from '../hooks/usePersistentForm';
 import { generateOrthographicViews } from '../utils/orthographicRenderer';
 import Button from '../ui/Button';
+import Icon from '../ui/Icon';
 import PageShell, { PageHeader } from '../components/PageShell';
-import { useReveal } from '../motion';
+import { useReveal, useCountUp } from '../motion';
+import { scrollToTop } from '../motion/scrollToTop';
 
 const MONO_LABEL = 'font-mono text-[11px] uppercase tracking-wider text-ceramic-slate';
 
@@ -91,6 +93,10 @@ export default function CheckoutScreen() {
     }
   }, [currentItem]);
 
+  useEffect(() => {
+    if (confirmedData) scrollToTop();
+  }, [confirmedData]);
+
   const [shippingForm, setShippingForm] = usePersistentForm(
     'ceramic_checkout_shipping',
     { name: '', phone: '', address: '', notes: '' }
@@ -106,6 +112,7 @@ export default function CheckoutScreen() {
   const shippingFee = checkoutItems.length > 0 ? 30000 : 0;
   const workshopTotal = WORKSHOP_PRICE_PER_PERSON * workshopForm.attendees;
   const totalPrice = isDelivery ? totalItemPrice + shippingFee : workshopTotal;
+  const animatedHeaderTotal = useCountUp(isDelivery ? totalItemPrice + shippingFee : workshopTotal, { duration: 480 });
 
   const validatePhone = (val) => {
     if (!val || typeof val !== 'string') return false;
@@ -115,8 +122,10 @@ export default function CheckoutScreen() {
 
   const validateDate = (val) => {
     if (!val || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
-    const d = new Date(val);
-    return !isNaN(d.getTime()) && d > new Date();
+    const d = new Date(`${val}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return !isNaN(d.getTime()) && d >= today;
   };
 
   const triggerSuccessConfetti = () => {
@@ -188,7 +197,13 @@ export default function CheckoutScreen() {
         const data = await res.json();
         if (data.success) {
           triggerSuccessConfetti();
-          setConfirmedData({ type: 'order', data: data.order });
+          const snapshot = {
+            items: checkoutItems,
+            currentItem,
+            totalPrice,
+            paymentMethod,
+          };
+          setConfirmedData({ type: 'order', data: data.order, snapshot });
           if (removeSelectedItems) {
             removeSelectedItems();
           } else {
@@ -218,15 +233,26 @@ export default function CheckoutScreen() {
         const data = await res.json();
         if (data.success) {
           triggerSuccessConfetti();
-          setConfirmedData({ type: 'workshop', data: data.booking });
+          const snapshot = {
+            items: checkoutItems,
+            currentItem,
+            totalPrice,
+            paymentMethod,
+          };
+          setConfirmedData({ type: 'workshop', data: data.booking, snapshot });
           clearCart();
         } else {
           throw new Error(data.message || 'Lỗi đặt workshop');
         }
       }
     } catch (err) {
-      // Surface the real failure instead of fabricating a local success.
-      const msg = err?.message || 'Lỗi không xác định. Vui lòng thử lại.';
+      // Surface a friendly failure instead of raw "Failed to fetch" and never
+      // fabricate a local success.
+      const raw = err?.message || '';
+      const isNetworkError = err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
+      const msg = isNetworkError
+        ? 'Không kết nối được máy chủ xưởng gốm. Vui lòng kiểm tra kết nối và thử lại.'
+        : (raw || 'Lỗi không xác định. Vui lòng thử lại.');
       console.error('[Checkout] submission error:', err);
       setFormErrors((prev) => ({ ...prev, submit: msg }));
     } finally {
@@ -241,16 +267,16 @@ export default function CheckoutScreen() {
           <div className="mx-auto max-w-3xl">
             <ConfirmationView
               data={confirmedData}
-              checkoutItems={checkoutItems}
-              currentItem={currentItem}
+              checkoutItems={confirmedData.snapshot?.items || checkoutItems}
+              currentItem={confirmedData.snapshot?.currentItem || currentItem}
               fallbackImg={fallbackImg}
-              totalPrice={totalPrice}
+              totalPrice={confirmedData.snapshot?.totalPrice ?? totalPrice}
               onBackHome={() => setActiveTab('home')}
               onNewDesign={() => setActiveTab('studio-3d')}
             />
           </div>
         ) : checkoutItems.length === 0 ? (
-          <div className="mx-auto max-w-xl">
+          <div className="swap-enter mx-auto max-w-xl">
             <PageHeader
               align="center"
               eyebrow="Phiếu giao kết chế tác"
@@ -269,13 +295,14 @@ export default function CheckoutScreen() {
         ) : (
           <>
             <PageHeader
+              className="reveal"
               level={1}
               eyebrow="Phiếu giao kết chế tác"
               title="Hoàn tất đơn gốm tại lò Biên Hòa"
               dek="Chọn cách nhận sản phẩm, để lại thông tin liên hệ và xác nhận thanh toán với xưởng."
               actions={
-                <span className={MONO_LABEL}>
-                  {totalItemCount} món · {(isDelivery ? totalItemPrice + shippingFee : workshopTotal).toLocaleString('vi-VN')}₫
+                <span className={`${MONO_LABEL} tabular-nums`}>
+                  {totalItemCount} món · {animatedHeaderTotal.toLocaleString('vi-VN')}₫
                 </span>
               }
             />
@@ -316,7 +343,7 @@ export default function CheckoutScreen() {
                 </div>
               </div>
 
-              <div className="reveal space-y-6 lg:sticky lg:top-6 lg:col-span-5" data-reveal-step="3">
+              <div data-lenis-prevent className="reveal space-y-6 lg:col-span-5 sticky-panel" data-reveal-step="3">
                 <PaymentSection
                   fulfillmentType={fulfillmentType}
                   paymentMethod={paymentMethod}
@@ -350,9 +377,10 @@ function ItemSummaryDocket({ checkoutItems, currentItem, fallbackImg, onEditCart
           <button
             type="button"
             onClick={onEditCart}
-            className="link-sweep flex cursor-pointer items-center gap-1 font-mono text-xs text-ceramic-slate transition-colors hover:text-ceramic-terracotta"
+            className="link-sweep group flex cursor-pointer items-center gap-1.5 font-mono text-xs text-ceramic-slate transition-colors hover:text-ceramic-terracotta"
           >
-            <span>← Quay lại Giỏ hàng</span>
+            <Icon name="arrowLeft" size={14} className="transition-transform duration-200 group-hover:-translate-x-0.5" />
+            <span>Quay lại Giỏ hàng</span>
           </button>
         )}
       </div>
@@ -361,14 +389,14 @@ function ItemSummaryDocket({ checkoutItems, currentItem, fallbackImg, onEditCart
         {items.map((item, idx) => {
           const displayImage = item.image || (idx === 0 ? fallbackImg : null);
           return (
-            <div key={item.id || idx} className="flex flex-col items-start justify-between gap-4 py-4 first:pt-1 last:pb-1 md:flex-row md:items-center">
+            <div key={item.id || idx} className="group flex flex-col items-start justify-between gap-4 rounded-lg py-4 transition-colors duration-200 first:pt-1 last:pb-1 hover:bg-ceramic-cream/30 md:flex-row md:items-center">
               <div className="flex min-w-0 flex-1 items-center gap-4">
                 <div className="h-16 w-16 flex-shrink-0 overflow-hidden rounded-lg border border-ceramic-border bg-ceramic-cream">
                   {displayImage ? (
                     <img
                       src={displayImage}
                       alt={item.name}
-                      className="h-full w-full object-cover object-center"
+                      className="h-full w-full object-cover object-center transition-transform duration-500 ease-out group-hover:scale-105"
                       onError={(e) => { e.target.style.display = 'none'; }}
                     />
                   ) : (
@@ -414,14 +442,14 @@ function FulfillmentSelector({ fulfillmentType, setFulfillmentType }) {
       value: 'artisan_craft',
       label: 'Nghệ Nhân Biên Hòa Chế Tác & Giao Tận Nhà',
       description:
-        'Nghệ nhân vuột phôi theo số đo 3D, khắc chìm hoa văn, chấm men Vert de Biên Hòa truyền thống và nung lò rồng củi. Sản phẩm hoàn thiện được đóng gói gửi tận nhà.',
+        'Nghệ nhân vuốt phôi theo số đo 3D, khắc chìm hoa văn, chấm men Vert de Biên Hòa truyền thống và nung lò rồng củi. Sản phẩm hoàn thiện được đóng gói gửi tận nhà.',
       leadTime: '7 - 10 ngày nung thủ công',
     },
     {
       value: 'workshop',
       label: 'Đặt Lịch Hẹn Đến Lò Gốm Biên Hòa Tự Nặn (Workshop)',
       description:
-        'Đến trực tiếp làng gốm Tân Vạn (Biên Hòa, Đồng Nai) theo lịch hẹn. Bạn tự tay vuột phôi trên bàn xoay thực tế dưới sự hướng dẫn 1-on-1 từ nghệ nhân xưởng.',
+        'Đến trực tiếp làng gốm Tân Vạn (Biên Hòa, Đồng Nai) theo lịch hẹn. Bạn tự tay vuốt phôi trên bàn xoay thực tế dưới sự hướng dẫn 1-on-1 từ nghệ nhân xưởng.',
       leadTime: 'Chuẩn bị sẵn nguyên liệu & bàn xoay',
     },
   ];
@@ -448,7 +476,7 @@ function FulfillmentSelector({ fulfillmentType, setFulfillmentType }) {
                 }
               }}
               className={`
-                flex cursor-pointer flex-col justify-between rounded-2xl border p-6 transition-all duration-300
+                flex cursor-pointer flex-col justify-between rounded-2xl border p-6 transition-all duration-300 active:scale-[0.99]
                 hover:-translate-y-0.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta
                 ${selected
                   ? 'border-ceramic-charcoal bg-ceramic-paper ring-1 ring-ceramic-charcoal/30 shadow-card'
@@ -467,7 +495,7 @@ function FulfillmentSelector({ fulfillmentType, setFulfillmentType }) {
               </div>
 
               <div className="flex items-center gap-2 border-t border-ceramic-border pt-3 font-mono text-[11px] text-ceramic-slate">
-                <span className="text-ceramic-terracotta">⏱</span>
+                <Icon name="clock" size={13} className="flex-shrink-0 text-ceramic-terracotta" />
                 <span>{opt.leadTime}</span>
               </div>
             </div>
@@ -496,7 +524,6 @@ function ShippingForm({ form, setForm, errors }) {
           onChange={(v) => setForm({ ...form, name: v })}
           error={errors.name}
           type="text"
-          symbol="N"
         />
         <FormInput
           label="Số điện thoại liên lạc"
@@ -505,7 +532,6 @@ function ShippingForm({ form, setForm, errors }) {
           onChange={(v) => setForm({ ...form, phone: v })}
           error={errors.phone}
           type="tel"
-          symbol="S"
         />
       </div>
 
@@ -517,7 +543,6 @@ function ShippingForm({ form, setForm, errors }) {
         error={errors.address}
         placeholder="Số nhà, tên phố, phường/xã, quận/huyện, tỉnh/thành phố..."
         type="text"
-        symbol="A"
       />
 
       <FormTextarea
@@ -549,7 +574,6 @@ function WorkshopForm({ form, setForm, errors, slots }) {
           onChange={(v) => setForm({ ...form, name: v })}
           error={errors.wName}
           type="text"
-          symbol="N"
         />
         <FormInput
           label="Số điện thoại"
@@ -558,7 +582,6 @@ function WorkshopForm({ form, setForm, errors, slots }) {
           onChange={(v) => setForm({ ...form, phone: v })}
           error={errors.wPhone}
           type="tel"
-          symbol="S"
         />
       </div>
 
@@ -568,7 +591,6 @@ function WorkshopForm({ form, setForm, errors, slots }) {
         onChange={(v) => setForm({ ...form, email: v })}
         type="email"
         placeholder="ten@email.com"
-        symbol="M"
       />
 
       <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-3">
@@ -579,6 +601,7 @@ function WorkshopForm({ form, setForm, errors, slots }) {
           onChange={(v) => setForm({ ...form, date: v })}
           error={errors.date}
           type="date"
+          min={new Date().toISOString().slice(0, 10)}
         />
 
         <div className="md:col-span-1">
@@ -598,7 +621,7 @@ function WorkshopForm({ form, setForm, errors, slots }) {
             ))}
           </select>
           {errors.timeSlot && (
-            <p className="mt-1 font-mono text-[10px] text-ceramic-charcoal">{errors.timeSlot}</p>
+            <p className="animate-slide-down mt-1 font-mono text-[10px] text-ceramic-terracotta">{errors.timeSlot}</p>
           )}
         </div>
 
@@ -618,7 +641,7 @@ function WorkshopForm({ form, setForm, errors, slots }) {
             aria-label="Số lượng khách tham gia"
           />
           {errors.attendees && (
-            <p className="mt-1 font-mono text-[10px] text-ceramic-charcoal">{errors.attendees}</p>
+            <p className="animate-slide-down mt-1 font-mono text-[10px] text-ceramic-terracotta">{errors.attendees}</p>
           )}
         </div>
       </div>
@@ -647,6 +670,7 @@ function PaymentSection({
   isSubmitting,
   formErrors = {},
 }) {
+  const animatedTotal = useCountUp(totalPrice, { duration: 480 });
   const paymentOptions = [
     { value: 'cod', label: 'Thanh Toán Khi Nhận Hàng', code: 'COD' },
     { value: 'momo', label: 'Momo QR', code: 'MOMO' },
@@ -674,7 +698,7 @@ function PaymentSection({
             <label
               key={opt.value}
               className={`
-                flex cursor-pointer items-center justify-between border p-3 transition-all duration-200
+                flex cursor-pointer items-center justify-between border p-3 transition-all duration-200 active:scale-[0.99]
                 ${isSelected
                   ? 'border-ceramic-charcoal bg-ceramic-cream ring-1 ring-ceramic-charcoal/30'
                   : 'border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta'
@@ -715,7 +739,7 @@ function PaymentSection({
 
         {shippingFee > 0 && fulfillmentType === 'artisan_craft' && (
           <div className="flex justify-between text-ceramic-slate">
-            <span>Phí đóng gáp hộp mộc & bảo hiểm:</span>
+            <span>Phí đóng gói hộp mộc & bảo hiểm:</span>
             <span className="font-medium text-ceramic-charcoal">{shippingFee.toLocaleString('vi-VN')}₫</span>
           </div>
         )}
@@ -725,7 +749,7 @@ function PaymentSection({
             TỔNG CỘNG THANH TOÁN:
           </span>
           <span className="font-editorial text-2xl font-bold tabular-nums">
-            {totalPrice.toLocaleString('vi-VN')}₫
+            {animatedTotal.toLocaleString('vi-VN')}₫
           </span>
         </div>
       </div>
@@ -772,10 +796,10 @@ function PaymentSection({
               </div>
               <div className="space-y-1 text-center">
                 <div className="font-editorial text-xl font-bold tabular-nums text-ceramic-terracotta">
-                  {totalPrice.toLocaleString('vi-VN')}₫
+                  {animatedTotal.toLocaleString('vi-VN')}₫
                 </div>
                 <div className="font-mono text-[10px] text-ceramic-slate">
-                  Nhập số tiền: {totalPrice.toLocaleString('vi-VN')}₫
+                  Nhập số tiền: {animatedTotal.toLocaleString('vi-VN')}₫
                 </div>
               </div>
             </div>
@@ -805,7 +829,7 @@ function PaymentSection({
                 THANH TOÁN KHI NHẬN HÀNG
               </div>
               <div className="font-editorial text-xl font-bold tabular-nums text-ceramic-terracotta">
-                {totalPrice.toLocaleString('vi-VN')}₫
+                {animatedTotal.toLocaleString('vi-VN')}₫
               </div>
               <div className="font-mono text-[10px] text-ceramic-slate">
                 Bạn sẽ thanh toán tiền mặt khi nhận được sản.
@@ -816,8 +840,9 @@ function PaymentSection({
       </div>
 
       {formErrors.submit && (
-        <div className="rounded border border-ceramic-border bg-ceramic-cream/30 p-3 font-mono text-[11px] text-ceramic-charcoal">
-          ⚠ {formErrors.submit}
+        <div className="animate-slide-down flex items-start gap-2 rounded border border-ceramic-border bg-ceramic-cream/30 p-3 font-mono text-[11px] text-ceramic-charcoal" role="alert">
+          <Icon name="alert" size={14} className="mt-0.5 flex-shrink-0 text-ceramic-terracotta" />
+          <span>{formErrors.submit}</span>
         </div>
       )}
 
@@ -829,8 +854,15 @@ function PaymentSection({
         type="submit"
         className="sheen py-4 font-mono text-xs uppercase tracking-widest"
       >
-        <span className="flex items-center justify-center gap-1.5">
-          <span>✓</span>
+        <span className="flex items-center justify-center gap-2">
+          {isSubmitting ? (
+            <span
+              className="h-3.5 w-3.5 rounded-full border-2 border-ceramic-paper border-t-transparent animate-spin"
+              aria-hidden="true"
+            />
+          ) : (
+            <Icon name="check" size={14} />
+          )}
           <span>
             {isSubmitting
               ? 'Đang lập biên nhận...'
@@ -851,12 +883,12 @@ function ConfirmationView({ data, currentItem, totalPrice, onBackHome, onNewDesi
 
   return (
     <div className="page-enter space-y-8 rounded-2xl border border-ceramic-border bg-ceramic-paper p-8 text-center md:p-12">
-      <div className="mx-auto flex h-16 w-16 select-none items-center justify-center border-2 border-ceramic-terracotta font-editorial text-2xl font-bold text-ceramic-terracotta">
+      <div className="animate-seal mx-auto flex h-16 w-16 select-none items-center justify-center border-2 border-ceramic-terracotta font-editorial text-2xl font-bold text-ceramic-terracotta">
         ấn
       </div>
 
       {displayImage && (
-        <div className="flex justify-center">
+        <div className="animate-scale-in flex justify-center">
           <div className="h-24 w-24 overflow-hidden border-2 border-ceramic-border bg-ceramic-cream">
             <img
               src={displayImage}
@@ -868,7 +900,7 @@ function ConfirmationView({ data, currentItem, totalPrice, onBackHome, onNewDesi
         </div>
       )}
 
-      <div className="mx-auto max-w-lg space-y-2">
+      <div className="animate-rise mx-auto max-w-lg space-y-2" style={{ animationDelay: '110ms' }}>
         <div className="font-mono text-[11px] uppercase tracking-widest text-ceramic-terracotta">
           {isOrder
             ? 'ĐÃ TIẾP NHẬN PHIẾU CHẾ TÁC GỐM ĐỘC BẢN'
@@ -887,7 +919,7 @@ function ConfirmationView({ data, currentItem, totalPrice, onBackHome, onNewDesi
         </p>
       </div>
 
-      <div className="mx-auto max-w-md space-y-2 border border-ceramic-border bg-ceramic-cream p-5 text-left font-mono text-xs">
+      <div className="animate-rise mx-auto max-w-md space-y-2 border border-ceramic-border bg-ceramic-cream p-5 text-left font-mono text-xs" style={{ animationDelay: '190ms' }}>
         <div className="flex justify-between">
           <span className="text-ceramic-slate">MẪU GỐM:</span>
           <span className="font-bold text-ceramic-charcoal">{currentItem?.name || 'Sản phẩm gốm'}</span>
@@ -904,7 +936,7 @@ function ConfirmationView({ data, currentItem, totalPrice, onBackHome, onNewDesi
         </div>
       </div>
 
-      <div className="flex flex-col items-center justify-center gap-3 pt-2 sm:flex-row">
+      <div className="animate-rise flex flex-col items-center justify-center gap-3 pt-2 sm:flex-row" style={{ animationDelay: '270ms' }}>
         <Button variant="primary" size="md" onClick={onBackHome}>
           Về Trang Chủ Làng Gốm
         </Button>
@@ -916,47 +948,52 @@ function ConfirmationView({ data, currentItem, totalPrice, onBackHome, onNewDesi
   );
 }
 
-function FormInput({ label, type, value, onChange, error, required, symbol, placeholder }) {
+function FormInput({ label, type, value, onChange, error, required, placeholder, min, max }) {
+  const id = useId();
   return (
     <div className="space-y-1 text-xs">
-      <label className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate">
+      <label
+        htmlFor={id}
+        className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate"
+      >
         {label}
         {required && <span className="text-ceramic-terracotta">*</span>}
       </label>
-      <div className="relative">
-        <div
-          className="pointer-events-none absolute left-3 top-1/2 flex h-4 w-4 -translate-y-1/2 flex-shrink-0 items-center justify-center rounded-full bg-ceramic-terracotta/10 text-[9px] font-bold text-ceramic-terracotta"
-          aria-hidden="true"
-        >
-          {symbol || '•'}
-        </div>
-        <input
-          type={type}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          className={`
-            w-full border py-2.5 pl-9 pr-3.5 font-body text-xs
-            ${error
-              ? 'border-ceramic-terracotta bg-ceramic-cream/30 focus:border-ceramic-terracotta'
-              : 'border-ceramic-border bg-ceramic-cream focus:border-ceramic-terracotta'
-            }
-            text-ceramic-charcoal transition-colors placeholder-ceramic-slate focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta
-          `}
-        />
-      </div>
-      {error && <p className="font-mono text-[10px] text-ceramic-charcoal">{error}</p>}
+      <input
+        id={id}
+        type={type}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        min={min}
+        max={max}
+        aria-invalid={error ? 'true' : 'false'}
+        className={`
+          w-full border px-3.5 py-2.5 font-body text-xs
+          ${error
+            ? 'border-ceramic-terracotta bg-ceramic-cream/30 focus:border-ceramic-terracotta'
+            : 'border-ceramic-border bg-ceramic-cream focus:border-ceramic-terracotta'
+          }
+          text-ceramic-charcoal transition-colors placeholder-ceramic-slate focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta
+        `}
+      />
+      {error && <p className="animate-slide-down font-mono text-[10px] text-ceramic-terracotta" role="alert">{error}</p>}
     </div>
   );
 }
 
 function FormTextarea({ label, value, onChange, rows = 3, placeholder }) {
+  const id = useId();
   return (
     <div className="space-y-1 text-xs">
-      <label className="block font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate">
+      <label
+        htmlFor={id}
+        className="block font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate"
+      >
         {label}
       </label>
       <textarea
+        id={id}
         rows={rows}
         value={value}
         onChange={(e) => onChange(e.target.value)}

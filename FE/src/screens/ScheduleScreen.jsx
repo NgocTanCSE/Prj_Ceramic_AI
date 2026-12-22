@@ -12,15 +12,17 @@
 // See the License for the specific language governing permissions and
 // limitations under the License.
 
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useId } from 'react';
 import { useNavigation } from '../contexts/NavigationContext';
 import { useToast } from '../contexts/ToastContext';
 import { useDesign } from '../contexts/DesignContext';
 import { usePersistentForm } from '../hooks/usePersistentForm';
 import { WORKSHOP_VENUE } from '../data/workshopSlots';
 import Button from '../ui/Button';
+import Icon from '../ui/Icon';
 import PageShell, { PageHeader } from '../components/PageShell';
-import { useReveal, useMagnetic } from '../motion';
+import { useReveal, useMagnetic, useCountUp } from '../motion';
+import { scrollToTop } from '../motion/scrollToTop';
 
 let productsCache = null;
 function useLazyProducts() {
@@ -55,8 +57,14 @@ const VISIT_SLOTS = [
   '08:30 - 10:30 (Sáng)',
   '10:30 - 12:30 (Trưa)',
   '14:00 - 16:00 (Chiều)',
-  '16:00 - 18:00 (Hoàng hôm)',
+  '16:00 - 18:00 (Hoàng hôn)',
 ];
+
+const todayISO = () => {
+  const now = new Date();
+  const offset = now.getTimezoneOffset();
+  return new Date(now.getTime() - offset * 60 * 1000).toISOString().slice(0, 10);
+};
 
 export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE_URL || 'http://localhost:5000' }) {
   const revealRef = useReveal({ stagger: 70 });
@@ -92,9 +100,16 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
   };
 
   const validateDate = (val) => {
-    if (!val || typeof val !== 'string') return false;
-    return !isNaN(Date.parse(val));
+    if (!val || !/^\d{4}-\d{2}-\d{2}$/.test(val)) return false;
+    const picked = new Date(`${val}T00:00:00`);
+    const today = new Date();
+    today.setHours(0, 0, 0, 0);
+    return !isNaN(picked.getTime()) && picked >= today;
   };
+
+  useEffect(() => {
+    if (confirmed) scrollToTop();
+  }, [confirmed]);
 
   const triggerConfetti = async () => {
     try {
@@ -169,7 +184,11 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
         throw new Error(data.message || 'Lỗi đặt lịch');
       }
     } catch (err) {
-      const msg = err?.message || 'Lỗi không xác định. Vui lòng thử lại.';
+      const raw = err?.message || '';
+      const isNetworkError = err instanceof TypeError || /failed to fetch|networkerror|load failed/i.test(raw);
+      const msg = isNetworkError
+        ? 'Không kết nối được máy chủ xưởng gốm. Vui lòng kiểm tra kết nối và thử lại.'
+        : (raw || 'Lỗi không xác định. Vui lòng thử lại.');
       console.error('[Schedule] submission error:', err);
       setFormErrors((prev) => ({ ...prev, submit: msg }));
     } finally {
@@ -181,7 +200,15 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
     return (
       <div className="h-full w-full bg-ceramic-paper text-ceramic-charcoal">
         <PageShell width="narrow" className="py-14 lg:py-20">
-          <ConfirmationView data={confirmed} onBackHome={() => setActiveTab('home')} />
+          <ConfirmationView
+            data={confirmed}
+            onBackHome={() => setActiveTab('home')}
+            onReset={() => {
+              setConfirmed(null);
+              setFormErrors({});
+              scrollToTop();
+            }}
+          />
         </PageShell>
       </div>
     );
@@ -191,6 +218,7 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
     <div ref={revealRef} className="h-full w-full bg-ceramic-paper font-body text-ceramic-charcoal">
       <PageShell className="py-14 lg:py-20">
         <PageHeader
+          className="reveal"
           level={1}
           eyebrow="ĐẶT LỊCH NGẮM MẪU TẠI XƯỞNG GỐM TÂN VẠN"
           title="Chọn buổi, chọn mẫu, gặp nghệ nhân"
@@ -204,28 +232,30 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
 
         <div className="mt-10 grid grid-cols-1 gap-6 lg:grid-cols-12 lg:gap-8">
           <div className="reveal space-y-6 lg:col-span-7" data-reveal-step="0">
-            {hasSelectedProduct ? (
-              <SelectedSampleCard
-                product={selectedProduct}
-                modelType={modelType}
-                onClear={() => {
-                  setSelectedProduct(null);
-                  setModelType('mug');
-                  setPattern('none');
-                }}
-              />
-            ) : (
-              <SamplePicker
-                products={lazyProducts}
-                onPick={(p) => {
-                  setSelectedProduct(p);
-                  setModelType(p.modelType || p.type || 'vase');
-                  setPattern('none');
-                  showToast(`Đã chọn mẫu "${p.name}"`);
-                }}
-                onOpenGallery={() => setActiveTab('gallery')}
-              />
-            )}
+            <div key={hasSelectedProduct ? 'selected' : 'picker'} className="swap-enter">
+              {hasSelectedProduct ? (
+                <SelectedSampleCard
+                  product={selectedProduct}
+                  modelType={modelType}
+                  onClear={() => {
+                    setSelectedProduct(null);
+                    setModelType('mug');
+                    setPattern('none');
+                  }}
+                />
+              ) : (
+                <SamplePicker
+                  products={lazyProducts}
+                  onPick={(p) => {
+                    setSelectedProduct(p);
+                    setModelType(p.modelType || p.type || 'vase');
+                    setPattern('none');
+                    showToast(`Đã chọn mẫu "${p.name}"`);
+                  }}
+                  onOpenGallery={() => setActiveTab('gallery')}
+                />
+              )}
+            </div>
 
             <form onSubmit={handleSubmit} className="space-y-6">
               <div className="border-t border-ceramic-border pt-4">
@@ -242,7 +272,6 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
                   onChange={(v) => setForm({ ...form, name: v })}
                   error={formErrors.name}
                   type="text"
-                  symbol="N"
                 />
                 <FormInput
                   label="Số điện thoại"
@@ -251,7 +280,6 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
                   onChange={(v) => setForm({ ...form, phone: v })}
                   error={formErrors.phone}
                   type="tel"
-                  symbol="S"
                 />
               </div>
 
@@ -262,7 +290,6 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
                 error={formErrors.email}
                 type="email"
                 placeholder="ten@email.com"
-                symbol="M"
               />
 
               <div className="grid grid-cols-1 gap-4 text-xs md:grid-cols-3">
@@ -273,6 +300,7 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
                   onChange={(v) => setForm({ ...form, date: v })}
                   error={formErrors.date}
                   type="date"
+                  min={todayISO()}
                 />
 
                 <div className="md:col-span-2">
@@ -290,7 +318,7 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
                     ))}
                   </select>
                   {formErrors.timeSlot && (
-                    <p className="mt-1 font-mono text-[10px] text-ceramic-charcoal">{formErrors.timeSlot}</p>
+                    <p className="animate-slide-down mt-1 font-mono text-[10px] text-ceramic-terracotta">{formErrors.timeSlot}</p>
                   )}
                 </div>
               </div>
@@ -309,7 +337,7 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
                   aria-label="Số lượng khách tham quan"
                 />
                 {formErrors.attendees && (
-                  <p className="mt-1 font-mono text-[10px] text-ceramic-charcoal">{formErrors.attendees}</p>
+                  <p className="animate-slide-down mt-1 font-mono text-[10px] text-ceramic-terracotta">{formErrors.attendees}</p>
                 )}
               </div>
 
@@ -398,7 +426,7 @@ export default function ScheduleScreen({ apiBase = import.meta.env.VITE_API_BASE
             </form>
           </div>
 
-          <aside className="reveal space-y-6 lg:col-span-5 lg:sticky lg:top-6 lg:self-start" data-reveal-step="1">
+          <aside data-lenis-prevent className="reveal space-y-6 lg:col-span-5 sticky-panel" data-reveal-step="1">
             <VisitTimeline />
           </aside>
         </div>
@@ -471,12 +499,13 @@ function SamplePicker({ products, onPick, onOpenGallery }) {
       </div>
 
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-        {products ? products.slice(0, 4).map((p) => (
+        {products ? products.slice(0, 4).map((p, i) => (
           <button
             key={p.id || p.slug}
             type="button"
             onClick={() => onPick(p)}
-            className="hover-lift group flex cursor-pointer flex-col gap-1.5 rounded-lg border border-ceramic-border bg-ceramic-paper p-2.5 text-center transition-colors hover:border-ceramic-terracotta hover:bg-ceramic-cream focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
+            style={{ animationDelay: `${i * 45}ms` }}
+            className="hover-lift animate-scale-in group flex cursor-pointer flex-col gap-1.5 rounded-lg border border-ceramic-border bg-ceramic-paper p-2.5 text-center transition-colors hover:border-ceramic-terracotta hover:bg-ceramic-cream active:scale-[0.98] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta"
           >
             <div className="mx-auto aspect-square w-full overflow-hidden rounded border border-ceramic-border/60 bg-ceramic-cream">
               {p.image || p.thumbnail ? (
@@ -499,7 +528,7 @@ function SamplePicker({ products, onPick, onOpenGallery }) {
           </button>
         )) : (
           Array.from({ length: 4 }).map((_, i) => (
-            <div key={i} className="aspect-[4/3] animate-pulse rounded-lg border border-ceramic-border bg-ceramic-cream/50" />
+            <div key={i} className="aspect-[4/3] skeleton rounded-lg border border-ceramic-border" />
           ))
         )}
       </div>
@@ -518,6 +547,7 @@ function DepositLedger({
   isSubmitting,
   formErrors,
 }) {
+  const animatedDeposit = useCountUp(depositAmount, { duration: 420 });
   const options = [
     { value: 'cod', label: 'Thanh Toán Khi Đến Xưởng', code: 'COD' },
     { value: 'momo', label: 'Momo QR', code: 'MOMO' },
@@ -529,7 +559,7 @@ function DepositLedger({
         <div className="flex justify-between text-ceramic-slate">
           <span>Cọc đặt chỗ ({attendees} người × {depositPerPerson.toLocaleString('vi-VN')}₫):</span>
           <span className="font-medium tabular-nums text-ceramic-charcoal">
-            {depositAmount.toLocaleString('vi-VN')}₫
+            {animatedDeposit.toLocaleString('vi-VN')}₫
           </span>
         </div>
         <div className="flex justify-between text-ceramic-slate">
@@ -541,7 +571,7 @@ function DepositLedger({
             TỔNG CỘNG PHẢI TRẢ:
           </span>
           <span className="font-editorial text-2xl font-bold tabular-nums">
-            {depositAmount.toLocaleString('vi-VN')}₫
+            {animatedDeposit.toLocaleString('vi-VN')}₫
           </span>
         </div>
       </div>
@@ -556,7 +586,7 @@ function DepositLedger({
             <label
               key={opt.value}
               className={`
-                flex cursor-pointer items-center justify-between border p-3 transition-all duration-200
+                flex cursor-pointer items-center justify-between border p-3 transition-all duration-200 active:scale-[0.99]
                 ${isSelected
                   ? 'border-ceramic-charcoal bg-ceramic-cream ring-1 ring-ceramic-charcoal/30'
                   : 'border-ceramic-border bg-ceramic-paper hover:border-ceramic-terracotta'}
@@ -623,10 +653,10 @@ function DepositLedger({
               </div>
               <div className="space-y-1 text-center">
                 <div className="font-editorial text-xl font-bold tabular-nums text-ceramic-terracotta">
-                  {depositAmount.toLocaleString('vi-VN')}₫
+                  {animatedDeposit.toLocaleString('vi-VN')}₫
                 </div>
                 <div className="font-mono text-[10px] text-ceramic-slate">
-                  Nhập số tiền cọc: {depositAmount.toLocaleString('vi-VN')}₫
+                  Nhập số tiền cọc: {animatedDeposit.toLocaleString('vi-VN')}₫
                 </div>
               </div>
             </div>
@@ -652,10 +682,10 @@ function DepositLedger({
         {paymentMethod === 'cod' && (
           <div className="rounded-xl border border-ceramic-border bg-ceramic-cream p-4 text-center shadow-paper">
             <div className="mb-1 font-mono text-xs uppercase tracking-wider text-ceramic-terracotta">
-              THANH TOÁN KHI ĐẾN XƯỢNG
+              THANH TOÁN KHI ĐẾN XƯỞNG
             </div>
             <div className="font-editorial text-xl font-bold tabular-nums text-ceramic-terracotta">
-              {depositAmount.toLocaleString('vi-VN')}₫
+              {animatedDeposit.toLocaleString('vi-VN')}₫
             </div>
             <div className="mt-1 font-mono text-[10px] text-ceramic-slate">
               Bạn sẽ thanh toán cọc khi đến xưởng gốm để nhận chỗ.
@@ -665,8 +695,9 @@ function DepositLedger({
       </div>
 
       {formErrors.submit && (
-        <div className="rounded border border-ceramic-border bg-ceramic-cream/30 p-3 font-mono text-[11px] text-ceramic-charcoal">
-          ⚠ {formErrors.submit}
+        <div className="animate-slide-down flex items-start gap-2 rounded border border-ceramic-border bg-ceramic-cream/30 p-3 font-mono text-[11px] text-ceramic-charcoal" role="alert">
+          <Icon name="alert" size={14} className="mt-0.5 flex-shrink-0 text-ceramic-terracotta" />
+          <span>{formErrors.submit}</span>
         </div>
       )}
 
@@ -678,8 +709,15 @@ function DepositLedger({
         type="submit"
         className="sheen py-4 font-mono text-xs uppercase tracking-widest"
       >
-        <span className="flex items-center justify-center gap-1.5">
-          <span>✓</span>
+        <span className="flex items-center justify-center gap-2">
+          {isSubmitting ? (
+            <span
+              className="h-3.5 w-3.5 rounded-full border-2 border-ceramic-paper border-t-transparent animate-spin"
+              aria-hidden="true"
+            />
+          ) : (
+            <Icon name="check" size={14} />
+          )}
           <span>
             {isSubmitting ? 'Đang ghi nhận lịch hẹn...' : 'Xác nhận đặt lịch ngắm mẫu'}
           </span>
@@ -738,18 +776,18 @@ function TimelineStep({ index, title, body }) {
   );
 }
 
-function ConfirmationView({ data, onBackHome }) {
+function ConfirmationView({ data, onBackHome, onReset }) {
   const refCode = data.appointmentId || data.bookingId || 'GV-VST-447012';
 
   return (
     <div className="page-enter space-y-8 border border-ceramic-border bg-ceramic-paper p-8 text-center md:p-12">
-      <div className="mx-auto flex h-16 w-16 select-none items-center justify-center border-2 border-ceramic-terracotta font-editorial text-2xl font-bold text-ceramic-terracotta">
+      <div className="animate-seal mx-auto flex h-16 w-16 select-none items-center justify-center border-2 border-ceramic-terracotta font-editorial text-2xl font-bold text-ceramic-terracotta">
         ấn
       </div>
 
-      <div className="mx-auto max-w-lg space-y-2">
+      <div className="animate-rise mx-auto max-w-lg space-y-2" style={{ animationDelay: '110ms' }}>
         <div className="font-mono text-[11px] uppercase tracking-widest text-ceramic-terracotta">
-          ĐÃ GHI NHẬN LỊCH NGỮ DÒNG NGẮM MẪU TẠI XƯỢNG GỐM
+          ĐÃ GHI NHẬN LỊCH HẸN NGẮM MẪU TẠI XƯỞNG GỐM
         </div>
 
         <h2 className="font-editorial text-3xl font-bold text-ceramic-charcoal">
@@ -765,7 +803,7 @@ function ConfirmationView({ data, onBackHome }) {
         </p>
       </div>
 
-      <div className="mx-auto max-w-md space-y-2 border border-ceramic-border bg-ceramic-cream p-5 text-left font-mono text-xs">
+      <div className="animate-rise mx-auto max-w-md space-y-2 border border-ceramic-border bg-ceramic-cream p-5 text-left font-mono text-xs" style={{ animationDelay: '190ms' }}>
         <div className="flex justify-between">
           <span className="text-ceramic-slate">TÊN:</span>
           <span className="font-bold text-ceramic-charcoal">{data.customerName}</span>
@@ -806,11 +844,11 @@ function ConfirmationView({ data, onBackHome }) {
         </div>
       </div>
 
-      <div className="flex flex-col items-center justify-center gap-3 pt-2 sm:flex-row">
+      <div className="animate-rise flex flex-col items-center justify-center gap-3 pt-2 sm:flex-row" style={{ animationDelay: '270ms' }}>
         <Button variant="primary" size="md" onClick={onBackHome}>
           Về Trang Chủ Làng Gốm
         </Button>
-        <Button variant="secondary" size="md" onClick={() => window.location.reload()}>
+        <Button variant="secondary" size="md" onClick={onReset || (() => window.location.reload())}>
           Đặt Lịch Khác
         </Button>
       </div>
@@ -818,47 +856,51 @@ function ConfirmationView({ data, onBackHome }) {
   );
 }
 
-function FormInput({ label, type, value, onChange, error, required, symbol, placeholder }) {
+function FormInput({ label, type, value, onChange, error, required, placeholder, min, max }) {
+  const id = useId();
   return (
     <div className="space-y-1 text-xs">
-      <label className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate">
+      <label
+        htmlFor={id}
+        className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate"
+      >
         {label}
         {required && <span className="text-ceramic-terracotta">*</span>}
       </label>
-      <div className="relative">
-        <div
-          className="pointer-events-none absolute left-3 top-1/2 flex h-4 w-4 -translate-y-1/2 flex-shrink-0 items-center justify-center rounded-full bg-ceramic-terracotta/10 text-[9px] font-bold text-ceramic-terracotta"
-          aria-hidden="true"
-        >
-          {symbol || '•'}
-        </div>
-        <input
-          type={type}
-          value={value}
-          onChange={(e) => onChange(e.target.value)}
-          placeholder={placeholder}
-          className={`
-            w-full rounded border border-ceramic-border bg-ceramic-cream py-2.5 pl-10 pr-3 font-mono text-xs
-            text-ceramic-charcoal transition-colors focus:border-ceramic-terracotta focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta
-            ${error ? 'border-ceramic-terracotta' : ''}
-          `}
-          aria-invalid={error ? 'true' : 'false'}
-        />
-        {error && (
-          <p className="mt-0.5 font-mono text-[10px] text-ceramic-terracotta">{error}</p>
-        )}
-      </div>
+      <input
+        id={id}
+        type={type}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        placeholder={placeholder}
+        min={min}
+        max={max}
+        aria-invalid={error ? 'true' : 'false'}
+        className={`
+          w-full rounded border border-ceramic-border bg-ceramic-cream px-3.5 py-2.5 font-mono text-xs
+          text-ceramic-charcoal transition-colors focus:border-ceramic-terracotta focus:outline-none focus-visible:ring-1 focus-visible:ring-ceramic-terracotta
+          ${error ? 'border-ceramic-terracotta' : ''}
+        `}
+      />
+      {error && (
+        <p className="animate-slide-down mt-0.5 font-mono text-[10px] text-ceramic-terracotta" role="alert">{error}</p>
+      )}
     </div>
   );
 }
 
 function FormTextarea({ label, value, onChange, error, rows = 3, placeholder }) {
+  const id = useId();
   return (
     <div className="space-y-1 text-xs">
-      <label className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate">
+      <label
+        htmlFor={id}
+        className="flex items-center gap-1 font-mono text-[11px] font-semibold uppercase tracking-wider text-ceramic-slate"
+      >
         {label}
       </label>
       <textarea
+        id={id}
         value={value}
         onChange={(e) => onChange(e.target.value)}
         placeholder={placeholder}
@@ -870,7 +912,7 @@ function FormTextarea({ label, value, onChange, error, rows = 3, placeholder }) 
         `}
       />
       {error && (
-        <p className="mt-0.5 font-mono text-[10px] text-ceramic-terracotta">{error}</p>
+        <p className="animate-slide-down mt-0.5 font-mono text-[10px] text-ceramic-terracotta" role="alert">{error}</p>
       )}
     </div>
   );

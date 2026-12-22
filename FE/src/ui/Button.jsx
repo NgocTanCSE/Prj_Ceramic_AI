@@ -33,7 +33,7 @@ export default function Button({
   ...rest
 }) {
   const baseClasses =
-    'inline-flex items-center justify-center font-medium rounded-none md:rounded-sm transition-all duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed text-xs tracking-wide select-none active:scale-[0.98]';
+    'inline-flex items-center justify-center font-medium rounded-none md:rounded-sm transition-all duration-200 ease-[cubic-bezier(0.16,1,0.3,1)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ceramic-terracotta focus-visible:ring-offset-2 disabled:opacity-40 disabled:cursor-not-allowed text-xs tracking-wide select-none active:scale-[0.97] disabled:active:scale-100';
 
   const variantClasses = {
     primary: 'bg-ceramic-terracotta text-ceramic-paper hover:bg-ceramic-terracotta/90 border border-ceramic-terracotta',
